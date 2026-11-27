@@ -359,7 +359,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     let animationFrame = 0;
     const updateContentPositions = () => {
       animationFrame = 0;
-      const isSidebarVisible = !sidebarHideEnabled || isSidebarHovered;
+      const isSidebarVisible = !sidebarHideEnabled;
       const sidebarRight = window.innerWidth >= SIDEBAR_BREAKPOINT && isSidebarVisible
         ? Math.max(0, sidebar.getBoundingClientRect().right)
         : 0;
@@ -404,7 +404,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       window.removeEventListener('resize', scheduleUpdate);
       if (animationFrame) cancelAnimationFrame(animationFrame);
     };
-  }, [isTransitioning, sidebarHideEnabled, isSidebarHovered]);
+  }, [isTransitioning, sidebarHideEnabled]);
   const [selectedEpFiles, setSelectedEpFiles] = useState<Record<string, string>>({});
   const [activeEpMenu, setActiveEpMenu] = useState<string | null>(null);
   const [linkEpTarget, setLinkEpTarget] = useState<{ season: number; episode: number } | null>(null);
@@ -962,7 +962,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         );
 
         const optionsMenu = (
-          <div ref={menuContainerRef} className="relative" data-tauri-drag-region="false">
+          <div ref={menuContainerRef} className="relative mdv-options-menu" data-tauri-drag-region="false">
             <button
               onClick={() => setShowMenu(!showMenu)}
               onMouseDown={(e) => e.stopPropagation()}
@@ -2103,6 +2103,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
             updateCurrentMedia(updated);
           }}
           isCollapsed={isCollapsed}
+          sidebarHideEnabled={sidebarHideEnabled}
         />
       )}
 

@@ -1165,3 +1165,12 @@ body.sidebar-hide-enabled:not(.mdv-detail-closing):has(.mdv-page):has([data-medi
 body.sidebar-hide-enabled:not(.mdv-detail-closing):has(.mdv-page):has(.mdv-sidebar-trigger-zone:hover) #titlebar-left .mdv-back-btn {
   margin-left: var(--mdv-sidebar-hover-shift, 5rem);
 }
+
+/* Hide back button and options menu immediately at the start of the going-back transition */
+body.mdv-detail-closing #titlebar-left .mdv-back-btn,
+body.mdv-detail-closing #titlebar-actions-right .mdv-options-menu,
+body.mdv-detail-closing .mdv-header-actions {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}

@@ -14,6 +14,7 @@ interface BackdropPickerModalProps {
   onClose: () => void;
   onBackgroundUpdated: (updatedMedia: Media, isApplied?: boolean) => void;
   isCollapsed: boolean;
+  sidebarHideEnabled?: boolean;
 }
 
 type QualityLevel = 'veryHigh'| 'high' | 'med' | 'low';
@@ -30,7 +31,8 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
   isOpen,
   onClose,
   onBackgroundUpdated,
-  isCollapsed
+  isCollapsed,
+  sidebarHideEnabled = typeof document !== 'undefined' ? document.body.classList.contains('sidebar-hide-enabled') : false
 }) => {
   const [backdrops, setBackdrops] = useState<{ url: string; thumbnailUrl: string; width: number; height: number }[]>([]);
   const [resolvedExternalIds, setResolvedExternalIds] = useState(media.external_ids || []);
@@ -38,7 +40,7 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [quality, setQuality] = useState<QualityLevel>('veryHigh'); // default to high
-  const { isDesktop, pagePadding} = useSidebarPadding(isCollapsed);
+  const { isDesktop, pagePadding} = useSidebarPadding(isCollapsed, sidebarHideEnabled);
   const bottomPaddingForMobile = `5rem`;
 
   const initialBackdropRef = useRef<string | null>(media.backdrop || null);

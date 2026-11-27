@@ -119,7 +119,7 @@ export class DatabaseService {
     try {
       await this.db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${type};`);
     } catch {
-      console.warn("Column already exists");
+      // console.warn("Column already exists");
     }
   }
 
