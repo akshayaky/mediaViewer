@@ -295,19 +295,129 @@ function stripQuotes(val: string): string {
   return cleaned.trim();
 }
 
+function stripDiacritics(str: string): string {
+  return str.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
 function normalizeForSearch(str: string): string {
-  return str.toLowerCase().replace(/[-_]/g, ' ').replace(/\s+/g, ' ').trim();
+  return stripDiacritics(str)
+    .toLowerCase()
+    .replace(/['’`]/g, '')
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function compactForSearch(str: string): string {
+  return stripDiacritics(str)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+function damerauLevenshtein(a: string, b: string, maxDist: number): number {
+  const lenA = a.length;
+  const lenB = b.length;
+  if (Math.abs(lenA - lenB) > maxDist) return maxDist + 1;
+  if (a === b) return 0;
+  if (lenA === 0) return lenB;
+  if (lenB === 0) return lenA;
+
+  const dp: number[][] = Array.from({ length: lenA + 1 }, () => new Array<number>(lenB + 1).fill(0));
+  for (let i = 0; i <= lenA; i++) dp[i][0] = i;
+  for (let j = 0; j <= lenB; j++) dp[0][j] = j;
+
+  for (let i = 1; i <= lenA; i++) {
+    let rowMin = Infinity;
+    for (let j = 1; j <= lenB; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + cost
+      );
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+  }
+
+  return dp[lenA][lenB];
+}
+
+function getFuzzyDistanceLimit(tokenLength: number): number {
+  if (tokenLength < 4) return 0;
+  if (tokenLength <= 6) return 1;
+  return 2;
+}
+
+function matchesFuzzyToken(queryToken: string, candidateWords: string[], compactText: string): number {
+  const limit = getFuzzyDistanceLimit(queryToken.length);
+  if (limit === 0) return -1;
+
+  let bestDistance = Infinity;
+  for (const word of candidateWords) {
+    const dist = damerauLevenshtein(queryToken, word, limit);
+    if (dist <= limit && dist < bestDistance) {
+      bestDistance = dist;
+    }
+  }
+  if (compactText) {
+    const compactDist = damerauLevenshtein(queryToken, compactText, limit);
+    if (compactDist <= limit && compactDist < bestDistance) {
+      bestDistance = compactDist;
+    }
+  }
+
+  return bestDistance <= limit ? bestDistance : -1;
 }
 
 export function getMatchScore(text: string, query: string): number {
-  const normalized = text.trim().toLocaleLowerCase();
-  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const normalized = normalizeForSearch(text);
+  const normalizedQuery = normalizeForSearch(query);
   if (!normalizedQuery) return 0;
-  if (normalized === normalizedQuery) return 0;
-  if (normalized.startsWith(normalizedQuery)) return 1;
-  if (normalized.includes(normalizedQuery)) return 2;
+
+  const compactText = compactForSearch(text);
+  const compactQuery = compactForSearch(query);
+
+  if (normalized === normalizedQuery || (compactQuery && compactText === compactQuery)) return 0;
+  if (normalized.startsWith(normalizedQuery) || (compactQuery && compactText.startsWith(compactQuery))) return 1;
+  if (normalized.includes(normalizedQuery) || (compactQuery && compactText.includes(compactQuery))) return 2;
+
   const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
-  if (tokens.length > 1 && tokens.every(token => normalized.includes(token))) return 3;
+  if (
+    tokens.length > 1
+    && tokens.every(token => {
+      const compactToken = compactForSearch(token);
+      return normalized.includes(token) || (compactToken && compactText.includes(compactToken));
+    })
+  ) {
+    return 3;
+  }
+
+  const candidateWords = normalized.split(/\s+/).filter(Boolean);
+  if (tokens.length === 1) {
+    const dist = matchesFuzzyToken(compactQuery || tokens[0], candidateWords, compactText);
+    if (dist >= 0) return 3 + dist; // 4 for distance 1, 5 for distance 2
+  } else if (tokens.length > 1) {
+    let maxTokenDist = 0;
+    const allTokensMatch = tokens.every(token => {
+      const compactToken = compactForSearch(token);
+      if (normalized.includes(token) || (compactToken && compactText.includes(compactToken))) {
+        return true;
+      }
+      const dist = matchesFuzzyToken(compactToken || token, candidateWords, '');
+      if (dist >= 0) {
+        if (dist > maxTokenDist) maxTokenDist = dist;
+        return true;
+      }
+      return false;
+    });
+    if (allTokensMatch) return 3 + Math.max(1, maxTokenDist);
+  }
+
   return -1;
 }
 

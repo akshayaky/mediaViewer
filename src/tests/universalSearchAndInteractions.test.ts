@@ -366,4 +366,38 @@ describe('Priority Search Classification & Publisher Logo Resolution', () => {
     expect(resolveCompanyLogo('A24', companyLogos, 'https://example.com/a24.png')).toBe('https://example.com/a24.png');
     expect(resolveCompanyLogo(undefined, companyLogos)).toBeUndefined();
   });
+
+  it('normalizes punctuation and diacritics for search matching', () => {
+    expect(getMatchScore('Spider-Man', 'spiderman')).toBe(0);
+    expect(getMatchScore('Spider-Man: Across the Spider-Verse', 'spiderman')).toBe(1);
+    expect(getMatchScore('Amélie', 'amelie')).toBe(0);
+    expect(getMatchScore('Pokémon: The First Movie', 'pokemon')).toBe(1);
+    expect(getMatchScore("Don't Look Up", 'dont look up')).toBe(0);
+
+    expect(classifyMediaSearchMatch(createMedia({ title: 'Spider-Man' }), 'spiderman')).toEqual({
+      kind: 'title',
+      score: 0
+    });
+    expect(classifyMediaSearchMatch(createMedia({ title: 'Amélie' }), 'amelie')).toEqual({
+      kind: 'title',
+      score: 0
+    });
+  });
+
+  it('supports light typo tolerance while avoiding short-word noise', () => {
+    expect(getMatchScore('Avengers', 'avangers')).toBe(4);
+    expect(getMatchScore('The Avengers', 'avangers')).toBe(4);
+    expect(getMatchScore('Inception', 'incpetion')).toBe(4);
+    expect(getMatchScore('The Dark Knight', 'dark knght')).toBe(4);
+    expect(getMatchScore('Cat', 'bat')).toBe(-1);
+
+    const avengers = createMedia({ id: 'avg', title: 'The Avengers' });
+    const keywordMatch = createMedia({ id: 'kw', title: 'Other Film', keywords: ['avangers'] });
+    const results = [keywordMatch, avengers]
+      .map(item => ({ item, match: classifyMediaSearchMatch(item, 'avangers') }))
+      .filter(entry => entry.match !== null)
+      .sort((a, b) => a.match!.score - b.match!.score);
+
+    expect(results.map(r => r.item.id)).toEqual(['avg', 'kw']);
+  });
 });
