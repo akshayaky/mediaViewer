@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   parseMediaTextFilter,
   matchesMediaTextFilter,
-  SEARCH_FILTER_DEFINITIONS
+  SEARCH_FILTER_DEFINITIONS,
+  classifyMediaSearchMatch,
+  getMatchScore,
+  resolveCompanyLogo
 } from '../services/MediaTextFilter';
 import { Media } from '../types/media';
 
@@ -18,6 +21,7 @@ const createMedia = (partial: Partial<Media>): Media => ({
   updated_at: partial.updated_at || '2023-01-01T00:00:00.000Z',
   publisher: partial.publisher,
   developer: partial.developer,
+  keywords: partial.keywords,
   cast: partial.cast || [
     { id: '1', name: 'Leonardo DiCaprio' },
     { id: '2', name: 'Joseph Gordon-Levitt' }
@@ -295,5 +299,71 @@ describe('Drag-to-Scroll Logic & Click Suppression', () => {
     const leftDragAttempt = checkDrag(200, 150);
     expect(leftDragAttempt.moved).toBe(true);
     expect(leftDragAttempt.suppressClick).toBe(true);
+  });
+});
+
+describe('Priority Search Classification & Publisher Logo Resolution', () => {
+  it('ranks title matches first, then publisher matches, then keyword matches', () => {
+    const exactTitle = createMedia({ id: '1', title: 'Mario', publisher: 'Other' });
+    const prefixTitle = createMedia({ id: '2', title: 'Mario Kart 8', publisher: 'Other' });
+    const containsTitle = createMedia({ id: '3', title: 'Super Mario Odyssey', publisher: 'Nintendo' });
+    const publisherMatch = createMedia({ id: '4', title: 'The Legend of Zelda', publisher: 'Nintendo' });
+    const keywordMatch = createMedia({
+      id: '5',
+      title: 'Unrelated Game',
+      publisher: 'Indie',
+      keywords: ['nintendo-like', 'platformer']
+    });
+
+    const query = 'nintendo';
+    const zeldaMatch = classifyMediaSearchMatch(publisherMatch, query);
+    const odysseyMatch = classifyMediaSearchMatch(containsTitle, 'mario');
+    const exactMatch = classifyMediaSearchMatch(exactTitle, 'mario');
+    const prefixMatch = classifyMediaSearchMatch(prefixTitle, 'mario');
+    const kwMatch = classifyMediaSearchMatch(keywordMatch, query);
+
+    expect(exactMatch).toEqual({ kind: 'title', score: 0 });
+    expect(prefixMatch).toEqual({ kind: 'title', score: 1 });
+    expect(odysseyMatch).toEqual({ kind: 'title', score: 2 });
+    expect(zeldaMatch).toEqual({ kind: 'publisher', score: 50, matchedPublisher: 'Nintendo' });
+    expect(kwMatch).toEqual({ kind: 'keyword', score: 101, matchedKeyword: 'nintendo-like' });
+
+    const mixedMatches = [keywordMatch, publisherMatch, containsTitle]
+      .map(item => ({ item, match: classifyMediaSearchMatch(item, 'nintendo') }))
+      .filter(entry => entry.match !== null)
+      .sort((a, b) => a.match!.score - b.match!.score);
+
+    // For 'nintendo': publisherMatch ('Nintendo') and containsTitle (also publisher 'Nintendo') vs keywordMatch ('nintendo-like')
+    const mixedIds = mixedMatches.map(m => m.item.id);
+    expect(mixedIds[mixedIds.length - 1]).toBe('5');
+
+    // When a title match and a keyword match both match the same query, title match comes first
+    const titleVsKeyword = [
+      createMedia({ id: 'kw', title: 'Interstellar', keywords: ['time travel'] }),
+      createMedia({ id: 'title', title: 'Time Travel Adventure' })
+    ]
+      .map(item => ({ item, match: classifyMediaSearchMatch(item, 'time travel') }))
+      .filter(entry => entry.match !== null)
+      .sort((a, b) => a.match!.score - b.match!.score);
+
+    expect(titleVsKeyword.map(m => m.item.id)).toEqual(['title', 'kw']);
+  });
+
+  it('scores multi-token queries after substring matches', () => {
+    expect(getMatchScore('The Dark Knight', 'dark knight')).toBe(2);
+    expect(getMatchScore('The Knight of Dark', 'dark knight')).toBe(3);
+    expect(getMatchScore('Batman Begins', 'dark knight')).toBe(-1);
+  });
+
+  it('resolves publisher logos from companyLogos map or item fallback', () => {
+    const companyLogos = {
+      'Warner Bros.': 'https://example.com/wb.png',
+      Nintendo: 'https://example.com/nintendo.png'
+    };
+
+    expect(resolveCompanyLogo('Nintendo', companyLogos)).toBe('https://example.com/nintendo.png');
+    expect(resolveCompanyLogo('warner bros.', companyLogos)).toBe('https://example.com/wb.png');
+    expect(resolveCompanyLogo('A24', companyLogos, 'https://example.com/a24.png')).toBe('https://example.com/a24.png');
+    expect(resolveCompanyLogo(undefined, companyLogos)).toBeUndefined();
   });
 });

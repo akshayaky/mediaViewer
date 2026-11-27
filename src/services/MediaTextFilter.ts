@@ -299,6 +299,97 @@ function normalizeForSearch(str: string): string {
   return str.toLowerCase().replace(/[-_]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+export function getMatchScore(text: string, query: string): number {
+  const normalized = text.trim().toLocaleLowerCase();
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  if (!normalizedQuery) return 0;
+  if (normalized === normalizedQuery) return 0;
+  if (normalized.startsWith(normalizedQuery)) return 1;
+  if (normalized.includes(normalizedQuery)) return 2;
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1 && tokens.every(token => normalized.includes(token))) return 3;
+  return -1;
+}
+
+export type MediaSearchMatchKind = 'title' | 'publisher' | 'keyword';
+
+export interface MediaSearchMatch {
+  kind: MediaSearchMatchKind;
+  score: number;
+  matchedKeyword?: string;
+  matchedPublisher?: string;
+}
+
+export function classifyMediaSearchMatch(
+  media: Pick<Media, 'title' | 'original_title' | 'publisher' | 'keywords'>,
+  query: string
+): MediaSearchMatch | null {
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  if (!normalizedQuery) return null;
+
+  const titleScore = getMatchScore(media.title, normalizedQuery);
+  const originalTitleScore = media.original_title
+    ? getMatchScore(media.original_title, normalizedQuery)
+    : -1;
+  const directScores = [titleScore, originalTitleScore].filter(value => value >= 0);
+  if (directScores.length > 0) {
+    return {
+      kind: 'title',
+      score: Math.min(...directScores)
+    };
+  }
+
+  if (media.publisher) {
+    const publisherScore = getMatchScore(media.publisher, normalizedQuery);
+    if (publisherScore >= 0) {
+      return {
+        kind: 'publisher',
+        score: 50 + publisherScore,
+        matchedPublisher: media.publisher
+      };
+    }
+  }
+
+  if (media.keywords && media.keywords.length > 0) {
+    let bestKeyword: string | undefined;
+    let bestKeywordScore = Infinity;
+    for (const keyword of media.keywords) {
+      const kwScore = getMatchScore(keyword, normalizedQuery);
+      if (kwScore >= 0 && kwScore < bestKeywordScore) {
+        bestKeywordScore = kwScore;
+        bestKeyword = keyword;
+      }
+    }
+    if (bestKeyword !== undefined) {
+      return {
+        kind: 'keyword',
+        score: 100 + bestKeywordScore,
+        matchedKeyword: bestKeyword
+      };
+    }
+  }
+
+  return null;
+}
+
+export function resolveCompanyLogo(
+  companyName: string | undefined,
+  companyLogos: Record<string, string>,
+  fallbackLogo?: string
+): string | undefined {
+  if (!companyName) return fallbackLogo;
+  if (companyLogos[companyName]) return companyLogos[companyName];
+  const normalizedTarget = normalizeForSearch(companyName);
+  if (normalizedTarget) {
+    for (const [name, url] of Object.entries(companyLogos)) {
+      if (url && normalizeForSearch(name) === normalizedTarget) {
+        return url;
+      }
+    }
+  }
+  return fallbackLogo;
+}
+
 function parseNumericFilter(
   rawVal: string,
   kind: 'year' | 'rating' | 'runtime' | 'added' | 'watched'

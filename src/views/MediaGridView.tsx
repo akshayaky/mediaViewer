@@ -3,10 +3,10 @@ import { MediaCard } from '../components/MediaCard';
 import { AddMediaModal } from '../components/AddMediaModal';
 import { Media, MediaCardOrientation, MediaGridGroupField, MediaGridPreferences, MediaGridSortField, MediaHistory, MediaType, SelectMediaOptions } from '../types/media';
 import { dbService } from '../services/DatabaseService';
-import { ArrowDownUp, Search, Filter, Plus, X, RotateCcw, ChevronRight, MoreHorizontal, ChevronUp } from 'lucide-react';
+import { ArrowDownUp, Building, Search, Filter, Plus, X, RotateCcw, ChevronRight, MoreHorizontal, ChevronUp } from 'lucide-react';
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
 import { getLastWatchedEpisodeArtwork } from '../helper/episodeProgress';
-import { matchesMediaTextFilter, parseMediaTextFilter } from '../services/MediaTextFilter';
+import { classifyMediaSearchMatch, matchesMediaTextFilter, MediaSearchMatch, parseMediaTextFilter, resolveCompanyLogo } from '../services/MediaTextFilter';
 import { HighlightedFilterInput } from '../components/HighlightedFilterInput';
 import { getMediaCardMaxWidth, getMediaCardWidth, getPortraitGridColumnCount } from '../helper/mediaCardSizing';
 
@@ -176,6 +176,7 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
   const [scoreByMediaId, setScoreByMediaId] = useState<Record<string, number | undefined>>({});
   const [historyByMediaId, setHistoryByMediaId] = useState<Record<string, MediaHistory[]>>({});
   const [localFilesByMediaId, setLocalFilesByMediaId] = useState<Record<string, Array<{ exists: boolean }>>>({});
+  const [companyLogos, setCompanyLogos] = useState<Record<string, string>>({});
   const [landscapeImageByMediaId, setLandscapeImageByMediaId] = useState<Record<string, string | undefined>>({});
   const [orientationByType, setOrientationByType] = useState<Partial<Record<MediaType, MediaCardOrientation>>>({});
   const [gridPreferences, setGridPreferences] = useState<MediaGridPreferences>(DEFAULT_GRID_PREFERENCES);
@@ -210,9 +211,10 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
   };
 
   const refreshList = async () => {
-    const [media, allLocalFiles] = await Promise.all([
+    const [media, allLocalFiles, loadedCompanyLogos] = await Promise.all([
       dbService.getAllMedia(),
-      dbService.getAllLocalFiles()
+      dbService.getAllLocalFiles(),
+      dbService.getCompanyLogos()
     ]);
     const [states, histories] = await Promise.all([
       Promise.all(media.map(item => dbService.getMediaState(item.id))),
@@ -226,6 +228,7 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
     }
     setMediaList(media);
     setLocalFilesByMediaId(localMap);
+    setCompanyLogos(loadedCompanyLogos);
     setStateByMediaId(Object.fromEntries(states.map(state => [state.media_id, state])));
     setScoreByMediaId(Object.fromEntries(media.map((item, index) => [item.id, histories[index][0]?.score])));
     setHistoryByMediaId(Object.fromEntries(media.map((item, index) => [item.id, histories[index]])));
@@ -493,24 +496,17 @@ useEffect(() => {
     );
   }
 
+  const searchMatchById = new Map<string, MediaSearchMatch>();
   if (parsedTextFilter.query) {
-    const q = parsedTextFilter.query.toLocaleLowerCase();
-    const tokens = q.split(/\s+/).filter(Boolean);
-    const matchesText = (text?: string) => {
-      if (!text) return false;
-      const lower = text.toLowerCase();
-      return lower.includes(q) || (tokens.length > 1 && tokens.every(t => lower.includes(t)));
-    };
-    const directMatches: Media[] = [];
-    const keywordMatches: Media[] = [];
+    const matchedItems: Media[] = [];
     for (const m of items) {
-      if (matchesText(m.title) || matchesText(m.original_title) || matchesText(m.publisher)) {
-        directMatches.push(m);
-      } else if (m.keywords?.some(k => matchesText(k))) {
-        keywordMatches.push(m);
+      const match = classifyMediaSearchMatch(m, parsedTextFilter.query);
+      if (match) {
+        searchMatchById.set(m.id, match);
+        matchedItems.push(m);
       }
     }
-    items = [...directMatches, ...keywordMatches];
+    items = matchedItems;
   }
 
   // Apply genre filter
@@ -601,7 +597,14 @@ useEffect(() => {
       || a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
   };
 
-  const sortedItems = [...items].sort(compareMedia);
+  const sortedItems = [...items].sort((a, b) => {
+    if (parsedTextFilter.query) {
+      const scoreA = searchMatchById.get(a.id)?.score ?? Infinity;
+      const scoreB = searchMatchById.get(b.id)?.score ?? Infinity;
+      if (scoreA !== scoreB) return scoreA - scoreB;
+    }
+    return compareMedia(a, b);
+  });
   useEffect(() => {
     const grid = mediaGridRef.current;
     if (!grid) return;
@@ -619,8 +622,76 @@ useEffect(() => {
     return () => observer.disconnect();
   }, [sortedItems.length]);
 
-  const groupedItems = (() => {
-    if (gridPreferences.groupBy === 'none') return [{ key: 'all', label: '', items: sortedItems }];
+  const getPublisherLogo = (publisherName?: string, groupItems?: Media[]): string | undefined => {
+    if (!publisherName || publisherName === 'Unknown') return undefined;
+    const itemLogo = groupItems?.find(item => item.publisher === publisherName && item.publisher_logo)?.publisher_logo;
+    return resolveCompanyLogo(publisherName, companyLogos, itemLogo);
+  };
+
+  type MediaGridGroup = {
+    key: string;
+    label: string;
+    logoUrl?: string;
+    isPublisherHeader?: boolean;
+    items: Media[];
+  };
+
+  const buildPublisherGroups = (sourceItems: Media[], keyPrefix: string): MediaGridGroup[] => {
+    const byPublisher = new Map<string, Media[]>();
+    for (const media of sourceItems) {
+      const publisherName = media.publisher || 'Unknown';
+      const list = byPublisher.get(publisherName) || [];
+      list.push(media);
+      byPublisher.set(publisherName, list);
+    }
+    return Array.from(byPublisher.entries()).map(([publisherName, pubItems]) => ({
+      key: `${keyPrefix}:${publisherName}`,
+      label: publisherName,
+      logoUrl: getPublisherLogo(publisherName, pubItems),
+      isPublisherHeader: publisherName !== 'Unknown',
+      items: pubItems
+    }));
+  };
+
+  const groupedItems = ((): MediaGridGroup[] => {
+    const hasPublisherFilter = publisherFilter !== 'All' || parsedTextFilter.filters.some(f => f.kind === 'publisher');
+
+    if (gridPreferences.groupBy === 'none') {
+      if (parsedTextFilter.query) {
+        if (hasPublisherFilter) {
+          return buildPublisherGroups(sortedItems, 'filter-publisher');
+        }
+        const titleMatches: Media[] = [];
+        const publisherMatches: Media[] = [];
+        const keywordMatches: Media[] = [];
+        for (const media of sortedItems) {
+          const match = searchMatchById.get(media.id);
+          if (match?.kind === 'publisher') {
+            publisherMatches.push(media);
+          } else if (match?.kind === 'keyword') {
+            keywordMatches.push(media);
+          } else {
+            titleMatches.push(media);
+          }
+        }
+        if (publisherMatches.length > 0 || keywordMatches.length > 0) {
+          const sections: MediaGridGroup[] = [];
+          if (titleMatches.length > 0) {
+            sections.push({ key: 'search-title', label: 'Title Matches', items: titleMatches });
+          }
+          if (publisherMatches.length > 0) {
+            sections.push(...buildPublisherGroups(publisherMatches, 'search-publisher'));
+          }
+          if (keywordMatches.length > 0) {
+            sections.push({ key: 'search-keyword', label: 'Keyword Matches', items: keywordMatches });
+          }
+          return sections;
+        }
+      } else if (hasPublisherFilter && sortedItems.length > 0) {
+        return buildPublisherGroups(sortedItems, 'filter-publisher');
+      }
+      return [{ key: 'all', label: '', items: sortedItems }];
+    }
 
     const groups = new Map<string, { label: string; value: string | number | null; items: Media[] }>();
     const addToGroup = (media: Media, key: string, label: string, value: string | number | null) => {
@@ -702,7 +773,13 @@ useEffect(() => {
        const comparison = compareValues(a.value, b.value);
        return (gridPreferences.groupDescending ? -1 : 1) * comparison;
       })
-      .map(([key, group]) => ({ key, label: group.label, items: group.items }));
+      .map(([key, group]): MediaGridGroup => ({
+        key,
+        label: group.label,
+        logoUrl: gridPreferences.groupBy === 'publisher' ? getPublisherLogo(group.label, group.items) : undefined,
+        isPublisherHeader: gridPreferences.groupBy === 'publisher' && Boolean(group.value),
+        items: group.items
+      }));
   })();
 
   const cardOrientation = typeFilter ? orientationByType[typeFilter] || 'portrait' : 'portrait';
@@ -1196,10 +1273,25 @@ useEffect(() => {
       {groupedItems.map(group => group.label ? (
         <details key={group.key} className="group/details mb-6" open>
             <summary className="flex items-center justify-between cursor-pointer list-none mb-3 text-sm font-semibold text-gray-300 select-none hover:text-white transition-colors">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5">
                 <ChevronRight 
                   className="w-4 h-4 text-gray-500 transition-transform duration-200 group-open/details:rotate-90" 
                 />
+                {group.isPublisherHeader && (
+                  group.logoUrl ? (
+                    <span className="inline-flex h-8 items-center justify-center rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 backdrop-blur-md">
+                      <img
+                        src={group.logoUrl}
+                        alt={group.label}
+                        className="h-5 max-w-[96px] w-auto object-contain"
+                      />
+                    </span>
+                  ) : (
+                    <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-[#E27D12]">
+                      <Building className="h-4 w-4" />
+                    </span>
+                  )
+                )}
                 <span>{group.label}</span>
                 <span className="text-xs font-normal text-gray-500">{group.items.length}</span>
               </div>

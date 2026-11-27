@@ -1,15 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Film, Gamepad2, Globe, Loader2, Search, Tv, X } from 'lucide-react';
+import { Building, Film, Gamepad2, Globe, Loader2, Search, Tv, X } from 'lucide-react';
 import { Media, LocalFile, MediaType, MediaHistory } from '../types/media';
 import { MetadataSearchResult } from '../providers/interfaces';
 import { dbService } from '../services/DatabaseService';
 import { searchMediaMetadata, addMetadataResultToLibrary } from '../services/MediaSearchService';
 import { localLauncherService } from '../services/LocalLauncherService';
-import { parseMediaTextFilter, matchesMediaTextFilter } from '../services/MediaTextFilter';
+import {
+  classifyMediaSearchMatch,
+  getMatchScore,
+  matchesMediaTextFilter,
+  parseMediaTextFilter,
+  resolveCompanyLogo
+} from '../services/MediaTextFilter';
 import { HighlightedFilterInput } from './HighlightedFilterInput';
 
 type SearchResult =
-  | { kind: 'media'; media: Media; score: number; file?: LocalFile; matchedKeyword?: string }
+  | { kind: 'media'; media: Media; score: number; file?: LocalFile; matchedKeyword?: string; matchedPublisher?: string }
   | { kind: 'file'; file: LocalFile; media?: Media; score: number }
   | { kind: 'external'; candidate: MetadataSearchResult; score: number };
 
@@ -53,17 +59,6 @@ interface UniversalSearchOverlayProps {
   initialQuery?: string;
   onClose: () => void;
   onOpenMedia: (media: Media, options?: { autoPlayFileId?: string; play?: boolean }) => void;
-}
-
-function getMatchScore(text: string, query: string): number {
-  const normalized = text.trim().toLocaleLowerCase();
-  if (!query) return 0;
-  if (normalized === query) return 0;
-  if (normalized.startsWith(query)) return 1;
-  if (normalized.includes(query)) return 2;
-  const tokens = query.split(/\s+/).filter(Boolean);
-  if (tokens.length > 1 && tokens.every(token => normalized.includes(token))) return 3;
-  return -1;
 }
 
 function getTypeIcon(type: MediaType) {
@@ -132,6 +127,9 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
   const [activeIndex, setActiveIndex] = useState(0);
   const [errorMessage, setErrorMessage] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+  const resultsContainerRef = useRef<HTMLDivElement>(null);
+  const resultRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const shouldScrollActiveRef = useRef(false);
   const requestId = useRef(0);
   const externalSearchQueries = useRef(new Set<string>());
   const externalResultsCache = useRef(new Map<string, MetadataSearchResult[]>());
@@ -212,31 +210,18 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
         local_status
       };
       if (!matchesMediaTextFilter(enriched, parsedQuery.filters)) continue;
-      const titleScore = getMatchScore(item.title, normalizedQuery);
-      const originalTitleScore = item.original_title
-        ? getMatchScore(item.original_title, normalizedQuery)
-        : -1;
-      const directScores = [titleScore, originalTitleScore].filter(value => value >= 0);
-      if (!normalizedQuery || directScores.length > 0) {
-        const score = normalizedQuery ? Math.min(...directScores) : 0;
-        matchingMedia.push({ kind: 'media', media: item, score, file: availableFile });
-      } else if (item.keywords && item.keywords.length > 0) {
-        let bestKeyword: string | undefined;
-        let bestKeywordScore = Infinity;
-        for (const keyword of item.keywords) {
-          const kwScore = getMatchScore(keyword, normalizedQuery);
-          if (kwScore >= 0 && kwScore < bestKeywordScore) {
-            bestKeywordScore = kwScore;
-            bestKeyword = keyword;
-          }
-        }
-        if (bestKeyword !== undefined) {
+      if (!normalizedQuery) {
+        matchingMedia.push({ kind: 'media', media: item, score: 0, file: availableFile });
+      } else {
+        const match = classifyMediaSearchMatch(item, normalizedQuery);
+        if (match) {
           matchingMedia.push({
             kind: 'media',
             media: item,
-            score: 100 + bestKeywordScore,
+            score: match.score,
             file: availableFile,
-            matchedKeyword: bestKeyword
+            matchedKeyword: match.matchedKeyword,
+            matchedPublisher: match.matchedPublisher
           });
         }
       }
@@ -280,7 +265,13 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
       });
     }
 
-    matchingMedia.sort((a, b) => a.score - b.score);
+    matchingMedia.sort((a, b) => {
+      if (a.score !== b.score) return a.score - b.score;
+      if (a.kind === 'media' && b.kind === 'media' && a.matchedPublisher && b.matchedPublisher) {
+        return a.matchedPublisher.localeCompare(b.matchedPublisher);
+      }
+      return 0;
+    });
     matchingFiles.sort((a, b) => a.score - b.score);
     return [...matchingMedia, ...matchingFiles].slice(0, 30);
   }, [files, media, historyByMediaId, parsedQuery]);
@@ -452,7 +443,21 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
 
   useEffect(() => {
     setActiveIndex(index => Math.min(index, Math.max(0, results.length - 1)));
+    resultRefs.current.length = results.length;
   }, [results.length]);
+
+  useEffect(() => {
+    if (!isOpen || !shouldScrollActiveRef.current) return;
+    shouldScrollActiveRef.current = false;
+    if (activeIndex === 0 && resultsContainerRef.current) {
+      resultsContainerRef.current.scrollTop = 0;
+      return;
+    }
+    const activeEl = resultRefs.current[activeIndex];
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeIndex, isOpen]);
 
   const executeResult = async (result: SearchResult) => {
     try {
@@ -492,9 +497,11 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
       void runExternalSearch(query);
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
+      shouldScrollActiveRef.current = true;
       setActiveIndex(index => results.length ? (index + 1) % results.length : 0);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
+      shouldScrollActiveRef.current = true;
       setActiveIndex(index => results.length ? (index - 1 + results.length) % results.length : 0);
     } else if (event.key === 'Enter') {
       event.preventDefault();
@@ -602,7 +609,7 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="max-h-[60vh] overflow-y-auto p-2">
+        <div ref={resultsContainerRef} className="max-h-[60vh] overflow-y-auto p-2">
           {errorMessage && <p role="alert" className="px-4 py-3 text-sm text-rose-300">{errorMessage}</p>}
           {(!query.trim() || (!parsedQuery.query.trim() && !parsedQuery.filters.length)) && (
             <p className="px-4 py-6 text-sm text-white/45">Search titles or type / for filters (type:movie, genre:Action, year:2024)...</p>
@@ -610,7 +617,10 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
           {Boolean(parsedQuery.query.trim() || parsedQuery.filters.length) && !isLoadingLibrary && !localResults.length && !isSearchingApi && !externalEntries.length && !errorMessage && (
             <p className="px-4 py-6 text-sm text-white/45">No matches found.</p>
           )}
-          {results.map((result, index) => {
+          {(() => {
+            const hasPublisherFilter = parsedQuery.filters.some(f => f.kind === 'publisher');
+            let lastPublisherHeader: string | undefined;
+            return results.map((result, index) => {
             const title = result.kind === 'media'
               ? result.media.title
               : result.kind === 'file'
@@ -635,48 +645,82 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
                 ? `file-${result.file.id}`
                 : `external-${result.candidate.provider}-${result.candidate.external_id}`;
 
+            const publisherHeaderName = result.kind === 'media'
+              ? (result.matchedPublisher || (hasPublisherFilter ? result.media.publisher : undefined))
+              : undefined;
+            const showPublisherHeader = Boolean(publisherHeaderName && publisherHeaderName !== lastPublisherHeader);
+            if (publisherHeaderName) {
+              lastPublisherHeader = publisherHeaderName;
+            }
+            const publisherLogoUrl = showPublisherHeader && result.kind === 'media'
+              ? resolveCompanyLogo(publisherHeaderName, companyLogos, result.media.publisher_logo)
+              : undefined;
+
             return (
-              <button
-                key={resultKey}
-                onMouseEnter={() => setActiveIndex(index)}
-                onClick={() => void executeResult(result)}
-                className={`flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left transition-colors ${
-                  activeIndex === index ? 'bg-white/10 text-white' : 'text-white/80 hover:bg-white/5'
-                }`}
-              >
-                {(result.kind === 'media' ? result.media.poster : result.kind === 'file' ? result.media?.poster : result.candidate.poster)
-                  ? <img
-                      src={result.kind === 'media' ? result.media.poster : result.kind === 'file' ? result.media?.poster : result.candidate.poster}
-                      alt=""
-                      loading="lazy"
-                      decoding="async"
-                      className="h-12 w-9 rounded-md object-cover"
-                    />
-                  : <span className="flex h-12 w-9 items-center justify-center rounded-md bg-white/5 text-white/55">{getTypeIcon(type)}</span>}
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-semibold">
-                    {renderHighlightedTitle(title, parsedQuery.query)}
-                  </span>
-                  <span className="block truncate text-xs text-white/45">
-                    {subtitle}
-                    {result.kind === 'media' && result.matchedKeyword && (
-                      <span className="ml-1.5 text-[11px] text-[#E27D12]/80">
-                        · Keyword: {result.matchedKeyword}
+              <React.Fragment key={resultKey}>
+                {showPublisherHeader && publisherHeaderName && (
+                  <div className="flex items-center gap-2.5 px-4 pt-3 pb-1.5 text-xs font-semibold text-white/80">
+                    {publisherLogoUrl ? (
+                      <span className="inline-flex h-7 items-center justify-center rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 backdrop-blur-md">
+                        <img
+                          src={publisherLogoUrl}
+                          alt={publisherHeaderName}
+                          className="h-4 max-w-[88px] w-auto object-contain"
+                        />
+                      </span>
+                    ) : (
+                      <span className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-white/10 bg-white/5 text-[#E27D12]">
+                        <Building className="h-3.5 w-3.5" />
                       </span>
                     )}
-                    {result.kind === 'external' && result.score === -1 && (
-                      <span className="ml-1.5 text-[11px] text-white/35">
-                        · Related match
-                      </span>
-                    )}
+                    <span>{publisherHeaderName}</span>
+                  </div>
+                )}
+                <button
+                  ref={el => {
+                    resultRefs.current[index] = el;
+                  }}
+                  onMouseEnter={() => setActiveIndex(index)}
+                  onClick={() => void executeResult(result)}
+                  className={`flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left transition-colors ${
+                    activeIndex === index ? 'bg-white/10 text-white' : 'text-white/80 hover:bg-white/5'
+                  }`}
+                >
+                  {(result.kind === 'media' ? result.media.poster : result.kind === 'file' ? result.media?.poster : result.candidate.poster)
+                    ? <img
+                        src={result.kind === 'media' ? result.media.poster : result.kind === 'file' ? result.media?.poster : result.candidate.poster}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        className="h-12 w-9 rounded-md object-cover"
+                      />
+                    : <span className="flex h-12 w-9 items-center justify-center rounded-md bg-white/5 text-white/55">{getTypeIcon(type)}</span>}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-semibold">
+                      {renderHighlightedTitle(title, parsedQuery.query)}
+                    </span>
+                    <span className="block truncate text-xs text-white/45">
+                      {subtitle}
+                      {result.kind === 'media' && result.matchedKeyword && (
+                        <span className="ml-1.5 text-[11px] text-[#E27D12]/80">
+                          · Keyword: {result.matchedKeyword}
+                        </span>
+                      )}
+                      {result.kind === 'external' && result.score === -1 && (
+                        <span className="ml-1.5 text-[11px] text-white/35">
+                          · Related match
+                        </span>
+                      )}
+                    </span>
                   </span>
-                </span>
-                {unavailable && <span className="rounded-full bg-rose-400/10 px-2 py-1 text-[10px] font-semibold text-rose-300">Unavailable</span>}
-                {result.kind === 'external' && <span className="text-xs text-sky-300">Add</span>}
-                {result.kind === 'file' && result.file.exists && <span className="text-xs text-emerald-300">Available</span>}
-              </button>
+                  {unavailable && <span className="rounded-full bg-rose-400/10 px-2 py-1 text-[10px] font-semibold text-rose-300">Unavailable</span>}
+                  {result.kind === 'external' && <span className="text-xs text-sky-300">Add</span>}
+                  {result.kind === 'file' && result.file.exists && <span className="text-xs text-emerald-300">Available</span>}
+                </button>
+              </React.Fragment>
             );
-          })}
+            });
+          })()}
         </div>
         <div className="flex items-center gap-4 border-t border-white/10 px-5 py-3 text-[11px] text-white/35 rounded-b-2xl">
           {!isAndroid && (
