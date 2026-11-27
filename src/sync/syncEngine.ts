@@ -478,9 +478,25 @@ export class SyncEngine {
       if (devices.length === 0) return;
 
       this.lastAutoSyncAttemptMs = now;
-      await this.syncAllPairedDevices().catch(() => {
-        // Offline/unreachable peers are reflected in state without crashing.
-      });
+      for (const device of devices) {
+        const candidateIps = normalizeCandidateIps(device.last_ip ? [device.last_ip] : []);
+        if (candidateIps.length === 0) continue;
+
+        const port = device.last_port ?? this.preferredPort;
+        const isReachable = await tryRequestAcrossCandidateIps(
+          this.transport,
+          candidateIps,
+          port,
+          { method: 'GET', path: '/sync/ping', headers: {}, body: '' },
+          Math.min(this.requestTimeoutMs ?? 1200, 1200)
+        ).then(() => true, () => false);
+
+        if (!isReachable) continue;
+
+        await this.syncWithDevice(device.device_id).catch(() => {
+          // Offline/unreachable peers are reflected in state without crashing.
+        });
+      }
     };
 
     void triggerBackgroundSync();

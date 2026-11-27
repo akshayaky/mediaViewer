@@ -194,7 +194,23 @@ pub fn sync_server_respond(
 }
 
 #[tauri::command]
-pub fn sync_http_request(
+pub async fn sync_http_request(
+    ip: String,
+    port: u16,
+    method: String,
+    path: String,
+    headers: HashMap<String, String>,
+    body: String,
+    timeout_ms: Option<u64>,
+) -> Result<SyncHttpResponsePayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        sync_http_request_blocking(ip, port, method, path, headers, body, timeout_ms)
+    })
+    .await
+    .map_err(|e| format!("Sync HTTP task failed: {e}"))?
+}
+
+fn sync_http_request_blocking(
     ip: String,
     port: u16,
     method: String,
