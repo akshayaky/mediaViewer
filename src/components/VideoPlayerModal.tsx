@@ -461,6 +461,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(0);
+  const [showRemainingTime, setShowRemainingTime] = useState<boolean>(false);
   const [volume, setVolume] = useState<number>(1);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const volumeRef = useRef<number>(1);
@@ -3184,11 +3185,20 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             </div>
 
             {/* Time Stamp */}
-            <div className={`font-mono text-gray-300 ${showPortraitLayout ? 'text-[11px] pl-0.5' : 'text-lg pl-2'}`}>
-              <span>{formatTime(currentTime)}</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowRemainingTime(prev => !prev);
+              }}
+              title={showRemainingTime ? 'Show elapsed time' : 'Show remaining time'}
+              aria-label={showRemainingTime ? 'Show elapsed time' : 'Show remaining time'}
+              className={`font-mono text-gray-300 hover:text-white transition-colors cursor-pointer select-none ${showPortraitLayout ? 'text-[11px] pl-0.5' : 'text-lg pl-2'}`}
+            >
+              <span>{showRemainingTime ? `-${formatTime(Math.max(0, duration - currentTime))}` : formatTime(currentTime)}</span>
               <span className="text-gray-500 mx-0.5">/</span>
               <span>{formatTime(duration)}</span>
-            </div>
+            </button>
           </div>
 
           <div className={`flex items-center ${showPortraitLayout ? 'space-x-0.5' : 'space-x-1.5 min-[1090px]:space-x-3'}`}>
