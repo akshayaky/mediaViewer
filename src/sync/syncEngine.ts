@@ -41,9 +41,15 @@ import {
 } from './sqliteDelta';
 import {
   LocalDeviceInfo,
+  MediaFilesQueryRequest,
+  MediaFilesQueryResponse,
   PairingHandshakeRequest,
   PairingHandshakeResponse,
   PairingSession,
+  RemoteMediaFileInfo,
+  RemotePeerAvailability,
+  RemotePlayRequest,
+  RemotePlayResponse,
   SqliteExecutor,
   SyncApplyStats,
   SyncDeviceRecord,
@@ -53,6 +59,7 @@ import {
   SyncStateSnapshot,
   SyncStatus,
 } from './types';
+import { dbService } from '../services/DatabaseService';
 
 export interface SyncEngineOptions {
   transport?: LanTransportAdapter;
@@ -76,6 +83,7 @@ export class SyncEngine {
   private readonly preferredPort: number;
   private readonly requestTimeoutMs?: number;
   private readonly listeners = new Set<SyncStateListener>();
+  private readonly remotePlayListeners = new Set<(req: RemotePlayRequest) => void>();
   private autoSyncTimer: ReturnType<typeof setInterval> | null = null;
   private autoSyncCleanup: (() => void) | null = null;
   private lastAutoSyncAttemptMs = 0;
@@ -108,6 +116,13 @@ export class SyncEngine {
     listener(this.getState());
     return () => {
       this.listeners.delete(listener);
+    };
+  }
+
+  public onRemotePlayRequest(listener: (req: RemotePlayRequest) => void): () => void {
+    this.remotePlayListeners.add(listener);
+    return () => {
+      this.remotePlayListeners.delete(listener);
     };
   }
 
@@ -447,6 +462,245 @@ export class SyncEngine {
     return results;
   }
 
+  public async queryPeerMediaFiles(
+    deviceId: string,
+    mediaId: string,
+    overrideIps?: string[]
+  ): Promise<RemotePeerAvailability> {
+    const peer = await getPairedDeviceCredential(deviceId, this.executor);
+    if (!peer || !peer.shared_secret) {
+      throw new Error(`Device ${deviceId} is not paired or missing shared secret.`);
+    }
+
+    const candidateIps = normalizeCandidateIps([
+      ...(overrideIps ?? []),
+      ...(peer.last_ip ? [peer.last_ip] : []),
+    ]);
+    const port = peer.last_port ?? this.preferredPort;
+
+    if (candidateIps.length === 0) {
+      return {
+        device: peer,
+        online: false,
+        files: [],
+        error: 'No known LAN IP address',
+      };
+    }
+
+    try {
+      const localDevice = await this.getLocalDeviceInfo();
+      const bodyPayload: MediaFilesQueryRequest = {
+        version: 1,
+        senderDeviceId: localDevice.deviceId,
+        mediaId,
+      };
+      const rawBody = JSON.stringify(bodyPayload);
+      const auth = signAuthenticatedRequest(peer.shared_secret, 'POST', '/sync/media-files', rawBody);
+
+      const { ip, response } = await tryRequestAcrossCandidateIps(
+        this.transport,
+        candidateIps,
+        port,
+        {
+          method: 'POST',
+          path: '/sync/media-files',
+          headers: {
+            'content-type': 'application/json',
+            'x-veyview-device-id': localDevice.deviceId,
+            'x-veyview-timestamp': auth.timestamp,
+            'x-veyview-nonce': auth.nonce,
+            'x-veyview-signature': auth.signature,
+          },
+          body: rawBody,
+        },
+        Math.min(this.requestTimeoutMs ?? 2000, 2000)
+      );
+
+      if (response.status < 200 || response.status >= 300) {
+        return {
+          device: peer,
+          online: false,
+          files: [],
+          error: `Peer returned ${response.status}`,
+        };
+      }
+
+      const parsed = JSON.parse(response.body) as MediaFilesQueryResponse;
+      const filesWithUrls: RemoteMediaFileInfo[] = (parsed.files || []).map(f => ({
+        ...f,
+        streamUrl: parsed.streamPort
+          ? `http://${ip}:${parsed.streamPort}/stream?token=${encodeURIComponent(f.streamToken)}`
+          : undefined,
+      }));
+
+      return {
+        device: {
+          ...peer,
+          device_name: parsed.responderDeviceName || peer.device_name,
+          last_ip: ip,
+        },
+        online: true,
+        streamPort: parsed.streamPort,
+        resolvedIp: ip,
+        files: filesWithUrls,
+      };
+    } catch (err) {
+      return {
+        device: peer,
+        online: false,
+        files: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  public async queryAllPeersMediaFiles(mediaId: string): Promise<RemotePeerAvailability[]> {
+    const devices = await this.getPairedDevices();
+    if (devices.length === 0) return [];
+    return Promise.all(devices.map(d => this.queryPeerMediaFiles(d.device_id, mediaId)));
+  }
+
+  public async queryAllPeersAvailableMediaIds(): Promise<Set<string>> {
+    const devices = await this.getPairedDevices();
+    const availableIds = new Set<string>();
+    if (devices.length === 0) return availableIds;
+
+    const localDevice = await this.getLocalDeviceInfo();
+    await Promise.all(
+      devices.map(async peer => {
+        if (!peer.shared_secret) return;
+        const candidateIps = normalizeCandidateIps(peer.last_ip ? [peer.last_ip] : []);
+        if (candidateIps.length === 0) return;
+        const port = peer.last_port ?? this.preferredPort;
+        try {
+          const rawBody = JSON.stringify({
+            version: 1,
+            senderDeviceId: localDevice.deviceId,
+          });
+          const auth = signAuthenticatedRequest(
+            peer.shared_secret,
+            'POST',
+            '/sync/available-media-ids',
+            rawBody
+          );
+          const { response } = await tryRequestAcrossCandidateIps(
+            this.transport,
+            candidateIps,
+            port,
+            {
+              method: 'POST',
+              path: '/sync/available-media-ids',
+              headers: {
+                'content-type': 'application/json',
+                'x-veyview-device-id': localDevice.deviceId,
+                'x-veyview-timestamp': auth.timestamp,
+                'x-veyview-nonce': auth.nonce,
+                'x-veyview-signature': auth.signature,
+              },
+              body: rawBody,
+            },
+            Math.min(this.requestTimeoutMs ?? 1500, 1500)
+          );
+          if (response.status >= 200 && response.status < 300) {
+            const parsed = JSON.parse(response.body) as { mediaIds?: string[] };
+            for (const id of parsed.mediaIds || []) {
+              availableIds.add(id);
+            }
+          }
+        } catch {
+          // Ignore offline peers
+        }
+      })
+    );
+    return availableIds;
+  }
+
+  public async triggerRemotePlay(
+    deviceId: string,
+    payload: Omit<RemotePlayRequest, 'version' | 'senderDeviceId' | 'senderDeviceName'>,
+    overrideIps?: string[]
+  ): Promise<RemotePlayResponse> {
+    const peer = await getPairedDeviceCredential(deviceId, this.executor);
+    if (!peer || !peer.shared_secret) {
+      throw new Error(`Device ${deviceId} is not paired or missing shared secret.`);
+    }
+
+    const candidateIps = normalizeCandidateIps([
+      ...(overrideIps ?? []),
+      ...(peer.last_ip ? [peer.last_ip] : []),
+    ]);
+    const port = peer.last_port ?? this.preferredPort;
+
+    if (candidateIps.length === 0) {
+      throw new Error(`No known LAN IP address for ${peer.device_name}.`);
+    }
+
+    const localDevice = await this.getLocalDeviceInfo();
+    let resolvedStreamUrl = payload.streamUrl;
+    if (!resolvedStreamUrl && payload.localFilePath) {
+      const localIps =
+        this.state.hostingIps.length > 0
+          ? this.state.hostingIps
+          : await this.transport.getCandidateIps();
+      const senderIp = localIps[0];
+      if (!senderIp) {
+        throw new Error('Cannot stream to remote device: no local Wi-Fi IPv4 address detected.');
+      }
+      if (isTauriRuntime()) {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const grant = await invoke<{ port: number; token: string }>('register_stream_token', {
+          filePath: payload.localFilePath,
+        });
+        resolvedStreamUrl = `http://${senderIp}:${grant.port}/stream?token=${encodeURIComponent(grant.token)}`;
+      } else {
+        resolvedStreamUrl = `http://${senderIp}:18492/stream?token=push_${encodeURIComponent(payload.fileId || payload.mediaId)}`;
+      }
+    }
+
+    const { localFilePath: _omitLocalPath, ...restPayload } = payload;
+    const requestPayload: RemotePlayRequest = {
+      version: 1,
+      senderDeviceId: localDevice.deviceId,
+      senderDeviceName: localDevice.deviceName,
+      ...restPayload,
+      streamUrl: resolvedStreamUrl,
+    };
+    const rawBody = JSON.stringify(requestPayload);
+    const auth = signAuthenticatedRequest(peer.shared_secret, 'POST', '/sync/remote-play', rawBody);
+
+    const { response } = await tryRequestAcrossCandidateIps(
+      this.transport,
+      candidateIps,
+      port,
+      {
+        method: 'POST',
+        path: '/sync/remote-play',
+        headers: {
+          'content-type': 'application/json',
+          'x-veyview-device-id': localDevice.deviceId,
+          'x-veyview-timestamp': auth.timestamp,
+          'x-veyview-nonce': auth.nonce,
+          'x-veyview-signature': auth.signature,
+        },
+        body: rawBody,
+      },
+      this.requestTimeoutMs
+    );
+
+    if (response.status < 200 || response.status >= 300) {
+      let reason = `Peer rejected remote play (${response.status})`;
+      try {
+        const errBody = JSON.parse(response.body) as Partial<RemotePlayResponse> & { error?: string };
+        reason = errBody.reason || errBody.error || reason;
+      } catch {
+        // ignore parse error
+      }
+      throw new Error(reason);
+    }
+
+    return JSON.parse(response.body) as RemotePlayResponse;
+  }
+
   /**
    * Starts the LAN host listener and enables automatic background sync on
    * startup, window focus/visibility, network reconnect, and periodic intervals.
@@ -561,9 +815,245 @@ export class SyncEngine {
       return this.handleIncomingExchange(req);
     }
 
+    if (req.method === 'POST' && req.path === '/sync/media-files') {
+      return this.handleIncomingMediaFiles(req);
+    }
+
+    if (req.method === 'POST' && req.path === '/sync/remote-play') {
+      return this.handleIncomingRemotePlay(req);
+    }
+
+    if (req.method === 'POST' && req.path === '/sync/available-media-ids') {
+      return this.handleIncomingAvailableMediaIds(req);
+    }
+
     return {
       status: 404,
       body: JSON.stringify({ error: `Unknown sync route: ${req.method} ${req.path}` }),
+    };
+  }
+
+  private async handleIncomingAvailableMediaIds(req: LanHttpRequest): Promise<LanHttpResponse> {
+    const authResult = await this.verifySignedPeerRequest<{ senderDeviceId?: string }>(
+      req,
+      '/sync/available-media-ids'
+    );
+    if (!authResult.ok) return authResult.response;
+
+    const executor = this.executor ?? (await dbService.getSqliteExecutor());
+    const rows = await executor.select<Array<{ media_id: string }>>(
+      `SELECT DISTINCT media_id FROM local_file WHERE file_exists = 1 AND media_id IS NOT NULL AND media_id != ''`
+    );
+    return {
+      status: 200,
+      body: JSON.stringify({
+        version: 1,
+        mediaIds: rows.map(r => r.media_id),
+      }),
+    };
+  }
+
+  private async verifySignedPeerRequest<T extends { senderDeviceId?: string }>(
+    req: LanHttpRequest,
+    path: string
+  ): Promise<
+    | { ok: true; peer: SyncDeviceRecord; payload: T }
+    | { ok: false; response: LanHttpResponse }
+  > {
+    const deviceIdHeader = req.headers['x-veyview-device-id'] || '';
+    const timestamp = req.headers['x-veyview-timestamp'] || '';
+    const nonce = req.headers['x-veyview-nonce'] || '';
+    const signature = req.headers['x-veyview-signature'] || '';
+
+    let payload: T;
+    try {
+      payload = JSON.parse(req.body) as T;
+    } catch {
+      return {
+        ok: false,
+        response: { status: 400, body: JSON.stringify({ error: 'Invalid JSON payload' }) },
+      };
+    }
+
+    const senderDeviceId = deviceIdHeader || payload.senderDeviceId;
+    const peer = senderDeviceId
+      ? await getPairedDeviceCredential(senderDeviceId, this.executor)
+      : null;
+
+    if (!peer || !peer.shared_secret) {
+      return {
+        ok: false,
+        response: { status: 401, body: JSON.stringify({ error: 'Unknown or unpaired sync device' }) },
+      };
+    }
+
+    const validAuth = verifyAuthenticatedRequest(
+      peer.shared_secret,
+      'POST',
+      path,
+      req.body,
+      { timestamp, nonce, signature }
+    );
+    if (!validAuth) {
+      return {
+        ok: false,
+        response: { status: 401, body: JSON.stringify({ error: 'Invalid sync request signature' }) },
+      };
+    }
+
+    return { ok: true, peer, payload };
+  }
+
+  private async handleIncomingMediaFiles(req: LanHttpRequest): Promise<LanHttpResponse> {
+    const authResult = await this.verifySignedPeerRequest<MediaFilesQueryRequest>(req, '/sync/media-files');
+    if (!authResult.ok) return authResult.response;
+
+    const { payload } = authResult;
+    const executor = this.executor ?? (await dbService.getSqliteExecutor());
+    const localDevice = await this.getLocalDeviceInfo();
+
+    const rows = await executor.select<Array<{
+      id: string;
+      media_id: string;
+      path: string;
+      filename: string;
+      extension: string;
+      size: number;
+      file_type: string;
+      season: number | null;
+      episode: number | null;
+      end_episode: number | null;
+      parsed_title: string | null;
+      parsed_year: number | null;
+    }>>(
+      `SELECT id, media_id, path, filename, extension, size, file_type, season, episode, end_episode, parsed_title, parsed_year
+       FROM local_file
+       WHERE media_id = ? AND file_exists = 1`,
+      [payload.mediaId]
+    );
+
+    let streamPort = 0;
+    const files: RemoteMediaFileInfo[] = [];
+
+    for (const row of rows) {
+      let token = `mock_token_${row.id}`;
+      if (isTauriRuntime()) {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const grant = await invoke<{ port: number; token: string }>('register_stream_token', {
+          filePath: row.path,
+        });
+        streamPort = grant.port;
+        token = grant.token;
+      } else {
+        streamPort = 18492;
+      }
+
+      files.push({
+        id: row.id,
+        media_id: row.media_id,
+        filename: row.filename,
+        extension: row.extension,
+        size: row.size,
+        file_type: row.file_type,
+        season: row.season,
+        episode: row.episode,
+        end_episode: row.end_episode,
+        parsed_title: row.parsed_title,
+        parsed_year: row.parsed_year,
+        streamToken: token,
+      });
+    }
+
+    const resp: MediaFilesQueryResponse = {
+      version: 1,
+      accepted: true,
+      responderDeviceId: localDevice.deviceId,
+      responderDeviceName: localDevice.deviceName,
+      streamPort,
+      files,
+    };
+
+    return {
+      status: 200,
+      body: JSON.stringify(resp),
+    };
+  }
+
+  private async handleIncomingRemotePlay(req: LanHttpRequest): Promise<LanHttpResponse> {
+    const authResult = await this.verifySignedPeerRequest<RemotePlayRequest>(req, '/sync/remote-play');
+    if (!authResult.ok) return authResult.response;
+
+    const { payload } = authResult;
+    const executor = this.executor ?? (await dbService.getSqliteExecutor());
+    const localDevice = await this.getLocalDeviceInfo();
+
+    let matchingFiles: Array<{ id: string }> = [];
+    if (payload.fileId) {
+      matchingFiles = await executor.select<Array<{ id: string }>>(
+        'SELECT id FROM local_file WHERE id = ? AND media_id = ? AND file_exists = 1 LIMIT 1',
+        [payload.fileId, payload.mediaId]
+      );
+    }
+    if (matchingFiles.length === 0 && payload.season !== undefined && payload.episode !== undefined) {
+      matchingFiles = await executor.select<Array<{ id: string }>>(
+        'SELECT id FROM local_file WHERE media_id = ? AND season = ? AND episode = ? AND file_exists = 1 LIMIT 1',
+        [payload.mediaId, payload.season, payload.episode]
+      );
+    }
+    if (matchingFiles.length === 0) {
+      matchingFiles = await executor.select<Array<{ id: string }>>(
+        'SELECT id FROM local_file WHERE media_id = ? AND file_exists = 1 LIMIT 1',
+        [payload.mediaId]
+      );
+    }
+
+    if (matchingFiles.length === 0 && !payload.streamUrl) {
+      const resp: RemotePlayResponse = {
+        version: 1,
+        accepted: false,
+        responderDeviceId: localDevice.deviceId,
+        responderDeviceName: localDevice.deviceName,
+        reason: 'Media file is not available on this device.',
+      };
+      return {
+        status: 404,
+        body: JSON.stringify(resp),
+      };
+    }
+
+    const resolvedPayload: RemotePlayRequest = matchingFiles.length > 0
+      ? {
+          ...payload,
+          fileId: matchingFiles[0].id,
+          streamUrl: undefined,
+        }
+      : {
+          ...payload,
+          fileId: undefined,
+        };
+
+    for (const listener of this.remotePlayListeners) {
+      try {
+        listener(resolvedPayload);
+      } catch (err) {
+        console.error('[SyncEngine] Remote play listener error:', err);
+      }
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('veyview:remote-play', { detail: resolvedPayload }));
+    }
+
+    const resp: RemotePlayResponse = {
+      version: 1,
+      accepted: true,
+      responderDeviceId: localDevice.deviceId,
+      responderDeviceName: localDevice.deviceName,
+    };
+
+    return {
+      status: 200,
+      body: JSON.stringify(resp),
     };
   }
 

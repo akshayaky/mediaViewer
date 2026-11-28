@@ -94,6 +94,7 @@ export const FILTER_VALUE_OPTIONS: Record<string, FilterValueOption[]> = {
   ],
   local: [
     { value: 'available', label: 'Available Locally', description: 'Has playable local file(s) on disk' },
+    { value: 'remote', label: 'Available on Other Devices', description: 'Available to stream from paired LAN device(s)' },
     { value: 'missing', label: 'Missing Local File', description: 'Linked local file(s) currently missing' },
     { value: 'none', label: 'No Local File', description: 'No local files linked' }
   ]

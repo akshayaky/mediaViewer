@@ -7,7 +7,8 @@ export type MediaFilterTarget = Partial<Media> & {
   last_watched?: string;
   last_watched_played?: string;
   local_files?: Array<{ exists: boolean }>;
-  local_status?: 'available' | 'missing' | 'none';
+  local_status?: 'available' | 'missing' | 'none' | 'remote';
+  remote_available?: boolean;
 };
 
 export type NumericOperator = 'equal' | 'range' | 'greaterThan' | 'lessThan';
@@ -25,7 +26,7 @@ export type YearFilter =
   | { kind: 'runtime'; operator: NumericOperator; minimum: number; maximum?: number }
   | { kind: 'added'; operator: NumericOperator; minimum: number; maximum?: number }
   | { kind: 'watched'; operator: NumericOperator; minimum: number; maximum?: number }
-  | { kind: 'local'; value: 'available' | 'missing' | 'none' };
+  | { kind: 'local'; value: 'available' | 'missing' | 'none' | 'remote' };
 
 export type MediaFilter = YearFilter;
 
@@ -154,9 +155,9 @@ export const SEARCH_FILTER_DEFINITIONS: SearchFilterDefinition[] = [
     key: 'local',
     syntax: 'local:',
     label: 'Local Files',
-    description: 'Filter by local file availability (available, missing, none)',
-    examples: ['local:available', 'local:missing', 'local:none'],
-    options: ['available', 'missing', 'none'],
+    description: 'Filter by local or other-device file availability (available, remote, missing, none)',
+    examples: ['local:available', 'local:remote', 'local:missing', 'local:none'],
+    options: ['available', 'remote', 'missing', 'none'],
     scopes: ['library']
   }
 ];
@@ -607,12 +608,17 @@ function parseFilterToken(token: string): YearFilter | null {
 
   if (prefix === 'local') {
     const localVal = normalizeForSearch(stripQuotes(rawValue));
-    const localAliases: Record<string, 'available' | 'missing' | 'none'> = {
+    const localAliases: Record<string, 'available' | 'missing' | 'none' | 'remote'> = {
       available: 'available',
       yes: 'available',
       true: 'available',
       present: 'available',
       found: 'available',
+      remote: 'remote',
+      other: 'remote',
+      lan: 'remote',
+      peer: 'remote',
+      network: 'remote',
       missing: 'missing',
       unavailable: 'missing',
       none: 'none',
@@ -773,6 +779,9 @@ export function matchesMediaTextFilter(media: MediaFilterTarget, filters: YearFi
     }
 
     if (filter.kind === 'local') {
+      if (filter.value === 'remote') {
+        return Boolean(media.remote_available) || media.local_status === 'remote';
+      }
       const localStatus = media.local_status ?? (
         media.local_files
           ? (media.local_files.some(file => file.exists)

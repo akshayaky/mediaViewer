@@ -133,6 +133,24 @@ async function createIsolatedExecutor(): Promise<SqliteExecutor> {
       paired_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     )`,
+    `CREATE TABLE local_file (
+      id TEXT PRIMARY KEY,
+      media_id TEXT,
+      path TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      extension TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      discovered_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL,
+      file_exists INTEGER NOT NULL,
+      file_type TEXT NOT NULL,
+      launch_info TEXT,
+      season INTEGER,
+      episode INTEGER,
+      end_episode INTEGER,
+      parsed_title TEXT,
+      parsed_year INTEGER
+    )`,
     `CREATE UNIQUE INDEX idx_external_ids_provider_ext ON external_ids(provider, external_id) WHERE deleted_at IS NULL`,
     `CREATE UNIQUE INDEX idx_playback_progress_media_ep ON playback_progress(media_id, season, episode) WHERE deleted_at IS NULL`,
     `CREATE UNIQUE INDEX idx_skip_segments_lookup ON media_skip_segments(external_id, season, episode) WHERE deleted_at IS NULL`,
@@ -401,5 +419,78 @@ describe('Phase 3: LAN Transport & SyncEngine', () => {
     });
 
     expect(unauth.status).toBe(401);
+  });
+
+  it('queries peer media files with stream URLs and triggers remote play when file is available', async () => {
+    const hostInfo = await hostEngine.getLocalDeviceInfo();
+    const t1 = '2026-06-01T08:00:00.000Z';
+    await seedMedia(hostDb, 'm_remote_1', 'Interstellar', t1, hostInfo.deviceId);
+    await hostDb.execute(
+      `INSERT INTO local_file (id, media_id, path, filename, extension, size, discovered_at, last_seen_at, file_exists, file_type)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['lf_1', 'm_remote_1', 'C:\\Movies\\Interstellar.mkv', 'Interstellar.mkv', 'mkv', 1024, t1, t1, 1, 'movie']
+    );
+
+    const session = await hostEngine.startPairingSession();
+    await clientEngine.pairWithQrText(session.qrText);
+
+    const avail = await clientEngine.queryPeerMediaFiles(hostInfo.deviceId, 'm_remote_1');
+    expect(avail.online).toBe(true);
+    expect(avail.files).toHaveLength(1);
+    expect(avail.files[0].filename).toBe('Interstellar.mkv');
+    expect(avail.files[0].streamUrl).toContain('/stream?token=');
+
+    const remoteMediaIds = await clientEngine.queryAllPeersAvailableMediaIds();
+    expect(remoteMediaIds.has('m_remote_1')).toBe(true);
+
+    const receivedRemotePlays: Array<{ mediaId: string; fileId?: string }> = [];
+    const unsub = hostEngine.onRemotePlayRequest(req => {
+      receivedRemotePlays.push({ mediaId: req.mediaId, fileId: req.fileId });
+    });
+
+    const playResp = await clientEngine.triggerRemotePlay(hostInfo.deviceId, {
+      mediaId: 'm_remote_1',
+      fileId: 'lf_1',
+    });
+    expect(playResp.accepted).toBe(true);
+    expect(receivedRemotePlays).toEqual([{ mediaId: 'm_remote_1', fileId: 'lf_1' }]);
+    unsub();
+  });
+
+  it('rejects remote play when file is not available on target device', async () => {
+    const hostInfo = await hostEngine.getLocalDeviceInfo();
+    const session = await hostEngine.startPairingSession();
+    await clientEngine.pairWithQrText(session.qrText);
+
+    await expect(
+      clientEngine.triggerRemotePlay(hostInfo.deviceId, {
+        mediaId: 'm_missing',
+        fileId: 'lf_missing',
+      })
+    ).rejects.toThrow(/not available/i);
+  });
+
+  it('triggers remote play on a peer that lacks the file by streaming from sender', async () => {
+    const hostInfo = await hostEngine.getLocalDeviceInfo();
+    const session = await hostEngine.startPairingSession();
+    await clientEngine.pairWithQrText(session.qrText);
+
+    const received: Array<{ mediaId: string; streamUrl?: string }> = [];
+    const unsub = hostEngine.onRemotePlayRequest(req => {
+      received.push({ mediaId: req.mediaId, streamUrl: req.streamUrl });
+    });
+
+    const resp = await clientEngine.triggerRemotePlay(hostInfo.deviceId, {
+      mediaId: 'm_push_1',
+      localFilePath: 'C:\\Movies\\PushTest.mkv',
+      filename: 'PushTest.mkv',
+      extension: 'mkv',
+    });
+
+    expect(resp.accepted).toBe(true);
+    expect(received).toHaveLength(1);
+    expect(received[0].mediaId).toBe('m_push_1');
+    expect(received[0].streamUrl).toContain('http://192.168.1.44:18492/stream?token=');
+    unsub();
   });
 });

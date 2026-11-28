@@ -780,6 +780,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         if (selectedFile) {
           objectUrlToRevoke = URL.createObjectURL(selectedFile);
           resolvedUrl = objectUrlToRevoke;
+        } else if (activeFile.path.startsWith('http://') || activeFile.path.startsWith('https://')) {
+          resolvedUrl = activeFile.path;
         } else if (isTauri) {
           try {
             const { invoke } = await import('@tauri-apps/api/core');
@@ -1446,6 +1448,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           return;
         }
 
+        if (activeFile.path.startsWith('http://') || activeFile.path.startsWith('https://')) {
+          if (isMounted) setStreamUrl(activeFile.path);
+          return;
+        }
+
         if (typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
           const { invoke } = await import('@tauri-apps/api/core');
           if (!activeFile.path.startsWith('content://')) {
@@ -1686,7 +1693,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   };
 
   // Save Progress Function
-  const saveProgress = useCallback((pos: number, dur: number, forceCompleted: boolean = false) => {
+  const saveProgress = useCallback(async (pos: number, dur: number, forceCompleted: boolean = false) => {
     if (!media.id || dur <= 0) return;
     if (Math.abs(pos - lastSavedPosRef.current) < 1 && !forceCompleted) return;
 
@@ -1701,23 +1708,24 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     const shouldNotifyCompletion = isCompleted && completionNotificationKeyRef.current !== completionKey;
     if (shouldNotifyCompletion) completionNotificationKeyRef.current = completionKey;
 
-    void dbService.savePlaybackProgress({
-      id: `prog_${media.id}_${seasonNumber}_${episodeNumber}`,
-      media_id: media.id,
-      season: media.type === 'TV Series' ? seasonNumber : 0,
-      episode: media.type === 'TV Series' ? episodeNumber : 0,
-      position_seconds: pos,
-      duration_seconds: dur,
-      updated_at: now,
-      is_completed: isCompleted
-    }).then(async () => {
+    try {
+      await dbService.savePlaybackProgress({
+        id: `prog_${media.id}_${seasonNumber}_${episodeNumber}`,
+        media_id: media.id,
+        season: media.type === 'TV Series' ? seasonNumber : 0,
+        episode: media.type === 'TV Series' ? episodeNumber : 0,
+        position_seconds: pos,
+        duration_seconds: dur,
+        updated_at: now,
+        is_completed: isCompleted
+      });
       if (shouldNotifyCompletion) await onPlaybackCompleted?.();
-    }).catch(error => {
+    } catch (error) {
       if (shouldNotifyCompletion && completionNotificationKeyRef.current === completionKey) {
         completionNotificationKeyRef.current = null;
       }
       console.error('Failed to save playback progress or refresh episode history:', error);
-    });
+    }
   }, [media.id, media.type, seasonNumber, episodeNumber, onPlaybackCompleted, skipSegments?.outro?.start]);
 
   const switchEpisode = useCallback(async (file: LocalFile, season: number, episode: number, title: string) => {
@@ -2156,7 +2164,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [togglePlay, toggleMute, toggleFullscreen, toggleSubtitles, cycleSubtitles, cycleAudio, handleSpeedChange, playbackSpeed]);
 
-  const handleExitPlayer = () => {
+  const handleExitPlayer = async () => {
     if (isAndroid && typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
       import('@tauri-apps/api/core').then(({ invoke }) => {
         void invoke('set_screen_orientation', { orientation: 'user' });
@@ -2167,13 +2175,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     }
     if (useNativePlayer) {
       if (durationRef.current > 0) {
-        saveProgress(currentTimeRef.current, durationRef.current);
+        await saveProgress(currentTimeRef.current, durationRef.current);
       }
       void nativePlayerService.destroy();
     } else {
       const video = videoRef.current;
       if (video && video.duration > 0) {
-        saveProgress(video.currentTime, video.duration);
+        await saveProgress(video.currentTime, video.duration);
       }
     }
     onClose();

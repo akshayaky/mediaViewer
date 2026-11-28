@@ -10,7 +10,7 @@ import { UniversalSearchOverlay } from './components/UniversalSearchOverlay';
 import { TitleBarDragRegion } from './components/TitleBarDragRegion';
 import { dbService } from './services/DatabaseService';
 import { syncEngine } from './sync/syncEngine';
-import { Media, MediaHistory, SelectMediaOptions } from './types/media';
+import { LocalFile, Media, MediaHistory, SelectMediaOptions } from './types/media';
 import { animateAccentTransition, getAccentRgb } from './helper/mediaDetailTheme';
 
 const NOOP_PREVIEW_START = () => {};
@@ -59,6 +59,7 @@ export function App() {
   const [isUniversalSearchOpen, setIsUniversalSearchOpen] = useState(false);
   const [universalSearchQuery, setUniversalSearchQuery] = useState('');
   const [autoPlayFileId, setAutoPlayFileId] = useState<string | null>(null);
+  const [autoPlayRemoteFile, setAutoPlayRemoteFile] = useState<LocalFile | null>(null);
   const [autoPlayOnOpen, setAutoPlayOnOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isCollapsed, setIsCollapsed] = useState(false);
@@ -152,7 +153,48 @@ export function App() {
       }
     }
     initApp();
+
+    const unsubRemotePlay = syncEngine.onRemotePlayRequest(async (req) => {
+      try {
+        const media = await dbService.getMediaById(req.mediaId);
+        if (!media) return;
+        if (req.fileId) {
+          setAutoPlayRemoteFile(null);
+          setAutoPlayFileId(req.fileId);
+          setAutoPlayOnOpen(false);
+        } else if (req.streamUrl) {
+          setAutoPlayFileId(null);
+          setAutoPlayOnOpen(false);
+          setAutoPlayRemoteFile({
+            id: `remote_${Date.now()}`,
+            media_id: req.mediaId,
+            path: req.streamUrl,
+            filename: req.filename || media.title,
+            extension: req.extension || 'mp4',
+            size: req.size || 0,
+            discovered_at: '',
+            last_seen_at: '',
+            exists: true,
+            file_type: (req.fileType as LocalFile['file_type']) || 'movie',
+            parsed_title: req.title || media.title,
+            season: req.season,
+            episode: req.episode,
+          });
+        } else {
+          setAutoPlayRemoteFile(null);
+          setAutoPlayFileId(null);
+          setAutoPlayOnOpen(true);
+        }
+        if (selectedMediaRef.current?.id !== media.id) {
+          handleSelectMedia(media);
+        }
+      } catch (err) {
+        console.error('Failed to handle remote play request:', err);
+      }
+    });
+
     return () => {
+      unsubRemotePlay();
       syncEngine.stopAutoSync();
     };
   }, []);
@@ -1080,9 +1122,11 @@ export function App() {
         onAccentColorChange={setSelectedAccentColor}
         accentColorOverride={selectedAccentColor}
         autoPlayFileId={autoPlayFileId || undefined}
+        autoPlayRemoteFile={autoPlayRemoteFile || undefined}
         autoPlayOnOpen={autoPlayOnOpen}
         onAutoPlayHandled={() => {
           setAutoPlayFileId(null);
+          setAutoPlayRemoteFile(null);
           setAutoPlayOnOpen(false);
         }}
       />

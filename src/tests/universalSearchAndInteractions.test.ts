@@ -124,7 +124,7 @@ describe('Universal Search Filters & Discovery', () => {
     expect(FILTER_VALUE_OPTIONS.rating.map(o => o.value)).toContain('>3');
     expect(FILTER_VALUE_OPTIONS.genre.map(o => o.value)).toContain('Action');
     expect(FILTER_VALUE_OPTIONS.genre.map(o => o.value)).toContain('Sci-Fi');
-    expect(FILTER_VALUE_OPTIONS.local.map(o => o.value)).toEqual(['available', 'missing', 'none']);
+    expect(FILTER_VALUE_OPTIONS.local.map(o => o.value)).toEqual(['available', 'remote', 'missing', 'none']);
   });
 
   it('supports combining multiple diverse search filters', () => {

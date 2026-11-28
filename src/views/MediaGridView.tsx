@@ -3,6 +3,7 @@ import { MediaCard } from '../components/MediaCard';
 import { AddMediaModal } from '../components/AddMediaModal';
 import { Media, MediaCardOrientation, MediaGridGroupField, MediaGridPreferences, MediaGridSortField, MediaHistory, MediaType, SelectMediaOptions } from '../types/media';
 import { dbService } from '../services/DatabaseService';
+import { syncEngine } from '../sync/syncEngine';
 import { ArrowDownUp, Building, Search, Filter, Plus, X, RotateCcw, ChevronRight, MoreHorizontal, ChevronUp } from 'lucide-react';
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
 import { getLastWatchedEpisodeArtwork } from '../helper/episodeProgress';
@@ -176,6 +177,7 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
   const [scoreByMediaId, setScoreByMediaId] = useState<Record<string, number | undefined>>({});
   const [historyByMediaId, setHistoryByMediaId] = useState<Record<string, MediaHistory[]>>({});
   const [localFilesByMediaId, setLocalFilesByMediaId] = useState<Record<string, Array<{ exists: boolean }>>>({});
+  const [remoteAvailableIds, setRemoteAvailableIds] = useState<Set<string>>(() => new Set());
   const [companyLogos, setCompanyLogos] = useState<Record<string, string>>({});
   const [landscapeImageByMediaId, setLandscapeImageByMediaId] = useState<Record<string, string | undefined>>({});
   const [orientationByType, setOrientationByType] = useState<Partial<Record<MediaType, MediaCardOrientation>>>({});
@@ -228,6 +230,9 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
     }
     setMediaList(media);
     setLocalFilesByMediaId(localMap);
+    void syncEngine.queryAllPeersAvailableMediaIds().then(ids => {
+      setRemoteAvailableIds(ids);
+    }).catch(() => {});
     setCompanyLogos(loadedCompanyLogos);
     setStateByMediaId(Object.fromEntries(states.map(state => [state.media_id, state])));
     setScoreByMediaId(Object.fromEntries(media.map((item, index) => [item.id, histories[index][0]?.score])));
@@ -489,7 +494,8 @@ useEffect(() => {
           score: scoreByMediaId[media.id],
           last_watched: stateByMediaId[media.id]?.last_watched_played,
           last_watched_played: stateByMediaId[media.id]?.last_watched_played,
-          local_files: localFilesByMediaId[media.id] || []
+          local_files: localFilesByMediaId[media.id] || [],
+          remote_available: remoteAvailableIds.has(media.id)
         },
         parsedTextFilter.filters
       )

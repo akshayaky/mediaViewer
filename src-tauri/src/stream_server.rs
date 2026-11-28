@@ -1,14 +1,68 @@
+use std::collections::hash_map::RandomState;
+use std::collections::HashMap;
 use std::fs::File;
+use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::Once;
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::{Mutex, Once, OnceLock};
 use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static STREAM_PORT: AtomicU16 = AtomicU16::new(0);
 static START_SERVER_ONCE: Once = Once::new();
-static APP_HANDLE: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+static STREAM_TOKENS: OnceLock<Mutex<HashMap<String, StreamGrant>>> = OnceLock::new();
+static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+const DEFAULT_TOKEN_TTL_SECS: u64 = 12 * 60 * 60;
+
+struct StreamGrant {
+    file_path: String,
+    expires_at_ms: u64,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_else(|_| Duration::from_secs(0))
+        .as_millis() as u64
+}
+
+fn generate_stream_token() -> String {
+    let seq = TOKEN_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let ts = now_ms();
+    let mut h1 = RandomState::new().build_hasher();
+    h1.write_u64(seq);
+    h1.write_u64(ts);
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u64(ts ^ 0x9e37_79b9_7f4a_7c15);
+    h2.write_u64(seq.wrapping_mul(0xbf58_476d_1ce4_e5b9));
+    format!("{:016x}{:016x}", h1.finish(), h2.finish())
+}
+
+pub fn register_stream_token(file_path: String, ttl_secs: Option<u64>) -> (u16, String) {
+    let port = ensure_stream_server_running();
+    let token = generate_stream_token();
+    let now = now_ms();
+    let ttl_ms = ttl_secs.unwrap_or(DEFAULT_TOKEN_TTL_SECS).saturating_mul(1000);
+    let expires_at_ms = now.saturating_add(ttl_ms);
+
+    let map = STREAM_TOKENS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        guard.retain(|_, grant| grant.expires_at_ms > now);
+        guard.insert(
+            token.clone(),
+            StreamGrant {
+                file_path,
+                expires_at_ms,
+            },
+        );
+    }
+
+    (port, token)
+}
 
 pub fn init_app_handle(app: tauri::AppHandle) {
     let _ = APP_HANDLE.set(app);
@@ -16,8 +70,8 @@ pub fn init_app_handle(app: tauri::AppHandle) {
 
 pub fn ensure_stream_server_running() -> u16 {
     START_SERVER_ONCE.call_once(|| {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .or_else(|_| TcpListener::bind("127.0.0.1:18492"))
+        let listener = TcpListener::bind("0.0.0.0:0")
+            .or_else(|_| TcpListener::bind("0.0.0.0:18492"))
             .expect("Failed to bind local video streaming server");
 
         let port = listener.local_addr().expect("Failed to get local addr").port();
@@ -63,12 +117,38 @@ fn handle_connection(stream: &mut TcpStream) {
         None => (raw_path, ""),
     };
 
-    let file_path = match parse_query_param(query_str, "path") {
-        Some(p) => url_decode(&p),
-        None => {
-            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 15\r\n\r\nMissing path param");
+    let file_path = if let Some(token) = parse_query_param(query_str, "token") {
+        let decoded_token = url_decode(&token);
+        let now = now_ms();
+        let resolved = STREAM_TOKENS
+            .get()
+            .and_then(|map| map.lock().ok())
+            .and_then(|guard| {
+                guard
+                    .get(&decoded_token)
+                    .filter(|grant| grant.expires_at_ms > now)
+                    .map(|grant| grant.file_path.clone())
+            });
+        match resolved {
+            Some(p) => p,
+            None => {
+                let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 20\r\n\r\nInvalid stream token");
+                return;
+            }
+        }
+    } else if let Some(p) = parse_query_param(query_str, "path") {
+        let is_loopback = stream
+            .peer_addr()
+            .map(|addr| addr.ip().is_loopback())
+            .unwrap_or(false);
+        if !is_loopback {
+            let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 21\r\n\r\nStream token required");
             return;
         }
+        url_decode(&p)
+    } else {
+        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 18\r\n\r\nMissing path/token");
+        return;
     };
 
     let (mut file, file_len, mime_type) = if file_path.starts_with("content://") {

@@ -455,7 +455,13 @@ fn handle_sync_connection(
         return;
     }
 
-    if method != "POST" || (path != "/sync/pair" && path != "/sync/exchange") {
+    if method != "POST"
+        || (path != "/sync/pair"
+            && path != "/sync/exchange"
+            && path != "/sync/media-files"
+            && path != "/sync/remote-play"
+            && path != "/sync/available-media-ids")
+    {
         write_http_response(stream, 404, r#"{"error":"Unknown sync route"}"#);
         return;
     }

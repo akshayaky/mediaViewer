@@ -85,6 +85,24 @@ async fn scan_directory(
     Ok(results)
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StreamTokenInfo {
+    port: u16,
+    token: String,
+}
+
+#[tauri::command]
+fn register_stream_token(
+    app: tauri::AppHandle,
+    file_path: String,
+    ttl_secs: Option<u64>,
+) -> Result<StreamTokenInfo, String> {
+    stream_server::init_app_handle(app);
+    let (port, token) = stream_server::register_stream_token(file_path, ttl_secs);
+    Ok(StreamTokenInfo { port, token })
+}
+
 #[tauri::command]
 fn get_video_stream_url(app: tauri::AppHandle, file_path: String) -> Result<String, String> {
     stream_server::init_app_handle(app);
@@ -277,6 +295,7 @@ pub fn run() {
             select_subtitle_file,
             scan_directory,
             get_video_stream_url,
+            register_stream_token,
             get_subtitle_url,
             list_subtitle_files,
             grant_video_files_access,

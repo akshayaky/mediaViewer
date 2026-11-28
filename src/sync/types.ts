@@ -232,3 +232,70 @@ export interface SqliteExecutor {
     bindValues?: unknown[]
   ): Promise<{ rowsAffected: number; lastInsertId?: number }>;
 }
+
+export interface RemoteMediaFileInfo {
+  id: string;
+  media_id: string;
+  filename: string;
+  extension: string;
+  size: number;
+  file_type: string;
+  season?: number | null;
+  episode?: number | null;
+  end_episode?: number | null;
+  parsed_title?: string | null;
+  parsed_year?: number | null;
+  streamToken: string;
+  streamUrl?: string;
+}
+
+export interface MediaFilesQueryRequest {
+  version: 1;
+  senderDeviceId: string;
+  mediaId: string;
+}
+
+export interface MediaFilesQueryResponse {
+  version: 1;
+  accepted: boolean;
+  responderDeviceId: string;
+  responderDeviceName: string;
+  streamPort: number;
+  files: RemoteMediaFileInfo[];
+}
+
+export interface RemotePlayRequest {
+  version: 1;
+  senderDeviceId: string;
+  senderDeviceName: string;
+  mediaId: string;
+  fileId?: string;
+  season?: number;
+  episode?: number;
+  position?: number;
+  startFromBeginning?: boolean;
+  streamUrl?: string;
+  localFilePath?: string;
+  filename?: string;
+  extension?: string;
+  size?: number;
+  fileType?: string;
+  title?: string;
+}
+
+export interface RemotePlayResponse {
+  version: 1;
+  accepted: boolean;
+  responderDeviceId: string;
+  responderDeviceName: string;
+  reason?: string;
+}
+
+export interface RemotePeerAvailability {
+  device: SyncDeviceRecord;
+  online: boolean;
+  streamPort?: number;
+  resolvedIp?: string;
+  files: RemoteMediaFileInfo[];
+  error?: string;
+}

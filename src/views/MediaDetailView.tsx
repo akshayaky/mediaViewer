@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LocalFile, Media, MediaHistory, MediaStatus, MediaType } from '../types/media';
 import { useMediaDetail } from '../hooks/useMediaDetail';
+import { calculateResumeTarget } from '../helper/episodeProgress';
 import { useDominantColor } from '../helper/useDominantColour';
 import { getMediaTheme } from '../helper/mediaDetailTheme';
 import { getHighQualityBackdropUrl, getLastWatchedEpisodeArtwork, isEpisodeWatched } from '../helper/episodeProgress';
@@ -14,8 +15,11 @@ import { FixMatchModal } from '../components/FixMatchModal';
 import { BackdropPickerModal } from '../components/BackdropPickerModal';
 import { MergeDuplicateModal } from '../components/MergeDuplicateModal';
 import { VideoPlayerModal } from '../components/VideoPlayerModal';
+import { PlayOnDeviceModal } from '../components/PlayOnDeviceModal';
 import { TitleBarPortal } from '../components/TitleBarDragRegion';
 import { HorizontalDragScroll } from '../components/HorizontalDragScroll';
+import { syncEngine } from '../sync/syncEngine';
+import { LocalDeviceInfo, RemoteMediaFileInfo, RemotePeerAvailability } from '../sync/types';
 import { toLanguageCode } from '../services/MediaTextFilter';
 import { tmdbProvider } from '../providers/TMDBProvider';
 import { igdbProvider } from '../providers/IGDBProvider';
@@ -28,6 +32,7 @@ import {
   Gamepad2,
   FolderCheck,
   FolderX,
+  Cast,
   Globe,
   Plus,
   History,
@@ -86,6 +91,7 @@ interface MediaDetailViewProps {
   onAccentColorChange?: (color: string) => void;
   accentColorOverride?: string;
   autoPlayFileId?: string;
+  autoPlayRemoteFile?: LocalFile;
   autoPlayOnOpen?: boolean;
   onAutoPlayHandled?: () => void;
   isTransitioning?: boolean;
@@ -144,6 +150,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   onAccentColorChange,
   accentColorOverride,
   autoPlayFileId,
+  autoPlayRemoteFile,
   autoPlayOnOpen,
   onAutoPlayHandled,
   isTransitioning = false,
@@ -172,6 +179,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     handleAddRelatedToLibrary,
     updateCurrentMedia,
     allProgress,
+    allSkipSegments,
     getResumeTarget,
     toggleEpisodeWatchStatus,
     linkFileToEpisode,
@@ -491,7 +499,215 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const activeLocalFile = localFiles.find(lf => lf.exists) || localFiles[0];
   const isAvailableLocally = localFiles.some(lf => lf.exists);
   const isLocalMissing = localFiles.length > 0 && !isAvailableLocally;
+
+  const [localDeviceInfo, setLocalDeviceInfo] = useState<LocalDeviceInfo | null>(null);
+  const [peerAvailabilities, setPeerAvailabilities] = useState<RemotePeerAvailability[]>([]);
+  const [isScanningPeers, setIsScanningPeers] = useState(false);
+  const [remoteToast, setRemoteToast] = useState<string | null>(null);
+  const [playOnDeviceTarget, setPlayOnDeviceTarget] = useState<{
+    file?: LocalFile;
+    season?: number;
+    episode?: number;
+    episodeTitle?: string;
+    position?: number;
+  } | null>(null);
+
+  const refreshPeerAvailabilities = useCallback(async () => {
+    setIsScanningPeers(true);
+    try {
+      const [localInfo, peers] = await Promise.all([
+        syncEngine.getLocalDeviceInfo().catch(() => null),
+        syncEngine.queryAllPeersMediaFiles(currentMedia.id).catch(() => []),
+      ]);
+      setLocalDeviceInfo(localInfo);
+      setPeerAvailabilities(peers);
+    } finally {
+      setIsScanningPeers(false);
+    }
+  }, [currentMedia.id]);
+
+  useEffect(() => {
+    if (isTransitioning || currentMedia.type === 'VideoGame') return;
+    void refreshPeerAvailabilities();
+  }, [isTransitioning, currentMedia.type, refreshPeerAvailabilities]);
+
+  const findMatchingPeerFile = useCallback(
+    (files: RemoteMediaFileInfo[], season?: number, episode?: number): RemoteMediaFileInfo | undefined => {
+      if (!files.length) return undefined;
+      if (season !== undefined && episode !== undefined && season > 0 && episode > 0) {
+        return files.find(
+          f =>
+            Number(f.season) === Number(season) &&
+            Number(f.episode) <= Number(episode) &&
+            Number(f.end_episode ?? f.episode) >= Number(episode)
+        );
+      }
+      return files[0];
+    },
+    []
+  );
+
+  const firstRemotePeerWithFile = peerAvailabilities.find(
+    p => p.online && p.files.some(f => Boolean(f.streamUrl))
+  );
+  const firstRemoteFile = firstRemotePeerWithFile?.files.find(f => Boolean(f.streamUrl));
+
+  const remoteSyntheticFiles = useMemo<LocalFile[]>(() => {
+    const out: LocalFile[] = [];
+    const seenEpisodeKeys = new Set<string>();
+    for (const peer of peerAvailabilities) {
+      if (!peer.online) continue;
+      for (const rf of peer.files) {
+        if (!rf.streamUrl) continue;
+        const epKey = rf.season !== undefined && rf.episode !== undefined
+          ? `${rf.season}_${rf.episode}`
+          : rf.id;
+        if (seenEpisodeKeys.has(epKey)) continue;
+        seenEpisodeKeys.add(epKey);
+        out.push({
+          id: rf.id,
+          media_id: currentMedia.id,
+          path: rf.streamUrl,
+          filename: rf.filename,
+          extension: rf.extension,
+          size: rf.size,
+          discovered_at: '',
+          last_seen_at: '',
+          exists: true,
+          file_type: (rf.file_type as LocalFile['file_type']) || 'movie',
+          parsed_title: rf.parsed_title ?? undefined,
+          parsed_year: rf.parsed_year ?? undefined,
+          season: rf.season ?? undefined,
+          episode: rf.episode ?? undefined,
+          end_episode: rf.end_episode ?? undefined,
+        });
+      }
+    }
+    return out;
+  }, [peerAvailabilities, currentMedia.id]);
+
+  const allPlayableFiles = useMemo<LocalFile[]>(() => {
+    const localEpisodeKeys = new Set<string>();
+    for (const lf of localFiles) {
+      if (!lf.exists) continue;
+      if (lf.season !== undefined && lf.episode !== undefined) {
+        localEpisodeKeys.add(`${lf.season}_${lf.episode}`);
+      }
+    }
+    const remoteOnly = remoteSyntheticFiles.filter(rf => {
+      if (rf.season !== undefined && rf.episode !== undefined) {
+        return !localEpisodeKeys.has(`${rf.season}_${rf.episode}`);
+      }
+      return !localFiles.some(lf => lf.exists);
+    });
+    return [...localFiles, ...remoteOnly];
+  }, [localFiles, remoteSyntheticFiles]);
+
+  const getSavedPositionFor = useCallback(
+    async (seasonNum: number, episodeNum: number): Promise<number> => {
+      const s = currentMedia.type === 'TV Series' ? seasonNum : 0;
+      const e = currentMedia.type === 'TV Series' ? episodeNum : 0;
+      const inMem = allProgress.find(
+        p => Number(p.season || 0) === Number(s) && Number(p.episode || 0) === Number(e)
+      );
+      if (inMem) {
+        return !inMem.is_completed && inMem.position_seconds > 0 ? inMem.position_seconds : 0;
+      }
+      const fromDb = await dbService.getPlaybackProgress(currentMedia.id, s, e).catch(() => null);
+      return fromDb && !fromDb.is_completed && fromDb.position_seconds > 0 ? fromDb.position_seconds : 0;
+    },
+    [allProgress, currentMedia.id, currentMedia.type]
+  );
+
+  const handleStreamRemoteFile = async (
+    peer: RemotePeerAvailability,
+    remoteFile: RemoteMediaFileInfo,
+    seasonNum?: number,
+    episodeNum?: number,
+    epTitle?: string,
+    positionSeconds?: number
+  ) => {
+    if (!remoteFile.streamUrl) return;
+    const resolvedSeason = seasonNum ?? remoteFile.season ?? 0;
+    const resolvedEpisode = episodeNum ?? remoteFile.episode ?? 0;
+    const matchedSeason = currentMedia.seasons?.find(s => Number(s.season_number) === Number(resolvedSeason));
+    const matchedEpisode = matchedSeason?.episodes?.find(e => Number(e.episode_number) === Number(resolvedEpisode));
+    const resolvedPosition =
+      positionSeconds !== undefined
+        ? positionSeconds
+        : await getSavedPositionFor(resolvedSeason, resolvedEpisode);
+
+    const syntheticFile: LocalFile = {
+      id: remoteFile.id,
+      media_id: currentMedia.id,
+      path: remoteFile.streamUrl,
+      filename: remoteFile.filename,
+      extension: remoteFile.extension,
+      size: remoteFile.size,
+      discovered_at: '',
+      last_seen_at: '',
+      exists: true,
+      file_type: (remoteFile.file_type as LocalFile['file_type']) || 'movie',
+      parsed_title: remoteFile.parsed_title ?? undefined,
+      parsed_year: remoteFile.parsed_year ?? undefined,
+      season: remoteFile.season ?? undefined,
+      episode: remoteFile.episode ?? undefined,
+      end_episode: remoteFile.end_episode ?? undefined,
+    };
+
+    setActivePlayerSession({
+      file: syntheticFile,
+      season: resolvedSeason,
+      episode: resolvedEpisode,
+      position: resolvedPosition,
+      title: epTitle || matchedEpisode?.name || remoteFile.parsed_title || `${remoteFile.filename} (${peer.device.device_name})`,
+      previewFrame: null,
+      previewSourceRect: null,
+    });
+  };
+
+  const handleTriggerRemotePlay = async (
+    peer: RemotePeerAvailability,
+    remoteFile?: RemoteMediaFileInfo,
+    seasonNum?: number,
+    episodeNum?: number,
+    positionSeconds?: number,
+    localSourceFile?: LocalFile,
+    epTitle?: string
+  ) => {
+    const resolvedSeason = seasonNum ?? remoteFile?.season ?? localSourceFile?.season ?? 0;
+    const resolvedEpisode = episodeNum ?? remoteFile?.episode ?? localSourceFile?.episode ?? 0;
+    const resolvedPosition =
+      positionSeconds !== undefined
+        ? positionSeconds
+        : await getSavedPositionFor(resolvedSeason, resolvedEpisode);
+
+    await syncEngine.triggerRemotePlay(peer.device.device_id, {
+      mediaId: currentMedia.id,
+      fileId: remoteFile?.id,
+      season: resolvedSeason || undefined,
+      episode: resolvedEpisode || undefined,
+      position: resolvedPosition,
+      ...(!remoteFile && localSourceFile?.exists
+        ? {
+            localFilePath: localSourceFile.path,
+            filename: localSourceFile.filename,
+            extension: localSourceFile.extension,
+            size: localSourceFile.size,
+            fileType: localSourceFile.file_type,
+            title: epTitle || localSourceFile.parsed_title || currentMedia.title,
+          }
+        : {}),
+    });
+    setRemoteToast(`Playing on ${peer.device.device_name}`);
+    setTimeout(() => setRemoteToast(null), 4000);
+  };
   const resumeTarget = getResumeTarget();
+  const remoteResumeTarget = useMemo(() => {
+    if (resumeTarget || remoteSyntheticFiles.length === 0) return null;
+    return calculateResumeTarget(currentMedia, remoteSyntheticFiles, allProgress, historyList, allSkipSegments);
+  }, [resumeTarget, remoteSyntheticFiles, currentMedia, allProgress, historyList, allSkipSegments]);
+  const effectiveResumeTarget = resumeTarget || remoteResumeTarget;
   const [isHoveringPlay, setIsHoveringPlay] = useState(false);
   const [hoverResumeFrame, setHoverResumeFrame] = useState<string | null>(null);
 
@@ -526,6 +742,10 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     const matchedEpisode = matchedSeason?.episodes?.find(e => Number(e.episode_number) === Number(targetEpisode));
     const resolvedFallbackTitle = matchedEpisode?.name;
 
+    const savedPosition = targetFile && !startFromBeginning
+      ? await getSavedPositionFor(targetSeason, targetEpisode)
+      : 0;
+
     const target: {
       file: LocalFile;
       season: number;
@@ -536,15 +756,15 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       title?: string;
     } | null = targetFile ? {
       file: targetFile,
-      season: targetFile.season || 0,
-      episode: targetFile.episode || 0,
-      position: startFromBeginning ? 0 : 0,
-      label: 'Play',
-      hasSavedProgress: false,
+      season: targetSeason,
+      episode: targetEpisode,
+      position: startFromBeginning ? 0 : savedPosition,
+      label: savedPosition > 0 ? 'Resume' : 'Play',
+      hasSavedProgress: savedPosition > 0,
       title: episodeTitle || resolvedFallbackTitle
-    } : (resumeTarget ? {
-      ...resumeTarget,
-      title: resumeTarget.title || resolvedFallbackTitle
+    } : (effectiveResumeTarget ? {
+      ...effectiveResumeTarget,
+      title: effectiveResumeTarget.title || resolvedFallbackTitle
     } : null);
 
     if (!target) {
@@ -575,12 +795,21 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   };
 
   useEffect(() => {
-    const autoPlayKey = autoPlayFileId || (autoPlayOnOpen ? 'resume' : null);
+    const autoPlayKey = autoPlayRemoteFile
+      ? `remote:${autoPlayRemoteFile.path}`
+      : autoPlayFileId || (autoPlayOnOpen ? 'resume' : null);
     if (!autoPlayKey) {
       handledAutoPlayKey.current = null;
       return;
     }
-    if (!localFiles.length || handledAutoPlayKey.current === autoPlayKey) return;
+    if (handledAutoPlayKey.current === autoPlayKey) return;
+    if (autoPlayRemoteFile) {
+      handledAutoPlayKey.current = autoPlayKey;
+      void handleTriggerPlay(autoPlayRemoteFile, false, autoPlayRemoteFile.parsed_title);
+      onAutoPlayHandled?.();
+      return;
+    }
+    if (!localFiles.length) return;
     const file = autoPlayFileId ? localFiles.find(localFile => localFile.id === autoPlayFileId) : undefined;
     if (autoPlayFileId && !file) return;
     handledAutoPlayKey.current = autoPlayKey;
@@ -590,7 +819,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       void handleTriggerPlay();
     }
     onAutoPlayHandled?.();
-  }, [autoPlayFileId, autoPlayOnOpen, localFiles, onAutoPlayHandled, handleTriggerPlay]);
+  }, [autoPlayFileId, autoPlayRemoteFile, autoPlayOnOpen, localFiles, onAutoPlayHandled, handleTriggerPlay]);
 
   useEffect(() => {
     if (isTransitioning) return;
@@ -1265,35 +1494,111 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         </div>
       </div>
 
-      {activeLocalFile && isAvailableLocally && (
+      {((activeLocalFile && isAvailableLocally) || (firstRemotePeerWithFile && firstRemoteFile)) && (
         <div
           ref={playButtonRowRef}
-          className={`mdv-play-row mdv-sidebar-aware flex flex-wrap ${isPlayButtonStuck ? isDesktopLayout ?'w-full justify-center':'w-full justify-center' : ''} gap-3`}
+          className={`mdv-play-row mdv-sidebar-aware flex flex-wrap items-center ${isPlayButtonStuck ? isDesktopLayout ?'w-full justify-center':'w-full justify-center' : ''} gap-3`}
           data-sidebar-aware
           style={{ 
             paddingLeft: isDesktopLayout ? undefined : '1rem',
             paddingTop: isPlayButtonStuck? undefined  :'1.5rem'
           }}
         >
-          <button
-            onMouseEnter={() => setIsHoveringPlay(true)}
-            onMouseLeave={() => setIsHoveringPlay(false)}
-            onClick={() => handleTriggerPlay(undefined, false)}
-            className="mdv-btn mdv-btn-play flex items-center space-x-2"
-          >
-            <Play className="mdv-icon-lg" fill="currentColor" />
-            <span>{resumeTarget ? resumeTarget.label.toUpperCase() : `PLAY ${currentMedia.type === 'VideoGame' ? 'GAME' : 'MEDIA'}`}</span>
-          </button>
+          {activeLocalFile && isAvailableLocally ? (
+            <>
+              <button
+                onMouseEnter={() => setIsHoveringPlay(true)}
+                onMouseLeave={() => setIsHoveringPlay(false)}
+                onClick={() => handleTriggerPlay(undefined, false)}
+                className="mdv-btn mdv-btn-play flex items-center space-x-2"
+              >
+                <Play className="mdv-icon-lg" fill="currentColor" />
+                <span>{resumeTarget ? resumeTarget.label.toUpperCase() : `PLAY ${currentMedia.type === 'VideoGame' ? 'GAME' : 'MEDIA'}`}</span>
+              </button>
 
-          {/* Only show Start from Beginning when there's saved progress */}
-          {resumeTarget?.hasSavedProgress && currentMedia.type !== 'VideoGame' && (
+              {/* Only show Start from Beginning when there's saved progress */}
+              {resumeTarget?.hasSavedProgress && currentMedia.type !== 'VideoGame' && (
+                <button
+                  onClick={() => handleTriggerPlay(undefined, true)}
+                  className="pointer-events-auto px-4 py-3 rounded-2xl bg-[var(--mdv-card-bg)] hover:brightness-110 text-[var(--mdv-heading)] font-bold text-xs border border-[var(--mdv-divider)] backdrop-blur-md transition-all cursor-pointer shadow-md"
+                  title="Restart playback from 00:00"
+                >
+                  Start from Beginning
+                </button>
+              )}
+            </>
+          ) : firstRemotePeerWithFile && firstRemoteFile ? (
+            <>
+              <button
+                onClick={() => {
+                  const targetFile = effectiveResumeTarget?.file || remoteSyntheticFiles[0];
+                  if (targetFile) {
+                    void handleTriggerPlay(
+                      targetFile,
+                      false,
+                      effectiveResumeTarget?.title
+                    );
+                  } else {
+                    void handleStreamRemoteFile(
+                      firstRemotePeerWithFile,
+                      firstRemoteFile,
+                      firstRemoteFile.season || undefined,
+                      firstRemoteFile.episode || undefined
+                    );
+                  }
+                }}
+                className="mdv-btn mdv-btn-play flex items-center space-x-2"
+                title={`Stream from ${firstRemotePeerWithFile.device.device_name}`}
+              >
+                <Play className="mdv-icon-lg" fill="currentColor" />
+                <span>
+                  {effectiveResumeTarget
+                    ? `${effectiveResumeTarget.label.toUpperCase()} (${firstRemotePeerWithFile.device.device_name.toUpperCase()})`
+                    : `STREAM FROM ${firstRemotePeerWithFile.device.device_name.toUpperCase()}`}
+                </span>
+              </button>
+
+              {effectiveResumeTarget?.hasSavedProgress && (
+                <button
+                  onClick={() => {
+                    const targetFile = effectiveResumeTarget.file || remoteSyntheticFiles[0];
+                    if (targetFile) {
+                      void handleTriggerPlay(targetFile, true, effectiveResumeTarget.title);
+                    }
+                  }}
+                  className="pointer-events-auto px-4 py-3 rounded-2xl bg-[var(--mdv-card-bg)] hover:brightness-110 text-[var(--mdv-heading)] font-bold text-xs border border-[var(--mdv-divider)] backdrop-blur-md transition-all cursor-pointer shadow-md"
+                  title="Restart playback from 00:00"
+                >
+                  Start from Beginning
+                </button>
+              )}
+            </>
+          ) : null}
+
+          {currentMedia.type !== 'VideoGame' && peerAvailabilities.length > 0 && (
             <button
-              onClick={() => handleTriggerPlay(undefined, true)}
-              className="px-4 py-3 rounded-2xl bg-[var(--mdv-card-bg)] hover:brightness-110 text-[var(--mdv-heading)] font-bold text-xs border border-[var(--mdv-divider)] backdrop-blur-md transition-all cursor-pointer shadow-md"
-              title="Restart playback from 00:00"
+              type="button"
+              onClick={() =>
+                setPlayOnDeviceTarget({
+                  file: activeLocalFile && isAvailableLocally ? (effectiveResumeTarget?.file || activeLocalFile) : undefined,
+                  season: effectiveResumeTarget?.season,
+                  episode: effectiveResumeTarget?.episode,
+                  episodeTitle: effectiveResumeTarget?.title,
+                  position: effectiveResumeTarget?.position,
+                })
+              }
+              className="pointer-events-auto px-4 py-3 rounded-2xl bg-[var(--mdv-card-bg)] hover:brightness-110 text-[var(--mdv-heading)] font-bold text-xs border border-[var(--mdv-divider)] backdrop-blur-md transition-all cursor-pointer shadow-md flex items-center space-x-2"
+              title="Play on another device or choose stream source"
             >
-              Start from Beginning
+              <Cast className="w-4 h-4" />
+              <span>Play On Device</span>
             </button>
+          )}
+
+          {remoteToast && (
+            <span className="px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 text-xs font-semibold">
+              {remoteToast}
+            </span>
           )}
         </div>
       )}
@@ -1501,6 +1806,15 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                       )}
 
                                       {/* Episode Playback & File Selector Row */}
+                                      {(() => {
+                                        const remoteEpPeer = peerAvailabilities.find(
+                                          p => p.online && Boolean(findMatchingPeerFile(p.files, season.season_number, ep.episode_number)?.streamUrl)
+                                        );
+                                        const remoteEpFile = remoteEpPeer
+                                          ? findMatchingPeerFile(remoteEpPeer.files, season.season_number, ep.episode_number)
+                                          : undefined;
+
+                                        return (
                                       <div className="flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-[#232736]">
                                         <div className="flex items-center space-x-2">
                                           {sortedFiles.length > 0 ? (
@@ -1549,11 +1863,50 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                                 </span>
                                               )}
                                             </>
+                                          ) : remoteEpPeer && remoteEpFile ? (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleStreamRemoteFile(
+                                                  remoteEpPeer,
+                                                  remoteEpFile,
+                                                  season.season_number,
+                                                  ep.episode_number,
+                                                  ep.name || '',
+                                                  epProg?.position_seconds || 0
+                                                )
+                                              }
+                                              className="bg-[#E27D12] hover:bg-[#f08b22] text-white font-bold text-xs px-3 py-1 rounded-lg flex items-center space-x-1.5 shadow-sm transition-all cursor-pointer"
+                                              title={`Stream from ${remoteEpPeer.device.device_name}`}
+                                            >
+                                              <Play className="w-3.5 h-3.5" fill="currentColor" />
+                                              <span>Stream ({remoteEpPeer.device.device_name})</span>
+                                            </button>
                                           ) : (
                                             <span className="text-[11px] text-gray-500 flex items-center space-x-1 italic">
                                               <FolderX className="w-3.5 h-3.5" />
                                               <span>No associated local video file</span>
                                             </span>
+                                          )}
+
+                                          {peerAvailabilities.length > 0 && (sortedFiles.length > 0 || (remoteEpPeer && remoteEpFile)) && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setPlayOnDeviceTarget({
+                                                  file: sortedFiles.length > 0 ? activeEpFile : undefined,
+                                                  season: season.season_number,
+                                                  episode: ep.episode_number,
+                                                  episodeTitle: ep.name || undefined,
+                                                  position: epProg?.position_seconds || 0,
+                                                })
+                                              }
+                                              className="p-1.5 rounded-lg bg-[#181a26] hover:bg-[#232736] text-gray-300 hover:text-white border border-[#2d3145] transition-colors cursor-pointer"
+                                              title="Play on another device"
+                                              aria-label="Play episode on another device"
+                                            >
+                                              <Cast className="w-3.5 h-3.5" />
+                                            </button>
                                           )}
                                         </div>
 
@@ -1600,6 +1953,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                           )}
                                         </div>
                                       </div>
+                                        );
+                                      })()}
                                     </div>
                                   </div>
                                 );
@@ -2327,6 +2682,61 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         </div>
       )}
 
+      {/* Play On Device Modal */}
+      {playOnDeviceTarget !== null && (
+        <PlayOnDeviceModal
+          isOpen={true}
+          onClose={() => setPlayOnDeviceTarget(null)}
+          mediaTitle={currentMedia.title}
+          episodeTag={
+            playOnDeviceTarget.season && playOnDeviceTarget.episode
+              ? `S${String(playOnDeviceTarget.season).padStart(2, '0')}E${String(playOnDeviceTarget.episode).padStart(2, '0')}`
+              : undefined
+          }
+          accentColor={detailAccentColor}
+          localDevice={localDeviceInfo}
+          localFile={playOnDeviceTarget.file}
+          peerAvailabilities={peerAvailabilities}
+          isScanningPeers={isScanningPeers}
+          onRefreshPeers={() => void refreshPeerAvailabilities()}
+          onPlayLocal={() => {
+            void handleTriggerPlay(
+              playOnDeviceTarget.file,
+              false,
+              playOnDeviceTarget.episodeTitle
+            );
+          }}
+          onStreamFromPeer={(peer, remoteFile) => {
+            handleStreamRemoteFile(
+              peer,
+              remoteFile,
+              playOnDeviceTarget.season,
+              playOnDeviceTarget.episode,
+              playOnDeviceTarget.episodeTitle,
+              playOnDeviceTarget.position
+            );
+          }}
+          onTriggerRemotePlay={(peer, remoteFile) =>
+            handleTriggerRemotePlay(
+              peer,
+              remoteFile,
+              playOnDeviceTarget.season,
+              playOnDeviceTarget.episode,
+              playOnDeviceTarget.position,
+              playOnDeviceTarget.file,
+              playOnDeviceTarget.episodeTitle
+            )
+          }
+          findMatchingPeerFile={(files) =>
+            findMatchingPeerFile(
+              files,
+              playOnDeviceTarget.season,
+              playOnDeviceTarget.episode
+            )
+          }
+        />
+      )}
+
       {/* Video Player Modal Overlay */}
       {activePlayerSession && (
         <VideoPlayerModal
@@ -2338,7 +2748,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           initialPosition={activePlayerSession.position}
           previewFrame={activePlayerSession.previewFrame}
           previewSourceRect={activePlayerSession.previewSourceRect}
-          allLocalFiles={localFiles}
+          allLocalFiles={allPlayableFiles}
           initialFillToScreen={fillVideoToScreen}
           onClose={() => {
             setActivePlayerSession(null);

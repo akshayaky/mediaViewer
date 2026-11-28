@@ -167,5 +167,10 @@ describe('advanced media text filters', () => {
 
     expect(matchesMediaTextFilter(availableMedia, parseMediaTextFilter('local:yes').filters)).toBe(true);
     expect(matchesMediaTextFilter(noFilesMedia, parseMediaTextFilter('local:no').filters)).toBe(true);
+
+    const remoteFilters = parseMediaTextFilter('local:remote').filters;
+    expect(matchesMediaTextFilter({ ...noFilesMedia, remote_available: true }, remoteFilters)).toBe(true);
+    expect(matchesMediaTextFilter({ ...noFilesMedia, remote_available: false }, remoteFilters)).toBe(false);
+    expect(matchesMediaTextFilter({ ...availableMedia, remote_available: false }, remoteFilters)).toBe(false);
   });
 });

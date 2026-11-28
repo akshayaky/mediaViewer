@@ -286,12 +286,14 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
   };
 
   const refreshHistoryAndState = useCallback(async () => {
-    const [history, mediaState] = await Promise.all([
+    const [history, mediaState, progress] = await Promise.all([
       dbService.getHistoryForMedia(currentMedia.id),
-      dbService.getMediaState(currentMedia.id)
+      dbService.getMediaState(currentMedia.id),
+      dbService.getAllPlaybackProgressForMedia(currentMedia.id)
     ]);
     setHistoryList(history);
     setState(mediaState);
+    setAllProgress(progress);
   }, [currentMedia.id]);
 
   const handleManualMetadataRefresh = async () => {
@@ -528,6 +530,7 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
     handleAddRelatedToLibrary,
     updateCurrentMedia,
     allProgress,
+    allSkipSegments,
     getResumeTarget,
     toggleEpisodeWatchStatus,
     linkFileToEpisode,

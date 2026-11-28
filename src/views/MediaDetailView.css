@@ -355,6 +355,9 @@
   padding-right: 1rem;
   pointer-events: none;
 }
+.mdv-play-row > * {
+  pointer-events: auto;
+}
 @media (min-width: 768px) {
   .mdv-play-row {
     padding-right: 2rem;
