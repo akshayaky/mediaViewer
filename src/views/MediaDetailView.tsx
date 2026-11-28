@@ -92,6 +92,7 @@ interface MediaDetailViewProps {
   accentColorOverride?: string;
   autoPlayFileId?: string;
   autoPlayRemoteFile?: LocalFile;
+  autoPlayPosition?: number;
   autoPlayOnOpen?: boolean;
   onAutoPlayHandled?: () => void;
   isTransitioning?: boolean;
@@ -151,6 +152,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   accentColorOverride,
   autoPlayFileId,
   autoPlayRemoteFile,
+  autoPlayPosition,
   autoPlayOnOpen,
   onAutoPlayHandled,
   isTransitioning = false,
@@ -805,8 +807,20 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     if (handledAutoPlayKey.current === autoPlayKey) return;
     if (autoPlayRemoteFile) {
       handledAutoPlayKey.current = autoPlayKey;
-      void handleTriggerPlay(autoPlayRemoteFile, false, autoPlayRemoteFile.parsed_title);
-      onAutoPlayHandled?.();
+      void (async () => {
+        const savedPos = await getSavedPositionFor(autoPlayRemoteFile.season || 0, autoPlayRemoteFile.episode || 0);
+        const startPos = savedPos > 0 ? savedPos : (autoPlayPosition ?? 0);
+        setActivePlayerSession({
+          file: autoPlayRemoteFile,
+          season: autoPlayRemoteFile.season || 0,
+          episode: autoPlayRemoteFile.episode || 0,
+          position: startPos,
+          title: autoPlayRemoteFile.parsed_title || autoPlayRemoteFile.filename,
+          previewFrame: null,
+          previewSourceRect: null,
+        });
+        onAutoPlayHandled?.();
+      })();
       return;
     }
     if (!localFiles.length) return;
@@ -819,7 +833,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       void handleTriggerPlay();
     }
     onAutoPlayHandled?.();
-  }, [autoPlayFileId, autoPlayRemoteFile, autoPlayOnOpen, localFiles, onAutoPlayHandled, handleTriggerPlay]);
+  }, [autoPlayFileId, autoPlayRemoteFile, autoPlayPosition, autoPlayOnOpen, localFiles, onAutoPlayHandled, handleTriggerPlay, getSavedPositionFor]);
 
   useEffect(() => {
     if (isTransitioning) return;

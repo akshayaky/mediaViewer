@@ -60,6 +60,7 @@ export function App() {
   const [universalSearchQuery, setUniversalSearchQuery] = useState('');
   const [autoPlayFileId, setAutoPlayFileId] = useState<string | null>(null);
   const [autoPlayRemoteFile, setAutoPlayRemoteFile] = useState<LocalFile | null>(null);
+  const [autoPlayPosition, setAutoPlayPosition] = useState<number | undefined>(undefined);
   const [autoPlayOnOpen, setAutoPlayOnOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isCollapsed, setIsCollapsed] = useState(false);
@@ -158,6 +159,7 @@ export function App() {
       try {
         const media = await dbService.getMediaById(req.mediaId);
         if (!media) return;
+        setAutoPlayPosition(req.position);
         if (req.fileId) {
           setAutoPlayRemoteFile(null);
           setAutoPlayFileId(req.fileId);
@@ -1123,10 +1125,12 @@ export function App() {
         accentColorOverride={selectedAccentColor}
         autoPlayFileId={autoPlayFileId || undefined}
         autoPlayRemoteFile={autoPlayRemoteFile || undefined}
+        autoPlayPosition={autoPlayPosition}
         autoPlayOnOpen={autoPlayOnOpen}
         onAutoPlayHandled={() => {
           setAutoPlayFileId(null);
           setAutoPlayRemoteFile(null);
+          setAutoPlayPosition(undefined);
           setAutoPlayOnOpen(false);
         }}
       />

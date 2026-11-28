@@ -177,7 +177,9 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
   const [scoreByMediaId, setScoreByMediaId] = useState<Record<string, number | undefined>>({});
   const [historyByMediaId, setHistoryByMediaId] = useState<Record<string, MediaHistory[]>>({});
   const [localFilesByMediaId, setLocalFilesByMediaId] = useState<Record<string, Array<{ exists: boolean }>>>({});
-  const [remoteAvailableIds, setRemoteAvailableIds] = useState<Set<string>>(() => new Set());
+  const [remoteAvailableIds, setRemoteAvailableIds] = useState<Set<string>>(() =>
+    syncEngine.getCachedPeerAvailableMediaIds()
+  );
   const [companyLogos, setCompanyLogos] = useState<Record<string, string>>({});
   const [landscapeImageByMediaId, setLandscapeImageByMediaId] = useState<Record<string, string | undefined>>({});
   const [orientationByType, setOrientationByType] = useState<Partial<Record<MediaType, MediaCardOrientation>>>({});
@@ -482,6 +484,20 @@ useEffect(() => {
     (runtimeFilter !== 'All' ? 1 : 0) +
     (watchFilter !== 'All' ? 1 : 0) +
     (completionFilter !== 'All' ? 1 : 0);
+
+  useEffect(() => {
+    const hasRemoteFilter = parsedTextFilter.filters.some(
+      f => f.kind === 'local' && f.value === 'remote'
+    );
+    if (!hasRemoteFilter) return;
+    let isMounted = true;
+    void syncEngine.queryAllPeersAvailableMediaIds().then(ids => {
+      if (isMounted) setRemoteAvailableIds(ids);
+    }).catch(() => {});
+    return () => {
+      isMounted = false;
+    };
+  }, [parsedTextFilter.filters]);
 
   // Apply recognized text operators before the remaining free-text query.
   if (parsedTextFilter.filters.length) {

@@ -3,6 +3,7 @@ import { Building, Film, Gamepad2, Globe, Loader2, Search, Tv, X } from 'lucide-
 import { Media, LocalFile, MediaType, MediaHistory } from '../types/media';
 import { MetadataSearchResult } from '../providers/interfaces';
 import { dbService } from '../services/DatabaseService';
+import { syncEngine } from '../sync/syncEngine';
 import { searchMediaMetadata, addMetadataResultToLibrary } from '../services/MediaSearchService';
 import { localLauncherService } from '../services/LocalLauncherService';
 import {
@@ -121,6 +122,9 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
   const [files, setFiles] = useState<LocalFile[]>([]);
   const [companyLogos, setCompanyLogos] = useState<Record<string, string>>({});
   const [historyByMediaId, setHistoryByMediaId] = useState<Map<string, MediaHistory>>(new Map());
+  const [remoteAvailableIds, setRemoteAvailableIds] = useState<Set<string>>(() =>
+    syncEngine.getCachedPeerAvailableMediaIds()
+  );
   const [externalResults, setExternalResults] = useState<MetadataSearchResult[]>([]);
   const [isLoadingLibrary, setIsLoadingLibrary] = useState(false);
   const [isSearchingApi, setIsSearchingApi] = useState(false);
@@ -146,6 +150,9 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
     inputRef.current?.focus();
     let isMounted = true;
     setIsLoadingLibrary(true);
+    void syncEngine.queryAllPeersAvailableMediaIds().then(ids => {
+      if (isMounted) setRemoteAvailableIds(ids);
+    }).catch(() => {});
     Promise.all([
       dbService.getAllMedia(),
       dbService.getAllLocalFiles(),
@@ -207,7 +214,8 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
         rating: hist?.score,
         last_watched: hist?.completed_at || hist?.created_at,
         local_files: itemFiles,
-        local_status
+        local_status,
+        remote_available: remoteAvailableIds.has(item.id)
       };
       if (!matchesMediaTextFilter(enriched, parsedQuery.filters)) continue;
       if (!normalizedQuery) {
@@ -274,7 +282,7 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
     });
     matchingFiles.sort((a, b) => a.score - b.score);
     return [...matchingMedia, ...matchingFiles].slice(0, 30);
-  }, [files, media, historyByMediaId, parsedQuery]);
+  }, [files, media, historyByMediaId, parsedQuery, remoteAvailableIds]);
 
   const runExternalSearch = useCallback(async (searchQuery: string) => {
     const normalizedQuery = parseMediaTextFilter(searchQuery).query.trim();

@@ -84,6 +84,7 @@ export class SyncEngine {
   private readonly requestTimeoutMs?: number;
   private readonly listeners = new Set<SyncStateListener>();
   private readonly remotePlayListeners = new Set<(req: RemotePlayRequest) => void>();
+  private cachedPeerAvailableMediaIds = new Set<string>();
   private autoSyncTimer: ReturnType<typeof setInterval> | null = null;
   private autoSyncCleanup: (() => void) | null = null;
   private lastAutoSyncAttemptMs = 0;
@@ -560,10 +561,17 @@ export class SyncEngine {
     return Promise.all(devices.map(d => this.queryPeerMediaFiles(d.device_id, mediaId)));
   }
 
+  public getCachedPeerAvailableMediaIds(): Set<string> {
+    return new Set(this.cachedPeerAvailableMediaIds);
+  }
+
   public async queryAllPeersAvailableMediaIds(): Promise<Set<string>> {
     const devices = await this.getPairedDevices();
     const availableIds = new Set<string>();
-    if (devices.length === 0) return availableIds;
+    if (devices.length === 0) {
+      this.cachedPeerAvailableMediaIds = availableIds;
+      return availableIds;
+    }
 
     const localDevice = await this.getLocalDeviceInfo();
     await Promise.all(
@@ -599,7 +607,7 @@ export class SyncEngine {
               },
               body: rawBody,
             },
-            Math.min(this.requestTimeoutMs ?? 1500, 1500)
+            Math.min(this.requestTimeoutMs ?? 3000, 3000)
           );
           if (response.status >= 200 && response.status < 300) {
             const parsed = JSON.parse(response.body) as { mediaIds?: string[] };
@@ -612,6 +620,7 @@ export class SyncEngine {
         }
       })
     );
+    this.cachedPeerAvailableMediaIds = availableIds;
     return availableIds;
   }
 
@@ -1021,6 +1030,20 @@ export class SyncEngine {
       };
     }
 
+    let resolvedStreamUrl = payload.streamUrl;
+    if (resolvedStreamUrl && req.remoteIp) {
+      const cleanRemoteIp = req.remoteIp.replace(/^::ffff:/i, '').trim();
+      if (isRoutableLanIpv4(cleanRemoteIp)) {
+        try {
+          const parsedUrl = new URL(resolvedStreamUrl);
+          parsedUrl.hostname = cleanRemoteIp;
+          resolvedStreamUrl = parsedUrl.toString();
+        } catch {
+          // Keep original URL if parsing fails
+        }
+      }
+    }
+
     const resolvedPayload: RemotePlayRequest = matchingFiles.length > 0
       ? {
           ...payload,
@@ -1030,6 +1053,7 @@ export class SyncEngine {
       : {
           ...payload,
           fileId: undefined,
+          streamUrl: resolvedStreamUrl,
         };
 
     for (const listener of this.remotePlayListeners) {
