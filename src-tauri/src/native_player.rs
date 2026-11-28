@@ -658,6 +658,8 @@ impl NativePlayer {
             let _ = bindings.set_option_string(mpv_handle, "keep-open", "yes");
             let _ = bindings.set_option_string(mpv_handle, "osc", "no");
             let _ = bindings.set_option_string(mpv_handle, "osd-level", "0");
+            let _ = bindings.set_option_string(mpv_handle, "input-cursor", "no");
+            let _ = bindings.set_option_string(mpv_handle, "input-vo-keyboard", "no");
             let _ = bindings.set_option_string(mpv_handle, "sub-auto", "exact");
             let _ = bindings.set_option_string(mpv_handle, "audio-file-auto", "exact");
             let _ = bindings.set_option_string(mpv_handle, "sub-use-margins", "no");
@@ -1070,6 +1072,7 @@ impl NativePlayer {
 
         unsafe {
             self.bindings.command(self.mpv_handle, &["loadfile", &final_path, "replace", "-1", &pos_arg])?;
+            let _ = self.bindings.set_property_string(self.mpv_handle, "pause", "no");
         }
 
         let mut s = self.state.lock().unwrap();
@@ -1300,6 +1303,7 @@ pub fn native_player_init(window: WebviewWindow, manager: tauri::State<'_, Playe
     println!("[NativePlayer] native_player_init called for window: {}", window.label());
     match manager.init_player(&window) {
         Ok(()) => {
+            let _ = window.set_focus();
             println!("[NativePlayer] native_player_init succeeded!");
             Ok(())
         }
@@ -1312,6 +1316,7 @@ pub fn native_player_init(window: WebviewWindow, manager: tauri::State<'_, Playe
 
 #[tauri::command]
 pub fn native_player_load_file(
+    window: WebviewWindow,
     path: String,
     start_position: Option<f64>,
     manager: tauri::State<'_, PlayerManager>,
@@ -1320,6 +1325,7 @@ pub fn native_player_load_file(
     let player = manager.get_player()?;
     match player.load_file(&path, start_position) {
         Ok(()) => {
+            let _ = window.set_focus();
             println!("[NativePlayer] native_player_load_file command issued successfully");
             Ok(())
         }

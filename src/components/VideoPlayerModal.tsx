@@ -2333,15 +2333,20 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       ? 'rgba(0, 0, 0, 0.7)'
       : 'transparent';
   
+  useEffect(() => {
+    containerRef.current?.focus({ preventScroll: true });
+  }, [videoFrameReady]);
+
   const modalContent = (
     <div
       ref={containerRef}
+      tabIndex={-1}
       className={
         showPortraitLayout
-          ? `fixed inset-0 z-[9999] flex flex-col pt-[var(--sat,0px)] ${
+          ? `fixed inset-0 z-[9999] flex flex-col pt-[var(--sat,0px)] outline-none ${
               useNativePlayer && videoFrameReady && !isPreviewMorphing ? 'bg-transparent' : 'bg-[#0c0d10]'
             } font-sans select-none overflow-hidden`
-          : `fixed inset-0 z-[9999] flex items-center justify-center overflow-hidden ${
+          : `fixed inset-0 z-[9999] flex items-center justify-center overflow-hidden outline-none ${
               useNativePlayer && videoFrameReady && !isPreviewMorphing ? 'bg-transparent' : 'bg-black'
             } font-sans select-none ${
               showControls || cursorPointerOverride ? 'cursor-pointer' : 'cursor-none'
@@ -2371,6 +2376,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             return;
           }
           revealControls();
+          togglePlay();
         }}
         className={
           showPortraitLayout
@@ -2833,10 +2839,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       {/* Bottom Header Overlay */}
       {!showPortraitLayout && (
         <div
-          onClick={e => e.stopPropagation()}
-          className={`absolute bottom-20 left-0 right-0 
+          className={`pointer-events-none absolute bottom-20 left-0 right-0 
             p-6 flex items-center justify-between transition-opacity duration-300 z-10 
-            ${showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+            ${showControls ? 'opacity-100' : 'opacity-0'}`}
         >
           <div className="relative isolate flex flex-col space-y-1 text-white truncate max-w-2xl px-4 py-3 -ml-3
             before:content-[''] before:absolute before:inset-0 before:-z-10
