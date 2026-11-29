@@ -9,7 +9,7 @@ import {
   Smartphone,
   X,
 } from 'lucide-react';
-import { getSidebarAccentColors } from '../helper/mediaDetailTheme';
+import { getModalTheme } from '../helper/mediaDetailTheme';
 import {
   LocalDeviceInfo,
   RemoteMediaFileInfo,
@@ -63,11 +63,6 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
   onTriggerRemotePlay,
   findMatchingPeerFile,
 }) => {
-  const accentColors = useMemo(
-    () => (accentColor ? getSidebarAccentColors(accentColor) : null),
-    [accentColor]
-  );
-
   const hasLocalFile = Boolean(localFile?.exists);
 
   const peersWithFile = useMemo(
@@ -125,20 +120,9 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
 
   if (!isOpen) return null;
 
-  // Match the exact mobile bottom bar style & opacity from Sidebar.tsx
-  const surfaceStyle: React.CSSProperties = accentColors
-    ? {
-        backgroundColor: accentColors.background.startsWith('#')
-          ? `${accentColors.background.slice(0, 7)}cc`
-          : accentColors.background,
-        backdropFilter: 'blur(40px) saturate(180%)',
-        WebkitBackdropFilter: 'blur(40px) saturate(180%)',
-      }
-    : {
-        backgroundColor: 'rgba(17, 19, 25, 0.58)',
-        backdropFilter: 'blur(24px) saturate(180%)',
-        WebkitBackdropFilter: 'blur(24px) saturate(180%)',
-      };
+  // Match MediaDetailView's content background & light/dark tone
+  const modalTheme = getModalTheme(accentColor);
+  const surfaceStyle = modalTheme.surfaceStyle;
 
   const activeAccentHex = accentColor || '#E27D12';
 
@@ -289,7 +273,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchEnd}
-        className="relative z-10 w-full sidebar:max-w-md border-t sidebar:border border-white/10 rounded-t-3xl sidebar:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh] animate-in slide-in-from-bottom sidebar:fade-in duration-200"
+        className={`relative z-10 w-full sidebar:max-w-md border-t sidebar:border ${modalTheme.divider} rounded-t-3xl sidebar:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh] animate-in slide-in-from-bottom sidebar:fade-in duration-200`}
         style={{
           ...surfaceStyle,
           paddingBottom: 'calc(1rem + var(--sab, 0px))',
@@ -299,14 +283,14 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
       >
         {/* Drag Handle (Phone) */}
         <div className="sidebar:hidden flex justify-center pt-2.5 pb-1 touch-none">
-          <div className="w-10 h-1 rounded-full bg-white/25" />
+          <div className={`w-10 h-1 rounded-full ${modalTheme.isLight ? 'bg-black/20' : 'bg-white/25'}`} />
         </div>
 
         {/* Header */}
         <div className="px-5 pt-3 pb-3 flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <h2 className="text-lg font-bold text-white tracking-tight">Play On Device</h2>
-            <p className="text-xs text-white/60 truncate">
+            <h2 className={`text-lg font-bold ${modalTheme.textHeading} tracking-tight`}>Play On Device</h2>
+            <p className={`text-xs ${modalTheme.textMuted} truncate`}>
               {episodeTag ? `${mediaTitle} · ${episodeTag}` : mediaTitle}
             </p>
           </div>
@@ -314,7 +298,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Play On Device modal"
-            className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/75 hover:text-white transition-colors cursor-pointer shrink-0"
+            className={`w-8 h-8 rounded-full ${modalTheme.placeholderBox} ${modalTheme.closeBtn} flex items-center justify-center transition-colors cursor-pointer shrink-0`}
           >
             <X className="w-4 h-4" />
           </button>
@@ -324,7 +308,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
         <div ref={scrollBodyRef} className="px-5 pb-3 overflow-y-auto space-y-4">
           {/* THIS DEVICE */}
           <div className="space-y-2">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-white/50">
+            <div className={`text-[11px] font-bold uppercase tracking-wider ${modalTheme.textFaint}`}>
               This Device
             </div>
             <button
@@ -332,28 +316,28 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
               onClick={() => setSelectedTargetId('local')}
               className={`w-full flex items-center justify-between gap-3 p-3 rounded-2xl border transition-all text-left cursor-pointer ${
                 selectedTargetId === 'local'
-                  ? 'bg-white/12 border-white/25'
-                  : 'bg-white/5 border-white/10 hover:bg-white/8'
+                  ? (modalTheme.isLight ? 'bg-black/[0.08] border-black/25' : 'bg-white/12 border-white/25')
+                  : `${modalTheme.surface} ${modalTheme.surfaceHover}`
               }`}
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/10 flex items-center justify-center shrink-0">
+                <div className={`w-10 h-10 rounded-xl ${modalTheme.placeholderBox} border ${modalTheme.divider} flex items-center justify-center shrink-0`}>
                   {isAndroid ? (
-                    <Smartphone className="w-5 h-5 text-white/85" />
+                    <Smartphone className={`w-5 h-5 ${modalTheme.textBody}`} />
                   ) : (
-                    <Laptop className="w-5 h-5 text-white/85" />
+                    <Laptop className={`w-5 h-5 ${modalTheme.textBody}`} />
                   )}
                 </div>
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold text-white truncate">
+                  <div className={`text-sm font-semibold ${modalTheme.textHeading} truncate`}>
                     {localDevice?.deviceName || 'This Device'}
                   </div>
-                  <div className="text-xs text-white/60 truncate">{localSubtitle}</div>
+                  <div className={`text-xs ${modalTheme.textMuted} truncate`}>{localSubtitle}</div>
                 </div>
               </div>
               <div
                 className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                  selectedTargetId === 'local' ? 'border-emerald-400' : 'border-white/35'
+                  selectedTargetId === 'local' ? 'border-emerald-400' : (modalTheme.isLight ? 'border-black/25' : 'border-white/35')
                 }`}
               >
                 {selectedTargetId === 'local' && (
@@ -366,13 +350,13 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
           {/* PAIRED DEVICES */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-white/50">
+              <span className={`text-[11px] font-bold uppercase tracking-wider ${modalTheme.textFaint}`}>
                 Paired Devices
               </span>
               <button
                 type="button"
                 onClick={onRefreshPeers}
-                className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-500 hover:text-emerald-400 cursor-pointer"
               >
                 <span
                   className={`w-2 h-2 rounded-full ${
@@ -384,7 +368,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
             </div>
 
             {peerAvailabilities.length === 0 ? (
-              <div className="p-4 rounded-2xl bg-white/5 border border-white/10 text-center text-xs text-white/55">
+              <div className={`p-4 rounded-2xl ${modalTheme.surface} border text-center text-xs ${modalTheme.textFaint}`}>
                 {isScanningPeers
                   ? 'Checking paired devices on your LAN...'
                   : 'No paired devices found. Pair a device in Settings → Local Wi-Fi Sync.'}
@@ -429,16 +413,16 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
                           <DeviceIcon name={peer.device.device_name} className="w-5 h-5" />
                         </div>
                         <div className="min-w-0">
-                          <div className="text-sm font-semibold text-white truncate">
+                          <div className={`text-sm font-semibold ${modalTheme.textHeading} truncate`}>
                             {peer.device.device_name}
                           </div>
                           <div
                             className={`text-xs truncate ${
                               isSelected
-                                ? 'text-emerald-300'
+                                ? 'text-emerald-400'
                                 : isAvailable
-                                  ? 'text-white/65'
-                                  : 'text-white/45'
+                                  ? modalTheme.textMuted
+                                  : modalTheme.textFaint
                             }`}
                           >
                             {subtitle}
@@ -544,15 +528,15 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
           )}
         </div>
 
-        {/* Footer Primary Action Button */}
+          {/* Footer Primary Action Button */}
         <div className="px-5 pt-2">
           <button
             type="button"
             disabled={!canConfirm}
             onClick={handleConfirm}
-            className="w-full py-3.5 px-4 rounded-2xl font-bold text-sm text-white flex items-center justify-center gap-2 transition-all shadow-lg disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer hover:brightness-110 active:scale-[0.99]"
+            className={`w-full py-3.5 px-4 rounded-2xl font-bold text-sm ${canConfirm && modalTheme.isLight ? 'text-[#111827]' : 'text-white'} flex items-center justify-center gap-2 transition-all shadow-lg disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer hover:brightness-110 active:scale-[0.99]`}
             style={{
-              backgroundColor: canConfirm ? activeAccentHex : 'rgba(255,255,255,0.12)',
+              backgroundColor: canConfirm ? activeAccentHex : (modalTheme.isLight ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.12)'),
             }}
           >
             {isTriggering ? (

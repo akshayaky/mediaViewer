@@ -14,6 +14,7 @@ import {
   resolveCompanyLogo
 } from '../services/MediaTextFilter';
 import { HighlightedFilterInput } from './HighlightedFilterInput';
+import { getModalSurfaceStyle } from '../helper/mediaDetailTheme';
 
 type SearchResult =
   | { kind: 'media'; media: Media; score: number; file?: LocalFile; matchedKeyword?: string; matchedPublisher?: string }
@@ -540,7 +541,7 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-start justify-center bg-black/65 px-4 pt-[12vh] backdrop-blur-md"
+      className="fixed inset-0 z-[100] flex items-start justify-center bg-black/60 px-4 pt-[12vh] backdrop-blur-sm"
       onMouseDown={event => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -584,7 +585,8 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
         aria-modal="true"
         aria-label="Universal search"
         onKeyDown={handleKeyDown}
-        className="relative w-full max-w-2xl overflow-visible rounded-2xl border border-white/10 bg-[#15171f] shadow-2xl shadow-black/60"
+        className="relative w-full max-w-2xl overflow-visible rounded-2xl border border-white/10 shadow-2xl shadow-black/60"
+        style={getModalSurfaceStyle()}
       >
         <div className="flex items-center gap-3 border-b border-white/10 px-5 rounded-t-2xl">
           <Search className="h-5 w-5 shrink-0 text-white/45" />

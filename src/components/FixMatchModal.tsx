@@ -12,6 +12,7 @@ import { useSidebarPadding } from '../hooks/useSidebarPadding';
 import { MetadataSearchFilters } from './MetadataSearchFilters';
 import { HighlightedFilterInput } from './HighlightedFilterInput';
 import { matchesMediaTextFilter, parseMediaTextFilter } from '../services/MediaTextFilter';
+import { getModalTheme } from '../helper/mediaDetailTheme';
 
 
 interface FixMatchModalProps {
@@ -21,6 +22,7 @@ interface FixMatchModalProps {
   onMatchedUpdated: (updatedMedia: Media) => void;
   onRequestMerge?: (mediaA: Media, mediaB: Media) => void;
   isCollapsed: boolean;
+  accentColor?: string;
 }
 
 export const FixMatchModal: React.FC<FixMatchModalProps> = ({
@@ -29,7 +31,8 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
   onClose,
   onMatchedUpdated,
   onRequestMerge,
-  isCollapsed
+  isCollapsed,
+  accentColor
 }) => {
   const [query, setQuery] = useState(media.title);
   const [searchOptions, setSearchOptions] = useState<MetadataSearchOptions>({});
@@ -237,27 +240,32 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
     }
   };
 
+  const modalTheme = getModalTheme(accentColor);
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
       style={{ 
         paddingLeft: pagePadding,
         paddingBottom: isDesktop? undefined: bottomPaddingForMobile
         }}
       >
-      <div className="bg-[#14161f] border border-[#2d3145] rounded-2xl w-full max-w-3xl flex flex-col max-h-[85vh] shadow-2xl overflow-hidden animate-fadeIn">
+      <div
+        className={`border ${modalTheme.divider} rounded-2xl w-full max-w-3xl flex flex-col max-h-[85vh] shadow-2xl overflow-hidden animate-fadeIn`}
+        style={modalTheme.surfaceStyle}
+      >
         {/* Header */}
-        <div className="p-5 border-b border-[#232736] flex items-center justify-between">
+        <div className={`p-5 border-b ${modalTheme.divider} flex items-center justify-between`}>
           <div className="flex items-center space-x-3">
             {getTypeIcon()}
             <div>
-              <h2 className="text-lg font-bold text-white">Fix Match / Reassign Metadata</h2>
-              <p className="text-xs text-gray-400">Correct metadata association for "{media.title}"</p>
+              <h2 className={`text-lg font-bold ${modalTheme.textHeading}`}>Fix Match / Reassign Metadata</h2>
+              <p className={`text-xs ${modalTheme.textMuted}`}>Correct metadata association for "{media.title}"</p>
             </div>
           </div>
 
           <button
             onClick={onClose}
-            className="text-gray-400 hover:text-white p-1 rounded-lg hover:bg-[#1f222e] transition-colors cursor-pointer"
+            className={`${modalTheme.closeBtn} p-1 rounded-lg transition-colors cursor-pointer`}
           >
             <X className="w-5 h-5" />
           </button>
@@ -268,13 +276,13 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
           {/* Search bar */}
           <form onSubmit={handleSubmit} className="flex space-x-2">
             <div className="relative flex-1">
-              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
+              <Search className={`w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 ${modalTheme.textFaint}`} />
               <HighlightedFilterInput
                 placeholder={`Search correct ${media.type === 'VideoGame' ? 'game' : media.type === 'Film' ? 'movie' : 'TV series'}...`}
                 value={query}
                 onChange={setQuery}
-                wrapperClassName="w-full rounded-xl bg-[#1b1d2a]"
-                inputClassName="w-full border border-[#2d3145] rounded-xl pl-10 pr-4 py-2.5 text-sm placeholder-gray-500 focus:outline-none focus:border-[#E27D12]"
+                wrapperClassName={`w-full rounded-xl ${modalTheme.isLight ? 'bg-black/[0.04]' : 'bg-black/25'}`}
+                inputClassName={`w-full border ${modalTheme.isLight ? 'border-black/12 text-[#14141a] placeholder-[#14141a]/45' : 'border-white/12 text-white placeholder-white/40'} rounded-xl pl-10 pr-4 py-2.5 text-sm focus:outline-none focus:border-[#E27D12]`}
                 highlightClassName="pl-10 pr-4"
                 highlightStyle={{ fontFamily: 'inherit', fontSize: '0.875rem', lineHeight: '1.25rem', letterSpacing: 'normal' }}
                 ariaLabel={`Search ${media.type}`}
@@ -297,21 +305,21 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
             </button>
           </form>
 
-          <MetadataSearchFilters type={media.type} options={searchOptions} onChange={setSearchOptions} />
+          <MetadataSearchFilters type={media.type} options={searchOptions} onChange={setSearchOptions} accentColor={accentColor} />
 
           {/* Results list */}
           {(matchingResults.length > 0 || isSearching) && (
             <div className="space-y-2">
-              <h4 className="text-xs font-bold text-gray-400 uppercase tracking-wider">Search Candidates</h4>
+              <h4 className={`text-xs font-bold ${modalTheme.textMuted} uppercase tracking-wider`}>Search Candidates</h4>
               <div className="grid grid-cols-1 gap-2 max-h-100 overflow-y-auto pr-1">
                 {isSearching && matchingResults.length === 0 ? (
                   <div className="space-y-2">
                     {[1, 2, 3].map((i) => (
-                      <div key={i} className="p-3 rounded-xl border border-[#2d3145] bg-[#1b1d2a] flex items-center space-x-3 animate-pulse">
-                        <div className="w-10 aspect-[2/3] bg-[#232736] rounded shrink-0" />
+                      <div key={i} className={`p-3 rounded-xl border ${modalTheme.surface} flex items-center space-x-3 animate-pulse`}>
+                        <div className={`w-10 aspect-[2/3] ${modalTheme.placeholderBox} rounded shrink-0`} />
                         <div className="flex-1 space-y-2">
-                          <div className="h-3 bg-[#232736] rounded w-1/2" />
-                          <div className="h-2 bg-[#232736] rounded w-1/3" />
+                          <div className={`h-3 ${modalTheme.placeholderBox} rounded w-1/2`} />
+                          <div className={`h-2 ${modalTheme.placeholderBox} rounded w-1/3`} />
                         </div>
                       </div>
                     ))}
@@ -326,26 +334,26 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
                         onClick={() => handleSelectCandidate(res)}
                         className={`p-3 rounded-xl border flex items-center justify-between cursor-pointer transition-all ${
                           isSelected
-                            ? 'bg-[#7A4509]/40 border-[#E27D12]'
-                            : 'bg-[#1b1d2a] border-[#2d3145] hover:border-gray-500'
+                            ? (modalTheme.isLight ? 'bg-[#E27D12]/20 border-[#E27D12]' : 'bg-[#7A4509]/40 border-[#E27D12]')
+                            : `${modalTheme.surface} ${modalTheme.surfaceHover}`
                         }`}
                       >
                         <div className="flex items-center space-x-3 min-w-0">
                           {res.poster ? (
-                            <img src={res.poster} alt={res.title} className="w-10 aspect-[2/3] object-cover rounded border border-[#2d3145] shrink-0" />
+                            <img src={res.poster} alt={res.title} className={`w-10 aspect-[2/3] object-cover rounded border ${modalTheme.divider} shrink-0`} />
                           ) : (
-                            <div className="w-10 aspect-[2/3] bg-[#232736] rounded shrink-0 flex items-center justify-center">
+                            <div className={`w-10 aspect-[2/3] ${modalTheme.placeholderBox} rounded shrink-0 flex items-center justify-center`}>
                               {getTypeIcon()}
                             </div>
                           )}
                           <div className="min-w-0">
-                            <h5 className="font-bold text-xs text-white truncate">{res.title}</h5>
-                            <p className="text-[11px] text-gray-400">{res.release_year ? `Year: ${res.release_year}` : ''} • {res.provider}</p>
+                            <h5 className={`font-bold text-xs ${modalTheme.textHeading} truncate`}>{res.title}</h5>
+                            <p className={`text-[11px] ${modalTheme.textMuted}`}>{res.release_year ? `Year: ${res.release_year}` : ''} • {res.provider}</p>
                           </div>
                         </div>
 
                         <div className={`w-4 h-4 rounded-full border flex items-center justify-center ${
-                          isSelected ? 'bg-[#E27D12] border-[#E27D12] text-white' : 'border-gray-500'
+                          isSelected ? 'bg-[#E27D12] border-[#E27D12] text-white' : modalTheme.divider
                         }`}>
                           {isSelected && <CheckCircle2 className="w-3.5 h-3.5" />}
                         </div>
@@ -359,14 +367,14 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
 
           {/* Preview selected candidate */}
           {selectedResult && (
-            <div className="bg-[#1b1d2a] border border-[#2d3145] p-4 rounded-xl space-y-3">
+            <div className={`${modalTheme.surface} border p-4 rounded-xl space-y-3`}>
               <h4 className="text-xs font-bold text-[#E27D12] uppercase tracking-wider flex items-center space-x-2">
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>Selected Candidate Metadata Preview</span>
               </h4>
 
               {isPreviewing ? (
-                <div className="flex items-center space-x-2 text-xs text-gray-400 py-4">
+                <div className={`flex items-center space-x-2 text-xs ${modalTheme.textMuted} py-4`}>
                   <Loader2 className="w-4 h-4 animate-spin text-[#E27D12]" />
                   <span>Loading full metadata preview...</span>
                 </div>
@@ -376,22 +384,22 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
                     <img
                       src={previewDetails?.poster || selectedResult.poster}
                       alt={selectedResult.title}
-                      className="w-20 aspect-[2/3] object-cover rounded-lg border border-[#2d3145] shrink-0"
+                      className={`w-20 aspect-[2/3] object-cover rounded-lg border ${modalTheme.divider} shrink-0`}
                     />
                   )}
 
-                  <div className="space-y-1 text-xs text-gray-300 flex-1">
-                    <h3 className="font-bold text-white text-base">{previewDetails?.title || selectedResult.title}</h3>
+                  <div className={`space-y-1 text-xs ${modalTheme.textBody} flex-1`}>
+                    <h3 className={`font-bold ${modalTheme.textHeading} text-base`}>{previewDetails?.title || selectedResult.title}</h3>
                     {(previewDetails?.release_year || selectedResult.release_year) && (
                       <p className="text-[#E27D12]">Release Year: {previewDetails?.release_year || selectedResult.release_year}</p>
                     )}
                     {previewDetails?.genres && previewDetails.genres.length > 0 && (
-                      <p className="text-gray-400">Genres: {previewDetails.genres.join(', ')}</p>
+                      <p className={modalTheme.textMuted}>Genres: {previewDetails.genres.join(', ')}</p>
                     )}
-                    <p className="text-gray-400 line-clamp-2 mt-1 italic">
+                    <p className={`${modalTheme.textMuted} line-clamp-2 mt-1 italic`}>
                       {previewDetails?.description || selectedResult.description || 'No summary available.'}
                     </p>
-                    <p className="text-[10px] text-gray-500 pt-1">
+                    <p className={`text-[10px] ${modalTheme.textFaint} pt-1`}>
                       External ID: {selectedResult.provider} ({selectedResult.external_id})
                     </p>
                   </div>
@@ -402,10 +410,10 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="p-4 border-t border-[#232736] flex items-center justify-end space-x-3 bg-[#11131c]">
+        <div className={`p-4 flex items-center justify-end space-x-3 ${modalTheme.footer}`}>
           <button
             onClick={onClose}
-            className="px-4 py-2 rounded-xl border border-[#2d3145] text-gray-300 hover:bg-[#1a1c29] text-xs font-semibold transition-colors cursor-pointer"
+            className={`px-4 py-2 rounded-xl border ${modalTheme.cancelBtn} text-xs font-semibold transition-colors cursor-pointer`}
           >
             Cancel
           </button>

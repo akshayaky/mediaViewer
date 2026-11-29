@@ -7,6 +7,7 @@ import { Image as ImageIcon, X, Loader2, CheckCircle2 } from 'lucide-react';
 import { dbService } from '../services/DatabaseService';
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
 import { searchMediaMetadata } from '../services/MediaSearchService';
+import { getModalTheme } from '../helper/mediaDetailTheme';
 
 interface BackdropPickerModalProps {
   media: Media;
@@ -15,6 +16,7 @@ interface BackdropPickerModalProps {
   onBackgroundUpdated: (updatedMedia: Media, isApplied?: boolean) => void;
   isCollapsed: boolean;
   sidebarHideEnabled?: boolean;
+  accentColor?: string;
 }
 
 type QualityLevel = 'veryHigh'| 'high' | 'med' | 'low';
@@ -32,7 +34,8 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
   onClose,
   onBackgroundUpdated,
   isCollapsed,
-  sidebarHideEnabled = typeof document !== 'undefined' ? document.body.classList.contains('sidebar-hide-enabled') : false
+  sidebarHideEnabled = typeof document !== 'undefined' ? document.body.classList.contains('sidebar-hide-enabled') : false,
+  accentColor
 }) => {
   const [backdrops, setBackdrops] = useState<{ url: string; thumbnailUrl: string; width: number; height: number }[]>([]);
   const [resolvedExternalIds, setResolvedExternalIds] = useState(media.external_ids || []);
@@ -207,19 +210,24 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
 
   if (!isOpen) return null;
 
+  const modalTheme = getModalTheme(accentColor);
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
       style={{ 
         paddingLeft: pagePadding,
         paddingBottom: isDesktop? undefined: bottomPaddingForMobile
         }}>
-      <div className="bg-[#14161f] border border-[#2d3145] rounded-2xl w-full max-w-4xl flex flex-col max-h-[90vh] shadow-2xl overflow-hidden animate-fadeIn">
-        <div className="p-5 border-b border-[#232736] flex items-center justify-between">
+      <div
+        className={`border ${modalTheme.divider} rounded-2xl w-full max-w-4xl flex flex-col max-h-[90vh] shadow-2xl overflow-hidden animate-fadeIn`}
+        style={modalTheme.surfaceStyle}
+      >
+        <div className={`p-5 border-b ${modalTheme.divider} flex items-center justify-between`}>
           <div className="flex items-center space-x-3">
             <ImageIcon className="w-5 h-5 text-sky-400" />
             <div>
-              <h2 className="text-lg font-bold text-white">Select Background</h2>
-              <p className="text-xs text-gray-400">Choose from available backdrops for {media.title}</p>
+              <h2 className={`text-lg font-bold ${modalTheme.textHeading}`}>Select Background</h2>
+              <p className={`text-xs ${modalTheme.textMuted}`}>Choose from available backdrops for {media.title}</p>
             </div>
           </div>
           <button onClick={() =>{
@@ -229,7 +237,7 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
               onClose();
             }
           }
-             className="text-gray-400 hover:text-white p-1 rounded-lg hover:bg-[#1f222e] transition-colors cursor-pointer">
+             className={`${modalTheme.closeBtn} p-1 rounded-lg transition-colors cursor-pointer`}>
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -238,23 +246,23 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
         {/* 2. Add the Quality Dropdown UI */}
         {!isLoading && backdrops.length > 0 && (
           <div className="flex items-center justify-end mb-4 space-x-2">
-            <label htmlFor="quality-select" className="text-sm text-gray-400">
+            <label htmlFor="quality-select" className={`text-sm ${modalTheme.textMuted}`}>
               Quality:
             </label>
             <select
               id="quality-select"
               value={quality}
               onChange={(e) => setQuality(e.target.value as QualityLevel)}
-              className="bg-gray-800 text-white border border-gray-700 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:border-sky-500 cursor-pointer"
+              className={`${modalTheme.input} border rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:border-sky-500 cursor-pointer`}
             >
               { qualityCounts.veryHigh > 0 && (
-              <option value="veryHigh">Highest ({qualityCounts.veryHigh})</option>)}
+              <option value="veryHigh" className="bg-[#14161f] text-white">Highest ({qualityCounts.veryHigh})</option>)}
               { qualityCounts.high > 0 && (
-              <option value="high">High({qualityCounts.high})</option>)}
+              <option value="high" className="bg-[#14161f] text-white">High({qualityCounts.high})</option>)}
               { qualityCounts.med> 0 && (
-              <option value="med">Medium({qualityCounts.med})</option>)}
+              <option value="med" className="bg-[#14161f] text-white">Medium({qualityCounts.med})</option>)}
               { qualityCounts.low > 0 && (
-              <option value="low">Low({qualityCounts.low})</option>)}
+              <option value="low" className="bg-[#14161f] text-white">Low({qualityCounts.low})</option>)}
             </select>
           </div>
         )}
@@ -262,12 +270,12 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
         {isLoading ? (
           <div className="flex flex-col items-center justify-center py-20 space-y-4">
             <Loader2 className="w-8 h-8 animate-spin text-sky-400" />
-            <p className="text-gray-400 text-sm">Fetching official backdrops...</p>
+            <p className={`${modalTheme.textMuted} text-sm`}>Fetching official backdrops...</p>
           </div>
         ) : backdrops.length === 0 ? (
           <div className="text-center py-20">
-            <ImageIcon className="w-12 h-12 text-gray-600 mx-auto mb-4" />
-            <p className="text-gray-400">No additional backdrops found for this title.</p>
+            <ImageIcon className={`w-12 h-12 ${modalTheme.textFaint} mx-auto mb-4`} />
+            <p className={modalTheme.textMuted}>No additional backdrops found for this title.</p>
           </div>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
@@ -320,7 +328,7 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
         )}
       </div>
 
-        <div className="p-4 border-t border-[#232736] flex items-center justify-end space-x-3 bg-[#11131c]">
+        <div className={`p-4 flex items-center justify-end space-x-3 ${modalTheme.footer}`}>
           <button onClick={() => {
               if (initialBackdropRef.current) {
                 handleApply(initialBackdropRef.current, false);
@@ -329,7 +337,7 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
               }
               onClose();
             }
-          } className="px-4 py-2 rounded-xl border border-[#2d3145] text-gray-300 hover:bg-[#1a1c29] text-xs font-semibold transition-colors cursor-pointer">
+          } className={`px-4 py-2 rounded-xl border ${modalTheme.cancelBtn} text-xs font-semibold transition-colors cursor-pointer`}>
             Cancel
           </button>
           <button

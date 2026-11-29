@@ -7,6 +7,7 @@ import { Search, Loader2, X, Plus, CheckCircle2, Film, Tv, Gamepad2 } from 'luci
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
 import { HighlightedFilterInput } from './HighlightedFilterInput';
 import { matchesMediaTextFilter, parseMediaTextFilter } from '../services/MediaTextFilter';
+import { getModalSurfaceStyle } from '../helper/mediaDetailTheme';
 
 interface AddMediaModalProps {
   type: MediaType;
@@ -153,11 +154,14 @@ export const AddMediaModal: React.FC<AddMediaModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
     style={{ paddingLeft: pagePadding }}>
-      <div className="bg-[#14161f] border border-[#2d3145] rounded-2xl w-full max-w-3xl flex flex-col max-h-[85vh] shadow-2xl overflow-hidden animate-fadeIn">
+      <div
+        className="border border-white/10 rounded-2xl w-full max-w-3xl flex flex-col max-h-[85vh] shadow-2xl overflow-hidden animate-fadeIn"
+        style={getModalSurfaceStyle()}
+      >
         {/* Modal Header */}
-        <div className="p-6 border-b border-[#232736] flex items-center justify-between">
+        <div className="p-6 border-b border-white/10 flex items-center justify-between">
           <div className="flex items-center space-x-3">
             {getTypeIcon()}
             <div>
@@ -179,13 +183,13 @@ export const AddMediaModal: React.FC<AddMediaModalProps> = ({
           {/* Search Form */}
           <form onSubmit={handleSubmit} className="flex space-x-2">
             <div className="relative flex-1">
-              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
+              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-white/45" />
               <HighlightedFilterInput
                 placeholder={`Search ${type === 'VideoGame' ? 'games' : type === 'Film' ? 'movies' : 'TV series'}...`}
                 value={searchQuery}
                 onChange={setSearchQuery}
-                wrapperClassName="w-full rounded-xl bg-[#1b1d2a]"
-                inputClassName="w-full border border-[#2d3145] rounded-xl pl-10 pr-4 py-2.5 text-sm placeholder-gray-500 focus:outline-none focus:border-[#E27D12]"
+                wrapperClassName="w-full rounded-xl bg-white/5"
+                inputClassName="w-full border border-white/10 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-white/40 focus:outline-none focus:border-[#E27D12]"
                 highlightClassName="pl-10 pr-4"
                 highlightStyle={{ fontFamily: 'inherit', fontSize: '0.875rem', lineHeight: '1.25rem', letterSpacing: 'normal' }}
                 ariaLabel={`Search ${type}`}
@@ -225,16 +229,16 @@ export const AddMediaModal: React.FC<AddMediaModalProps> = ({
                 return (
                   <div
                     key={`${res.external_id}_${idx}`}
-                    className="bg-[#1b1d2a] border border-[#2d3145] hover:border-[#E27D12]/50 rounded-xl p-3 flex space-x-3 transition-all"
+                    className="bg-white/5 border border-white/10 hover:border-[#E27D12]/50 rounded-xl p-3 flex space-x-3 transition-all"
                   >
                     {res.poster ? (
                       <img
                         src={res.poster}
                         alt={res.title}
-                        className="w-16 aspect-[2/3] object-cover rounded-lg shrink-0 border border-[#2d3145]"
+                        className="w-16 aspect-[2/3] object-cover rounded-lg shrink-0 border border-white/10"
                       />
                     ) : (
-                      <div className="w-16 aspect-[2/3] bg-[#232736] rounded-lg shrink-0 flex items-center justify-center border border-[#2d3145]">
+                      <div className="w-16 aspect-[2/3] bg-white/10 rounded-lg shrink-0 flex items-center justify-center border border-white/10">
                         {getTypeIcon()}
                       </div>
                     )}
@@ -293,7 +297,7 @@ export const AddMediaModal: React.FC<AddMediaModalProps> = ({
               })}
             </div>
           ) : searchQuery && !isSearching && (!results[type] || results[type].length === 0 || matchingResults.length === 0) ? (
-            <div className="p-8 text-center text-gray-400 bg-[#1b1d2a] rounded-xl border border-[#2d3145]">
+            <div className="p-8 text-center text-white/60 bg-white/5 rounded-xl border border-white/10">
               <p className="text-sm font-medium">No results found for "{searchQuery}". Try a different search term.</p>
             </div>
           ) : null}

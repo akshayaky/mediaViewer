@@ -3,7 +3,7 @@ import { LocalFile, Media, MediaHistory, MediaStatus, MediaType } from '../types
 import { useMediaDetail } from '../hooks/useMediaDetail';
 import { calculateResumeTarget } from '../helper/episodeProgress';
 import { useDominantColor } from '../helper/useDominantColour';
-import { getMediaTheme } from '../helper/mediaDetailTheme';
+import { getMediaTheme, getModalSurfaceStyle } from '../helper/mediaDetailTheme';
 import { getHighQualityBackdropUrl, getLastWatchedEpisodeArtwork, isEpisodeWatched } from '../helper/episodeProgress';
 import { captureVideoFrameAtTime, getCachedVideoFrame } from '../helper/videoFrameCapture';
 import { dbService } from '../services/DatabaseService';
@@ -1216,12 +1216,19 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
               <MoreVertical className="w-4 h-4 text-white fill-current shrink-0" />
             </button>
 
-            {showMenu && (
+            {showMenu && (() => {
+              const isLightMenu = theme.tone === 'light';
+              const menuDivider = isLightMenu ? 'border-t border-black/10' : 'border-t border-white/10';
+              const menuItemClass = isLightMenu
+                ? 'w-full text-left px-4 py-2.5 text-xs text-[#1f2430] hover:bg-black/5 hover:text-[#14141a] flex items-center space-x-2.5 transition-all cursor-pointer'
+                : 'w-full text-left px-4 py-2.5 text-xs text-gray-200 hover:bg-white/[0.08] hover:text-white hover:shadow-[inset_0_0_12px_rgba(255,255,255,0.05)] flex items-center space-x-2.5 transition-all cursor-pointer';
+              return (
               <div 
                 onMouseDown={(e) => e.stopPropagation()}
                 data-tauri-drag-region="false"
                 onMouseLeave={!isAndroid ? () => setShowMenu(false) : undefined}
-                className="absolute right-0 top-full mt-2 w-56 bg-[#1b1d2a]/70 backdrop-blur-xl border border-white/15 rounded-xl shadow-2xl py-1 z-50 animate-fadeIn before:absolute before:-top-2 before:h-2 before:inset-x-0 after:absolute after:-bottom-4 after:h-4 after:inset-x-0"
+                className={`absolute right-0 top-full mt-2 w-56 border ${isLightMenu ? 'border-black/12' : 'border-white/10'} rounded-xl shadow-2xl py-1 z-50 animate-fadeIn before:absolute before:-top-2 before:h-2 before:inset-x-0 after:absolute after:-bottom-4 after:h-4 after:inset-x-0`}
+                style={getModalSurfaceStyle(detailAccentColor)}
               >
                 <button
                   onClick={() => {
@@ -1229,7 +1236,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                     handleManualMetadataRefresh();
                   }}
                   disabled={isRefreshingMetadata}
-                  className="w-full text-left px-4 py-2.5 text-xs text-gray-200 hover:bg-white/[0.08] hover:text-white hover:shadow-[inset_0_0_12px_rgba(255,255,255,0.05)] flex items-center space-x-2.5 transition-all cursor-pointer disabled:opacity-50"
+                  className={`${menuItemClass} disabled:opacity-50`}
                 >
                   <RefreshCw className="w-4 h-4 text-[#E27D12] shrink-0" />
                   <span>{isRefreshingMetadata ? 'Re-syncing Provider...' : 'Refresh Metadata'}</span>
@@ -1240,7 +1247,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                     setShowMenu(false);
                     setShowFixMatchModal(true);
                   }}
-                  className="w-full text-left px-4 py-2.5 text-xs text-gray-200 hover:bg-white/[0.08] hover:text-white hover:shadow-[inset_0_0_12px_rgba(255,255,255,0.05)] flex items-center space-x-2.5 transition-all cursor-pointer border-t border-white/10"
+                  className={`${menuItemClass} ${menuDivider}`}
                 >
                   <LinkIcon className="w-4 h-4 text-sky-400 shrink-0" />
                   <span>Fix Match / Change Metadata</span>
@@ -1251,7 +1258,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                     setShowMenu(false);
                     setShowBackdropPicker(true);
                   }}
-                  className="w-full text-left px-4 py-2.5 text-xs text-gray-200 hover:bg-white/[0.08] hover:text-white hover:shadow-[inset_0_0_12px_rgba(255,255,255,0.05)] flex items-center space-x-2.5 transition-all cursor-pointer border-t border-white/10"
+                  className={`${menuItemClass} ${menuDivider}`}
                 >
                   <Wallpaper className="w-4 h-4 text-sky-400 shrink-0" />
                   <span>Change Background Image</span>
@@ -1263,13 +1270,14 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                     void handleDeleteMedia();
                   }}
                   disabled={isDeletingMedia}
-                  className="w-full text-left px-4 py-2.5 text-xs text-[#ff3D12] hover:bg-[#ff3D12]/20 hover:text-red-300 flex items-center space-x-2.5 transition-colors cursor-pointer border-t border-white/10 disabled:opacity-50"
+                  className={`w-full text-left px-4 py-2.5 text-xs text-[#ff3D12] hover:bg-[#ff3D12]/20 hover:text-red-300 flex items-center space-x-2.5 transition-colors cursor-pointer ${menuDivider} disabled:opacity-50`}
                 >
                   <Trash2 className="w-4 h-4 shrink-0" />
                   <span>{isDeletingMedia ? 'Deleting...' : 'Delete from Library'}</span>
                 </button>
               </div>
-            )}
+              );
+            })()}
           </div>
         );
 
@@ -2456,6 +2464,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
             setShowMergeModal(true);
           }}
           isCollapsed={isCollapsed}
+          accentColor={detailAccentColor}
         />
       )}
 
@@ -2473,6 +2482,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           }}
           isCollapsed={isCollapsed}
           sidebarHideEnabled={sidebarHideEnabled}
+          accentColor={detailAccentColor}
         />
       )}
 
@@ -2497,7 +2507,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       {/* Log History Modal */}
       {showAddHistoryModal && (
         <div className="mdv-modal-backdrop">
-          <div className="mdv-modal">
+          <div className="mdv-modal" style={getModalSurfaceStyle(detailAccentColor)}>
             <h3 className="mdv-modal-title">{editingHistory ? 'Edit Interaction Log' : 'Log Interaction Session'}</h3>
             <form onSubmit={handleAddHistorySubmit} className="mdv-form">
               <div>

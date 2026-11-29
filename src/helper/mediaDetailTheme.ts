@@ -115,6 +115,70 @@ export function getSidebarAccentColors(accentColor: string): SidebarAccentColors
   };
 }
 
+/** Shared translucent glass surface styling matching MediaDetailView's content background. */
+export function getModalSurfaceStyle(accentColor?: string): CSSProperties {
+  if (accentColor) {
+    const rgb = parseColor(accentColor) ?? parseColor(DEFAULT_ACCENT)!;
+    return {
+      backgroundColor: `rgba(${rgb.join(', ')}, 0.88)`,
+      backdropFilter: 'blur(40px) saturate(180%)',
+      WebkitBackdropFilter: 'blur(40px) saturate(180%)',
+    };
+  }
+  return {
+    backgroundColor: 'rgba(17, 19, 25, 0.58)',
+    backdropFilter: 'blur(24px) saturate(180%)',
+    WebkitBackdropFilter: 'blur(24px) saturate(180%)',
+  };
+}
+
+export interface ModalTheme {
+  isLight: boolean;
+  surfaceStyle: CSSProperties;
+  textHeading: string;
+  textBody: string;
+  textMuted: string;
+  textFaint: string;
+  divider: string;
+  surface: string;
+  surfaceHover: string;
+  input: string;
+  footer: string;
+  cancelBtn: string;
+  closeBtn: string;
+  placeholderBox: string;
+}
+
+/**
+ * Returns tone-aware background, border, and text classes matching MediaDetailView
+ * so modals stay readable on both light and dark poster accent colors.
+ */
+export function getModalTheme(accentColor?: string): ModalTheme {
+  const isLight = Boolean(accentColor && getMediaTheme(accentColor).tone === 'light');
+  return {
+    isLight,
+    surfaceStyle: getModalSurfaceStyle(accentColor),
+    textHeading: isLight ? 'text-[#14141a]' : 'text-white',
+    textBody: isLight ? 'text-[#1f2430]' : 'text-gray-200',
+    textMuted: isLight ? 'text-[#14141a]/70' : 'text-white/65',
+    textFaint: isLight ? 'text-[#14141a]/50' : 'text-white/45',
+    divider: isLight ? 'border-black/10' : 'border-white/10',
+    surface: isLight ? 'bg-black/[0.04] border-black/10' : 'bg-black/25 border-white/10',
+    surfaceHover: isLight ? 'hover:bg-black/[0.07] hover:border-black/20' : 'hover:bg-black/35 hover:border-white/20',
+    input: isLight
+      ? 'bg-black/[0.04] border-black/12 text-[#14141a] placeholder-[#14141a]/45'
+      : 'bg-black/25 border-white/12 text-white placeholder-white/40',
+    footer: isLight ? 'bg-black/[0.03] border-t border-black/10' : 'bg-black/20 border-t border-white/10',
+    cancelBtn: isLight
+      ? 'border-black/12 text-[#1f2430] hover:bg-black/[0.06]'
+      : 'border-white/15 text-white/75 hover:bg-white/10 hover:text-white',
+    closeBtn: isLight
+      ? 'text-[#14141a]/65 hover:text-[#14141a] hover:bg-black/[0.06]'
+      : 'text-white/65 hover:text-white hover:bg-white/10',
+    placeholderBox: isLight ? 'bg-black/[0.08]' : 'bg-white/10',
+  };
+}
+
 /** "r, g, b" string used by rgba(var(--accent-rgb), 0.3) in the stylesheet. */
 export function getAccentRgb(accentColor?: string): string {
   if (!accentColor) return DEFAULT_ACCENT_RGB;

@@ -4,18 +4,22 @@ import { MediaType } from '../types/media';
 import { MetadataSearchOptions } from '../providers/interfaces';
 import { TMDBLanguage, tmdbProvider } from '../providers/TMDBProvider';
 import { Check, ChevronDown, Loader2, Search, X } from 'lucide-react';
+import { getModalTheme } from '../helper/mediaDetailTheme';
 
 interface MetadataSearchFiltersProps {
   type: MediaType;
   options: MetadataSearchOptions;
   onChange: (options: MetadataSearchOptions) => void;
+  accentColor?: string;
 }
 
 export const MetadataSearchFilters: React.FC<MetadataSearchFiltersProps> = ({
   type,
   options,
-  onChange
+  onChange,
+  accentColor
 }) => {
+  const modalTheme = getModalTheme(accentColor);
   const [languageMenuOpen, setLanguageMenuOpen] = useState(false);
   const [languageSearch, setLanguageSearch] = useState('');
   const [languages, setLanguages] = useState<TMDBLanguage[]>([]);
@@ -93,7 +97,7 @@ export const MetadataSearchFilters: React.FC<MetadataSearchFiltersProps> = ({
 
   return (
     <div className="flex flex-wrap gap-3">
-      <label className="flex items-center gap-2 text-[11px] text-gray-400">
+      <label className={`flex items-center gap-2 text-[11px] ${modalTheme.textMuted}`}>
         <span>Release year</span>
         <input
           type="number"
@@ -108,12 +112,12 @@ export const MetadataSearchFilters: React.FC<MetadataSearchFiltersProps> = ({
               releaseYear: releaseYear && Number.isInteger(releaseYear) ? releaseYear : undefined
             });
           }}
-          className="w-24 rounded-lg border border-[#2d3145] bg-[#1b1d2a] px-2 py-1.5 text-xs text-gray-100 focus:outline-none focus:border-[#E27D12]"
+          className={`w-24 rounded-lg border px-2 py-1.5 text-xs focus:outline-none focus:border-[#E27D12] ${modalTheme.input}`}
         />
       </label>
 
       {type !== 'VideoGame' && (
-        <div className="relative flex items-center gap-2 text-[11px] text-gray-400">
+        <div className={`relative flex items-center gap-2 text-[11px] ${modalTheme.textMuted}`}>
           <span>Language</span>
           <button
             ref={languageButtonRef}
@@ -121,12 +125,12 @@ export const MetadataSearchFilters: React.FC<MetadataSearchFiltersProps> = ({
             aria-haspopup="listbox"
             aria-expanded={languageMenuOpen}
             onClick={() => void openLanguageMenu()}
-            className="flex min-w-40 items-center justify-between gap-2 rounded-lg border border-[#2d3145] bg-[#1b1d2a] px-2 py-1.5 text-xs text-gray-100 hover:border-[#E27D12] focus:outline-none focus:border-[#E27D12]"
+            className={`flex min-w-40 items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-xs hover:border-[#E27D12] focus:outline-none focus:border-[#E27D12] ${modalTheme.input}`}
           >
             <span className="truncate">
               {selectedLanguage?.english_name || (options.language ? `${options.language}` : 'Any language')}
             </span>
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+            <ChevronDown className={`h-3.5 w-3.5 shrink-0 ${modalTheme.textFaint}`} />
           </button>
 
           {options.language && (
@@ -134,7 +138,7 @@ export const MetadataSearchFilters: React.FC<MetadataSearchFiltersProps> = ({
               type="button"
               aria-label="Clear language filter"
               onClick={() => selectLanguage()}
-              className="rounded p-1 text-gray-400 hover:text-white"
+              className={`rounded p-1 ${modalTheme.closeBtn}`}
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -142,15 +146,16 @@ export const MetadataSearchFilters: React.FC<MetadataSearchFiltersProps> = ({
 
           {languageMenuOpen && languageMenuPosition && createPortal(
             <div
-              className="fixed z-[100] w-64 overflow-hidden rounded-xl border border-[#2d3145] bg-[#14161f] shadow-xl"
+              className={`fixed z-[100] w-64 overflow-hidden rounded-xl border ${modalTheme.divider} shadow-xl`}
               style={{
+                ...modalTheme.surfaceStyle,
                 left: languageMenuPosition.left,
                 top: languageMenuPosition.top,
                 maxHeight: languageMenuPosition.maxHeight
               }}
             >
-              <div className="relative border-b border-[#2d3145] p-2">
-                <Search className="absolute left-4 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-500" />
+              <div className={`relative border-b ${modalTheme.divider} p-2`}>
+                <Search className={`absolute left-4 top-1/2 h-3.5 w-3.5 -translate-y-1/2 ${modalTheme.textFaint}`} />
                 <input
                   type="search"
                   autoFocus
@@ -158,7 +163,7 @@ export const MetadataSearchFilters: React.FC<MetadataSearchFiltersProps> = ({
                   onChange={event => setLanguageSearch(event.target.value)}
                   placeholder="Search languages..."
                   aria-label="Search languages"
-                  className="w-full rounded-lg bg-[#1b1d2a] py-2 pl-8 pr-2 text-xs text-gray-100 placeholder-gray-500 focus:outline-none focus:ring-1 focus:ring-[#E27D12]"
+                  className={`w-full rounded-lg border py-2 pl-8 pr-2 text-xs focus:outline-none focus:ring-1 focus:ring-[#E27D12] ${modalTheme.input}`}
                 />
               </div>
               <div
@@ -168,7 +173,7 @@ export const MetadataSearchFilters: React.FC<MetadataSearchFiltersProps> = ({
                 style={{ maxHeight: Math.max(72, languageMenuPosition.maxHeight - 48) }}
               >
                 {isLoadingLanguages ? (
-                  <div className="flex items-center gap-2 px-3 py-4 text-xs text-gray-400">
+                  <div className={`flex items-center gap-2 px-3 py-4 text-xs ${modalTheme.textMuted}`}>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     Loading languages...
                   </div>
@@ -182,20 +187,20 @@ export const MetadataSearchFilters: React.FC<MetadataSearchFiltersProps> = ({
                       aria-selected={options.language === language.iso_639_1}
                       key={language.iso_639_1}
                       onClick={() => selectLanguage(language)}
-                      className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs text-gray-200 hover:bg-[#232736]"
+                      className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs ${modalTheme.textBody} ${modalTheme.isLight ? 'hover:bg-black/8' : 'hover:bg-white/10'}`}
                     >
                       <span>
                         {language.english_name}
                         {language.name && language.name !== language.english_name && (
-                          <span className="ml-1 text-gray-500">({language.name})</span>
+                          <span className={`ml-1 ${modalTheme.textFaint}`}>({language.name})</span>
                         )}
-                        <span className="ml-1 text-gray-500">{language.iso_639_1}</span>
+                        <span className={`ml-1 ${modalTheme.textFaint}`}>{language.iso_639_1}</span>
                       </span>
                       {options.language === language.iso_639_1 && <Check className="h-3.5 w-3.5 text-[#E27D12]" />}
                     </button>
                   ))
                 ) : (
-                  <p className="px-3 py-3 text-xs text-gray-500">No matching languages.</p>
+                  <p className={`px-3 py-3 text-xs ${modalTheme.textFaint}`}>No matching languages.</p>
                 )}
               </div>
             </div>,
