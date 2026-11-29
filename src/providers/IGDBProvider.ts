@@ -435,6 +435,101 @@ export class IGDBProvider implements MetadataProvider {
     return {};
   }
 
+  private mapIgdbGameToSearchResult(game: any): MetadataSearchResult {
+    const coverUrl = game.cover?.image_id
+      ? `https://images.igdb.com/igdb/image/upload/t_cover_big/${game.cover.image_id}.jpg`
+      : undefined;
+    const backdropUrl = game.artworks && game.artworks.length > 0
+      ? `https://images.igdb.com/igdb/image/upload/t_1080p/${game.artworks[0].image_id}.jpg`
+      : game.screenshots && game.screenshots.length > 0
+      ? `https://images.igdb.com/igdb/image/upload/t_1080p/${game.screenshots[0].image_id}.jpg`
+      : undefined;
+    const year = game.first_release_date
+      ? new Date(game.first_release_date * 1000).getFullYear()
+      : undefined;
+
+    return {
+      title: game.name,
+      type: 'VideoGame',
+      release_year: year,
+      description: game.summary,
+      poster: coverUrl,
+      backdrop: backdropUrl,
+      external_id: `igdb:${game.id}`,
+      provider: this.name
+    };
+  }
+
+  public async findByExternalOrSlug(opts: {
+    igdbId?: string;
+    igdbSlug?: string;
+    steamAppId?: string;
+  }): Promise<MetadataSearchResult[]> {
+    const { clientId, clientSecret } = await this.getTwitchCredentials();
+    if (!clientId || !clientSecret) return [];
+
+    const token = await this.getTwitchAccessToken(clientId, clientSecret);
+    if (!token) return [];
+
+    const headers = {
+      'Client-ID': clientId,
+      'Authorization': `Bearer ${token}`,
+      'Content-Type': 'text/plain'
+    };
+
+    const queryGames = async (whereClause: string): Promise<MetadataSearchResult[]> => {
+      const body = `where ${whereClause}; fields name, summary, first_release_date, cover.image_id, artworks.image_id, screenshots.image_id; limit 5;`;
+      const res = await smartFetch(`${this.igdbBaseUrl}/games`, {
+        method: 'POST',
+        headers,
+        body
+      });
+      if (!res.ok) return [];
+      const data = await res.json();
+      if (!Array.isArray(data)) return [];
+      return data.map((game: any) => this.mapIgdbGameToSearchResult(game));
+    };
+
+    try {
+      const cleanId = opts.igdbId?.replace(/^igdb:/, '').trim();
+      if (cleanId && /^\d+$/.test(cleanId)) {
+        const byId = await queryGames(`id = ${cleanId}`);
+        if (byId.length > 0) return byId;
+      }
+
+      const cleanSlug = opts.igdbSlug?.trim();
+      if (cleanSlug && /^[a-z0-9-]+$/i.test(cleanSlug)) {
+        const bySlug = await queryGames(`slug = "${cleanSlug.toLowerCase()}"`);
+        if (bySlug.length > 0) return bySlug;
+      }
+
+      const cleanSteamId = opts.steamAppId?.trim();
+      if (cleanSteamId && /^\d+$/.test(cleanSteamId)) {
+        const extRes = await smartFetch(`${this.igdbBaseUrl}/external_games`, {
+          method: 'POST',
+          headers,
+          body: `where uid = "${cleanSteamId}"; fields game, category, external_game_source; limit 5;`
+        });
+        if (extRes.ok) {
+          const extList = await extRes.json();
+          if (Array.isArray(extList)) {
+            const steamMatch = extList.find(
+              (item: any) => item?.game && (item.category === 1 || item.external_game_source === 1)
+            );
+            if (steamMatch?.game) {
+              const bySteam = await queryGames(`id = ${Number(steamMatch.game)}`);
+              if (bySteam.length > 0) return bySteam;
+            }
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('IGDB findByExternalOrSlug failed:', err);
+    }
+
+    return [];
+  }
+
   public async getBackdrops(externalId: string): Promise<{ url: string; thumbnailUrl: string; width: number; height: number }[]> {
     const { clientId, clientSecret } = await this.getTwitchCredentials();
     if (!clientId || !clientSecret) return [];

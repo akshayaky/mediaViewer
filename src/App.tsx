@@ -10,6 +10,7 @@ import { UniversalSearchOverlay } from './components/UniversalSearchOverlay';
 import { TitleBarDragRegion } from './components/TitleBarDragRegion';
 import { dbService } from './services/DatabaseService';
 import { syncEngine } from './sync/syncEngine';
+import { extensionBridgeService } from './services/ExtensionBridgeService';
 import { LocalFile, Media, MediaHistory, SelectMediaOptions } from './types/media';
 import { animateAccentTransition, getAccentRgb } from './helper/mediaDetailTheme';
 
@@ -147,6 +148,12 @@ export function App() {
         const settings = await dbService.getSettings();
         document.body.classList.toggle('sidebar-hide-enabled', settings.sidebar_hide_enabled !== false);
         void syncEngine.startAutoSync();
+        if (!isAndroid) {
+          void extensionBridgeService.start((media) => {
+            setIsUniversalSearchOpen(false);
+            handleSelectMedia(media);
+          });
+        }
       } catch (err) {
         console.error('Failed to initialize database:', err);
       } finally {
@@ -198,6 +205,7 @@ export function App() {
     return () => {
       unsubRemotePlay();
       syncEngine.stopAutoSync();
+      void extensionBridgeService.stop();
     };
   }, []);
 

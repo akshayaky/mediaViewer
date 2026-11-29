@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { dbService } from '../services/DatabaseService';
+import { DEFAULT_EXTENSION_API_PORT, extensionBridgeService } from '../services/ExtensionBridgeService';
 import { localScannerService, isTauri } from '../services/LocalScannerService';
 import { invoke } from '@tauri-apps/api/core';
 import { AppSettings, MediaCardOrientation, MediaType, UiPreferences } from '../types/media';
@@ -29,7 +30,12 @@ import {
   PlayCircle,
   HardDrive,
   Info,
-  Wifi
+  Wifi,
+  Puzzle,
+  Copy,
+  Eye,
+  EyeOff,
+  RefreshCw
 } from 'lucide-react';
 
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
@@ -202,6 +208,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed }) => {
   const [savedMessage, setSavedMessage] = useState('');
   const [deleteError, setDeleteError] = useState('');
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const [extensionToken, setExtensionToken] = useState('');
+  const [extensionPort, setExtensionPort] = useState<number>(DEFAULT_EXTENSION_API_PORT);
+  const [showExtensionToken, setShowExtensionToken] = useState(false);
 
   // Folder Directory Input Refs
   const moviesFolderInputRef = useRef<HTMLInputElement>(null);
@@ -248,6 +257,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed }) => {
       setAutoSkipIntro(Boolean(nextSettings.auto_skip_intro));
       setAutoSkipRecap(Boolean(nextSettings.auto_skip_recap));
       setSidebarHideEnabled(nextSettings.sidebar_hide_enabled !== false);
+      setExtensionPort(extensionBridgeService.getActivePort() || nextSettings.extension_api_port || DEFAULT_EXTENSION_API_PORT);
+      void extensionBridgeService.getOrCreateToken().then(token => {
+        setExtensionToken(token);
+      });
       setUiPreferences({
         home_card_orientation: nextSettings.ui_preferences?.home_card_orientation === 'portrait'
           ? 'portrait'
@@ -1061,6 +1074,93 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed }) => {
               </div>
             </form>
           </SettingsSection>
+
+          {/* Browser Extension Integration */}
+          {!isAndroid && (
+            <SettingsSection
+              title="Chrome Extension Bridge"
+              description="Connect the Veyview Chrome extension to discover and add movies, TV shows, and games from your browser."
+              icon={<Puzzle className="w-5 h-5 text-[#E27D12]" />}
+              headerAction={
+                <span className="text-xs text-gray-300 flex items-center space-x-2 bg-[#171a26] px-3 py-1.5 rounded-lg border border-[#272b3c] font-mono">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  <span>127.0.0.1:{extensionPort}</span>
+                </span>
+              }
+            >
+              <SettingsRow
+                title="Local API Endpoint"
+                description="Loopback-only HTTP bridge inside Veyview. Never exposed to external networks."
+              >
+                <div className="flex items-center space-x-2">
+                  <code className="bg-[#0c0e15] border border-[#232738] rounded-lg px-3 py-2 text-xs text-gray-200 font-mono">
+                    http://127.0.0.1:{extensionPort}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(`http://127.0.0.1:${extensionPort}`);
+                      setSavedMessage('Endpoint URL copied to clipboard.');
+                      setTimeout(() => setSavedMessage(''), 2500);
+                    }}
+                    className="bg-[#181a26] hover:bg-[#222536] text-gray-200 px-3 py-2 rounded-lg text-xs font-semibold border border-[#2b3044] transition-all flex items-center space-x-1.5 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copy</span>
+                  </button>
+                </div>
+              </SettingsRow>
+
+              <SettingsRow
+                title="Extension Authentication Token"
+                description="Paste this token into the Veyview Chrome extension popup to authorize local requests."
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type={showExtensionToken ? 'text' : 'password'}
+                    readOnly
+                    value={extensionToken}
+                    aria-label="Extension Authentication Token"
+                    className="w-60 sm:w-72 bg-[#0c0e15] border border-[#232738] rounded-lg px-3 py-2 text-xs text-gray-100 font-mono focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowExtensionToken(v => !v)}
+                    title={showExtensionToken ? 'Hide token' : 'Show token'}
+                    className="bg-[#181a26] hover:bg-[#222536] text-gray-200 p-2 rounded-lg border border-[#2b3044] transition-all cursor-pointer"
+                  >
+                    {showExtensionToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!extensionToken) return;
+                      void navigator.clipboard?.writeText(extensionToken);
+                      setSavedMessage('Extension token copied to clipboard.');
+                      setTimeout(() => setSavedMessage(''), 2500);
+                    }}
+                    className="bg-[#181a26] hover:bg-[#222536] text-gray-200 px-3 py-2 rounded-lg text-xs font-semibold border border-[#2b3044] transition-all flex items-center space-x-1.5 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copy</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next = await extensionBridgeService.regenerateToken();
+                      setExtensionToken(next);
+                      setSavedMessage('Extension token regenerated. Re-enter it in Chrome extension.');
+                      setTimeout(() => setSavedMessage(''), 3500);
+                    }}
+                    className="bg-[#181a26] hover:bg-[#222536] text-amber-300 px-3 py-2 rounded-lg text-xs font-semibold border border-[#2b3044] hover:border-amber-500/40 transition-all flex items-center space-x-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Regenerate</span>
+                  </button>
+                </div>
+              </SettingsRow>
+            </SettingsSection>
+          )}
 
           {/* Notion Database CSV Export Import Wizard */}
           <SettingsSection

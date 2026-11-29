@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Veyview</title>
+  <link rel="stylesheet" href="./popup.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="header">
+      <div class="brand">
+        <img src="../icons/icon48.png" alt="Veyview" class="brand-logo" />
+        <div class="brand-text">
+          <span class="brand-name">Veyview</span>
+          <span class="brand-sub">Library Companion</span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button id="statusBadge" class="status-badge status-checking" type="button" title="Connection status">
+          <span class="status-dot"></span>
+          <span id="statusText">Checking...</span>
+        </button>
+        <button id="settingsToggleBtn" class="icon-btn" type="button" title="Connection Settings" aria-label="Connection Settings">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Inline Connection / Pairing Settings Drawer -->
+    <section id="settingsPanel" class="panel hidden">
+      <div class="panel-header">
+        <span class="panel-title">Desktop Connection</span>
+        <button id="closeSettingsBtn" class="text-btn" type="button">Close</button>
+      </div>
+      <p class="panel-desc">
+        Open Veyview Desktop → <strong>Settings → Integrations → Chrome Extension Bridge</strong> and paste your token.
+      </p>
+      <div class="form-row">
+        <label class="field-label" for="tokenInput">Auth Token</label>
+        <input id="tokenInput" type="password" class="input" placeholder="Paste extension token..." autocomplete="off" />
+      </div>
+      <div class="form-row-inline">
+        <div class="form-col">
+          <label class="field-label" for="portInput">Local Port</label>
+          <input id="portInput" type="number" class="input" min="1024" max="65535" value="47891" />
+        </div>
+        <button id="saveConnectionBtn" class="btn btn-primary" type="button">Connect</button>
+      </div>
+    </section>
+
+    <!-- Offline / Auth Banner -->
+    <section id="connectionBanner" class="banner hidden"></section>
+
+    <!-- Toast Feedback -->
+    <div id="feedbackBanner" class="feedback hidden" role="status"></div>
+
+    <!-- Search Bar & Category Filter -->
+    <section class="search-section">
+      <form id="searchForm" class="search-form">
+        <div class="search-input-wrap">
+          <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <circle cx="11" cy="11" r="8"></circle>
+            <path d="m21 21-4.3-4.3"></path>
+          </svg>
+          <input
+            id="searchInput"
+            type="search"
+            class="search-input"
+            placeholder="Search movies, TV shows, or games..."
+            autocomplete="off"
+          />
+        </div>
+        <button id="searchSubmitBtn" type="submit" class="btn btn-primary btn-sm">Search</button>
+      </form>
+
+      <div id="typeFilterRow" class="filter-pills" role="tablist" aria-label="Media category">
+        <button type="button" class="pill active" data-type="all">All</button>
+        <button type="button" class="pill" data-type="Film">Movies</button>
+        <button type="button" class="pill" data-type="TV Series">TV Shows</button>
+        <button type="button" class="pill" data-type="VideoGame">Games</button>
+      </div>
+    </section>
+
+    <!-- Main Scrollable Content -->
+    <main class="content">
+      <!-- Detected Page Section -->
+      <section id="detectedSection" class="section hidden">
+        <div class="section-header">
+          <span class="section-title">Detected on This Page</span>
+          <span id="detectedSourcePill" class="source-pill"></span>
+        </div>
+        <div id="detectedContainer"></div>
+      </section>
+
+      <!-- Google / Page Hints Section -->
+      <section id="hintsSection" class="section hidden">
+        <div class="section-header">
+          <span class="section-title">Page Matches</span>
+        </div>
+        <div id="hintsList" class="hints-list"></div>
+      </section>
+
+      <!-- Search / Resolved Results Section -->
+      <section id="resultsSection" class="section hidden">
+        <div class="section-header">
+          <span id="resultsHeading" class="section-title">Search Results</span>
+          <span id="resultsCount" class="section-meta"></span>
+        </div>
+        <div id="resultsList" class="results-list"></div>
+      </section>
+
+      <!-- Empty / Idle State -->
+      <section id="emptyState" class="empty-state hidden"></section>
+    </main>
+  </div>
+
+  <script type="module" src="./popup.js"></script>
+</body>
+</html>

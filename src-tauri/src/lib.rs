@@ -1,3 +1,4 @@
+mod extension_server;
 mod native_player;
 mod stream_server;
 mod sync_server;
@@ -283,6 +284,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(native_player::PlayerManager::new())
         .manage(sync_server::SyncServerState::new())
+        .manage(extension_server::ExtensionServerState::new())
         .plugin(tauri_plugin_sql::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
@@ -326,7 +328,12 @@ pub fn run() {
             sync_server::sync_server_start,
             sync_server::sync_server_stop,
             sync_server::sync_server_respond,
-            sync_server::sync_http_request
+            sync_server::sync_http_request,
+            extension_server::extension_server_start,
+            extension_server::extension_server_set_token,
+            extension_server::extension_server_stop,
+            extension_server::extension_server_respond,
+            extension_server::extension_focus_main_window
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

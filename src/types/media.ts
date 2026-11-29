@@ -211,6 +211,8 @@ export interface AppSettings {
   player_fill_to_screen?: boolean;
   auto_skip_intro?: boolean;
   auto_skip_recap?: boolean;
+  extension_api_token?: string;
+  extension_api_port?: number;
 }
 
 export interface SkipSegmentBounds {

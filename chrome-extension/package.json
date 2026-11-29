@@ -1,0 +1,14 @@
+{
+  "name": "veyview-chrome-extension",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "node scripts/build.mjs --check-only",
+    "build": "node scripts/build.mjs"
+  },
+  "devDependencies": {
+    "rolldown": "^1.0.0-rc.14",
+    "typescript": "~6.0.3"
+  }
+}

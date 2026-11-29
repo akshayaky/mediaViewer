@@ -594,6 +594,85 @@ export class TMDBProvider implements MetadataProvider {
       return {};
     }
   }
+
+  public async findByImdbId(imdbId: string): Promise<MetadataSearchResult[]> {
+    const apiKey = await this.getApiKey();
+    const cleanImdb = imdbId.trim();
+    if (!apiKey || !/^tt\d+$/i.test(cleanImdb)) return [];
+
+    try {
+      const { url, headers } = await this.getFetchConfig(`/find/${encodeURIComponent(cleanImdb)}`, {
+        external_source: 'imdb_id'
+      });
+      const res = await fetch(url, { headers });
+      if (!res.ok) return [];
+
+      const data = await res.json() as {
+        movie_results?: Array<Record<string, any>>;
+        tv_results?: Array<Record<string, any>>;
+      };
+      const results: MetadataSearchResult[] = [];
+
+      for (const item of data.movie_results || []) {
+        const yearNum = item.release_date ? parseInt(String(item.release_date).split('-')[0], 10) : undefined;
+        results.push({
+          title: item.title,
+          original_title: item.original_title,
+          release_year: yearNum && !isNaN(yearNum) ? yearNum : undefined,
+          language: item.original_language,
+          type: 'Film',
+          description: item.overview,
+          poster: item.poster_path ? `${this.imageBaseUrl}/w500${item.poster_path}` : undefined,
+          backdrop: item.backdrop_path ? `${this.imageBaseUrl}/w1280${item.backdrop_path}` : undefined,
+          external_id: `movie:${item.id}`,
+          provider: this.name
+        });
+      }
+
+      for (const item of data.tv_results || []) {
+        const yearNum = item.first_air_date ? parseInt(String(item.first_air_date).split('-')[0], 10) : undefined;
+        results.push({
+          title: item.name,
+          original_title: item.original_name,
+          release_year: yearNum && !isNaN(yearNum) ? yearNum : undefined,
+          language: item.original_language,
+          type: 'TV Series',
+          description: item.overview,
+          poster: item.poster_path ? `${this.imageBaseUrl}/w500${item.poster_path}` : undefined,
+          backdrop: item.backdrop_path ? `${this.imageBaseUrl}/w1280${item.backdrop_path}` : undefined,
+          external_id: `tv:${item.id}`,
+          provider: this.name
+        });
+      }
+
+      return results;
+    } catch (err) {
+      console.warn('TMDB findByImdbId failed:', err);
+      return [];
+    }
+  }
+
+  public async getSearchResultById(mediaType: 'movie' | 'tv', tmdbId: string): Promise<MetadataSearchResult | null> {
+    const cleanId = tmdbId.replace(/^(movie|tv):/, '').trim();
+    if (!/^\d+$/.test(cleanId)) return null;
+
+    const externalId = `${mediaType}:${cleanId}`;
+    const details = await this.getMediaDetails(externalId);
+    if (!details.title) return null;
+
+    return {
+      title: details.title,
+      original_title: details.original_title,
+      release_year: details.release_year,
+      language: details.language,
+      type: mediaType === 'movie' ? 'Film' : 'TV Series',
+      description: details.description,
+      poster: details.poster,
+      backdrop: details.backdrop,
+      external_id: externalId,
+      provider: this.name
+    };
+  }
 }
 
 export const tmdbProvider = new TMDBProvider();
