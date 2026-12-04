@@ -2,7 +2,31 @@ import { invoke } from '@tauri-apps/api/core';
 
 // In-memory cache for captured video frames (keyed by filePath:roundedSeconds)
 const frameCache = new Map<string, string>();
-const MAX_FRAME_CACHE_ENTRIES = 160;
+const fileTimestampIndex = new Map<string, Set<number>>();
+const MAX_FRAME_CACHE_ENTRIES = 400;
+
+function indexCachedTimestamp(filePath: string, roundedTime: number): void {
+  let set = fileTimestampIndex.get(filePath);
+  if (!set) {
+    set = new Set<number>();
+    fileTimestampIndex.set(filePath, set);
+  }
+  set.add(roundedTime);
+}
+
+function unindexCacheKey(cacheKey: string): void {
+  const sep = cacheKey.lastIndexOf(':');
+  if (sep <= 0) return;
+  const filePath = cacheKey.slice(0, sep);
+  const ts = Number(cacheKey.slice(sep + 1));
+  const set = fileTimestampIndex.get(filePath);
+  if (set && Number.isFinite(ts)) {
+    set.delete(ts);
+    if (set.size === 0) {
+      fileTimestampIndex.delete(filePath);
+    }
+  }
+}
 
 function setCachedFrame(cacheKey: string, dataUrl: string): void {
   if (frameCache.has(cacheKey)) {
@@ -11,9 +35,18 @@ function setCachedFrame(cacheKey: string, dataUrl: string): void {
     const oldestKey = frameCache.keys().next().value;
     if (oldestKey !== undefined) {
       frameCache.delete(oldestKey);
+      unindexCacheKey(oldestKey);
     }
   }
   frameCache.set(cacheKey, dataUrl);
+  const sep = cacheKey.lastIndexOf(':');
+  if (sep > 0) {
+    const filePath = cacheKey.slice(0, sep);
+    const ts = Number(cacheKey.slice(sep + 1));
+    if (Number.isFinite(ts)) {
+      indexCachedTimestamp(filePath, ts);
+    }
+  }
 }
 
 /**
@@ -23,6 +56,59 @@ export function getCachedVideoFrame(filePath?: string, positionSeconds?: number)
   if (!filePath || positionSeconds === undefined || positionSeconds < 0) return null;
   const roundedTime = Math.floor(positionSeconds);
   return frameCache.get(`${filePath}:${roundedTime}`) || null;
+}
+
+/**
+ * Returns the nearest cached frame within maxDeltaSeconds, or null if none exists.
+ */
+export function getNearestCachedVideoFrame(
+  filePath?: string,
+  positionSeconds?: number,
+  maxDeltaSeconds = 15
+): string | null {
+  if (!filePath || positionSeconds === undefined || !Number.isFinite(positionSeconds) || positionSeconds < 0) {
+    return null;
+  }
+  const exact = getCachedVideoFrame(filePath, positionSeconds);
+  if (exact) return exact;
+
+  const timestamps = fileTimestampIndex.get(filePath);
+  if (!timestamps || timestamps.size === 0) return null;
+
+  const target = Math.floor(positionSeconds);
+  let bestTs: number | null = null;
+  let bestDelta = Infinity;
+  for (const ts of timestamps) {
+    const delta = Math.abs(ts - target);
+    if (delta <= maxDeltaSeconds && delta < bestDelta) {
+      bestDelta = delta;
+      bestTs = ts;
+    }
+  }
+  if (bestTs === null) return null;
+  return frameCache.get(`${filePath}:${bestTs}`) || null;
+}
+
+function buildPrewarmSchedule(duration: number, bucketCount = 48): number[] {
+  if (!Number.isFinite(duration) || duration <= 1) return [];
+  const count = Math.min(bucketCount, Math.max(4, Math.floor(duration)));
+  const rawPoints = Array.from({ length: count }, (_, i) =>
+    Math.min(duration - 0.5, Math.max(0, Math.floor(((i + 0.5) / count) * duration)))
+  );
+  const scheduled: number[] = [];
+  const seen = new Set<number>();
+
+  // Coarse-to-fine passes so the entire seekbar is covered quickly before filling gaps
+  for (const stride of [6, 3, 2, 1]) {
+    for (let i = 0; i < rawPoints.length; i += stride) {
+      const ts = rawPoints[i];
+      if (!seen.has(ts)) {
+        seen.add(ts);
+        scheduled.push(ts);
+      }
+    }
+  }
+  return scheduled;
 }
 
 function drawThumbnailFromVideo(video: HTMLVideoElement, maxWidth?: number): string | null {
@@ -69,13 +155,15 @@ export function createVideoFramePreviewSession(
   const video = document.createElement('video');
   video.crossOrigin = 'anonymous';
   video.muted = true;
-  video.preload = 'auto';
+  video.preload = 'metadata';
   video.playsInline = true;
 
   let disposed = false;
   let hasError = false;
   let metadataLoaded = false;
   let isProcessing = false;
+  let prewarmStarted = false;
+  let prewarmQueue: number[] = [];
 
   const readyWaiters: Array<() => void> = [];
   let pendingRequest: {
@@ -94,6 +182,15 @@ export function createVideoFramePreviewSession(
   const onLoadedMetadata = () => {
     metadataLoaded = true;
     resolveReadyWaiters();
+    if (!prewarmStarted && !disposed && !hasError && Number.isFinite(video.duration) && video.duration > 1) {
+      prewarmStarted = true;
+      prewarmQueue = buildPrewarmSchedule(video.duration).filter(
+        ts => !frameCache.has(`${filePath}:${ts}`)
+      );
+      if (prewarmQueue.length > 0) {
+        void processQueue();
+      }
+    }
   };
 
   const onError = () => {
@@ -131,7 +228,7 @@ export function createVideoFramePreviewSession(
 
     const captureCurrent = (): string | null => {
       try {
-        return drawThumbnailFromVideo(video, 320);
+        return drawThumbnailFromVideo(video, 480);
       } catch (err) {
         console.warn('[videoFrameCapture] Failed to draw hover preview frame:', err);
         return null;
@@ -164,7 +261,12 @@ export function createVideoFramePreviewSession(
       video.addEventListener('error', handleSeekError, { once: true });
 
       try {
-        video.currentTime = clampedTarget;
+        const fastSeekVideo = video as HTMLVideoElement & { fastSeek?: (time: number) => void };
+        if (typeof fastSeekVideo.fastSeek === 'function') {
+          fastSeekVideo.fastSeek(clampedTarget);
+        } else {
+          video.currentTime = clampedTarget;
+        }
       } catch {
         finish(null);
       }
@@ -175,34 +277,54 @@ export function createVideoFramePreviewSession(
     if (isProcessing) return;
     isProcessing = true;
     try {
-      while (pendingRequest && !disposed && !hasError) {
-        const current = pendingRequest;
-        pendingRequest = null;
+      while ((pendingRequest || prewarmQueue.length > 0) && !disposed && !hasError) {
+        if (pendingRequest) {
+          const current = pendingRequest;
+          pendingRequest = null;
 
-        const cacheKey = `${filePath}:${current.roundedTime}`;
-        const cached = frameCache.get(cacheKey);
-        if (cached) {
-          current.resolvers.forEach(r => r(cached));
+          const cacheKey = `${filePath}:${current.roundedTime}`;
+          const cached = frameCache.get(cacheKey);
+          if (cached) {
+            current.resolvers.forEach(r => r(cached));
+            continue;
+          }
+
+          const ready = await waitForMetadata();
+          if (!ready || disposed || hasError) {
+            current.resolvers.forEach(r => r(null));
+            continue;
+          }
+
+          // If a newer hover target arrived while waiting for metadata, skip stale work
+          if (pendingRequest) {
+            current.resolvers.forEach(r => r(null));
+            continue;
+          }
+
+          const frame = await seekAndCapture(current.positionSeconds);
+          if (frame) {
+            setCachedFrame(cacheKey, frame);
+          }
+          current.resolvers.forEach(r => r(frame));
           continue;
         }
+
+        const nextPrewarmTs = prewarmQueue.shift();
+        if (nextPrewarmTs === undefined) continue;
+        const prewarmKey = `${filePath}:${nextPrewarmTs}`;
+        if (frameCache.has(prewarmKey)) continue;
 
         const ready = await waitForMetadata();
-        if (!ready || disposed || hasError) {
-          current.resolvers.forEach(r => r(null));
-          continue;
-        }
-
-        // If a newer hover target arrived while waiting for metadata, skip stale work
+        if (!ready || disposed || hasError) break;
         if (pendingRequest) {
-          current.resolvers.forEach(r => r(null));
+          prewarmQueue.unshift(nextPrewarmTs);
           continue;
         }
 
-        const frame = await seekAndCapture(current.positionSeconds);
+        const frame = await seekAndCapture(nextPrewarmTs);
         if (frame) {
-          setCachedFrame(cacheKey, frame);
+          setCachedFrame(prewarmKey, frame);
         }
-        current.resolvers.forEach(r => r(frame));
       }
     } finally {
       isProcessing = false;
@@ -244,6 +366,7 @@ export function createVideoFramePreviewSession(
     },
     dispose: () => {
       disposed = true;
+      prewarmQueue = [];
       resolveReadyWaiters();
       if (pendingRequest) {
         const resolvers = pendingRequest.resolvers;
@@ -358,4 +481,5 @@ export async function captureVideoFrameAtTime(
  */
 export function clearVideoFrameCache(): void {
   frameCache.clear();
+  fileTimestampIndex.clear();
 }

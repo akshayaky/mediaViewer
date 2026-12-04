@@ -12,6 +12,7 @@ import { TitleBarDragRegion } from './TitleBarDragRegion';
 import {
   createVideoFramePreviewSession,
   getCachedVideoFrame,
+  getNearestCachedVideoFrame,
   VideoFramePreviewSession
 } from '../helper/videoFrameCapture';
 import {
@@ -590,12 +591,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     frame: string | null;
     isLoading: boolean;
   } | null>(null);
+  const seekbarContainerRef = useRef<HTMLDivElement>(null);
   const seekInputRef = useRef<HTMLInputElement>(null);
   const volumeInputRef = useRef<HTMLInputElement>(null);
   const isScrubbingRef = useRef(false);
   const isPointerOverSeekbarRef = useRef(false);
   const previewSessionRef = useRef<VideoFramePreviewSession | null>(null);
-  const hoverSeekDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestHoverSeekTimeRef = useRef<number | null>(null);
 
   const isAnyPanelOpen = isEpisodePickerOpen || showSpeedPicker || showSubtitlePicker || showSubtitleStyleEditor || showAudioPicker;
@@ -864,10 +865,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
     return () => {
       cancelled = true;
-      if (hoverSeekDebounceRef.current) {
-        clearTimeout(hoverSeekDebounceRef.current);
-        hoverSeekDebounceRef.current = null;
-      }
       previewSessionRef.current?.dispose();
       previewSessionRef.current = null;
       if (objectUrlToRevoke) {
@@ -884,44 +881,80 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     const hoverTime = percent * effectiveDuration;
     latestHoverSeekTimeRef.current = hoverTime;
 
-    const cached = getCachedVideoFrame(activeFile.path, hoverTime);
-    setHoverSeekState(prev => ({
-      time: hoverTime,
-      percent,
-      frame: cached ?? (prev && Math.abs(prev.time - hoverTime) < 1.5 ? prev.frame : null),
-      isLoading: !cached && Boolean(previewSessionRef.current)
-    }));
+    const exactCached = getCachedVideoFrame(activeFile.path, hoverTime);
+    const nearestCached = exactCached ?? getNearestCachedVideoFrame(
+      activeFile.path,
+      hoverTime,
+      Math.max(15, effectiveDuration * 0.03)
+    );
 
-    if (cached) {
-      if (hoverSeekDebounceRef.current) {
-        clearTimeout(hoverSeekDebounceRef.current);
-        hoverSeekDebounceRef.current = null;
+    setHoverSeekState(prev => {
+      const displayFrame = nearestCached ?? prev?.frame ?? null;
+      return {
+        time: hoverTime,
+        percent,
+        frame: displayFrame,
+        isLoading: !displayFrame && Boolean(previewSessionRef.current)
+      };
+    });
+
+    if (exactCached || !previewSessionRef.current) return;
+
+    const session = previewSessionRef.current;
+    void session.requestFrame(hoverTime).then(frame => {
+      const latest = latestHoverSeekTimeRef.current;
+      if (latest === null || Math.abs(latest - hoverTime) > Math.max(2, effectiveDuration * 0.02)) {
+        return;
       }
-      return;
-    }
-
-    if (!previewSessionRef.current) return;
-
-    if (hoverSeekDebounceRef.current) {
-      clearTimeout(hoverSeekDebounceRef.current);
-    }
-    hoverSeekDebounceRef.current = setTimeout(() => {
-      hoverSeekDebounceRef.current = null;
-      const session = previewSessionRef.current;
-      if (!session) return;
-      void session.requestFrame(hoverTime).then(frame => {
-        const latest = latestHoverSeekTimeRef.current;
-        if (latest === null || Math.abs(latest - hoverTime) > Math.max(2, effectiveDuration * 0.02)) {
-          return;
-        }
-        setHoverSeekState(prev => (
-          prev
-            ? { ...prev, frame: frame ?? prev.frame, isLoading: false }
-            : null
-        ));
-      });
-    }, 35);
+      setHoverSeekState(prev => (
+        prev
+          ? { ...prev, frame: frame ?? prev.frame, isLoading: false }
+          : null
+      ));
+    });
   }, [activeFile.path, duration]);
+
+  const isHoverSeekActive = Boolean(hoverSeekState);
+  useEffect(() => {
+    if (!isHoverSeekActive || showPortraitLayout) return;
+
+    const SEEKBAR_HOVER_LEEWAY_X = 16;
+    const SEEKBAR_HOVER_LEEWAY_Y = 24;
+
+    const handleWindowPointerMove = (e: PointerEvent) => {
+      const rect = seekbarContainerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const withinLeeway =
+        e.clientX >= rect.left - SEEKBAR_HOVER_LEEWAY_X &&
+        e.clientX <= rect.right + SEEKBAR_HOVER_LEEWAY_X &&
+        e.clientY >= rect.top - SEEKBAR_HOVER_LEEWAY_Y &&
+        e.clientY <= rect.bottom + SEEKBAR_HOVER_LEEWAY_Y;
+
+      if (withinLeeway || isScrubbingRef.current) {
+        isPointerOverSeekbarRef.current = withinLeeway;
+        updateHoverSeekPreview(e.clientX, rect);
+      } else {
+        isPointerOverSeekbarRef.current = false;
+        setHoverSeekState(null);
+      }
+    };
+
+    const handleClearHover = () => {
+      isPointerOverSeekbarRef.current = false;
+      if (!isScrubbingRef.current) {
+        setHoverSeekState(null);
+      }
+    };
+
+    window.addEventListener('pointermove', handleWindowPointerMove);
+    window.addEventListener('blur', handleClearHover);
+    document.addEventListener('mouseleave', handleClearHover);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowPointerMove);
+      window.removeEventListener('blur', handleClearHover);
+      document.removeEventListener('mouseleave', handleClearHover);
+    };
+  }, [isHoverSeekActive, showPortraitLayout, updateHoverSeekPreview]);
 
   const selectSubtitle = useCallback((id: string) => {
     setSelectedSubtitleId(id);
@@ -3057,6 +3090,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       >
         {/* Seekbar Progress Slider */}
         <div
+          ref={seekbarContainerRef}
           className="relative group flex items-center py-1"
           onPointerEnter={() => {
             isPointerOverSeekbarRef.current = true;
@@ -3071,28 +3105,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             isPointerOverSeekbarRef.current = true;
             updateHoverSeekPreview(e.clientX, e.currentTarget.getBoundingClientRect());
           }}
-          onPointerLeave={() => {
-            isPointerOverSeekbarRef.current = false;
-            if (!isScrubbingRef.current) {
-              setHoverSeekState(null);
-            }
-          }}
-          onMouseLeave={() => {
-            isPointerOverSeekbarRef.current = false;
-            if (!isScrubbingRef.current) {
-              setHoverSeekState(null);
-            }
-          }}
         >
           {!showPortraitLayout && hoverSeekState && duration > 0 && (
             <div
-              className="pointer-events-none absolute bottom-full mb-3 z-40 w-48 rounded-xl border border-white/20 bg-[#111319]/55 p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15"
+              className="pointer-events-none absolute bottom-full mb-3 z-40 w-72 overflow-hidden rounded-xl bg-black/80 shadow-[0_20px_50px_rgba(0,0,0,0.7)]"
               style={{
-                left: `clamp(96px, ${hoverSeekState.percent * 100}%, calc(100% - 96px))`,
+                left: `clamp(144px, ${hoverSeekState.percent * 100}%, calc(100% - 144px))`,
                 transform: 'translateX(-50%)'
               }}
             >
-              <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-black/75 flex items-center justify-center">
+              <div className="relative aspect-video w-full overflow-hidden bg-black/75 flex items-center justify-center">
                 {hoverSeekState.frame ? (
                   <img
                     src={hoverSeekState.frame}
@@ -3100,16 +3122,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     className="h-full w-full object-cover"
                   />
                 ) : hoverSeekState.isLoading ? (
-                  <Loader2 className="h-5 w-5 animate-spin text-[#E27D12]" />
+                  <Loader2 className="h-6 w-6 animate-spin text-[#E27D12]" />
                 ) : (
                   <div className="flex flex-col items-center gap-1 text-gray-300">
-                    <Film className="h-5 w-5 text-gray-400" />
-                    <span className="text-[10px] font-medium">Preview unavailable</span>
+                    <Film className="h-6 w-6 text-gray-400" />
+                    <span className="text-xs font-medium">Preview unavailable</span>
                   </div>
                 )}
-              </div>
-              <div className="mt-1.5 text-center font-mono text-xs font-bold tracking-wide text-white">
-                {formatTime(hoverSeekState.time)}
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-2.5 pb-1.5 pt-5 text-center font-mono text-xs font-bold tracking-wide text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+                  {formatTime(hoverSeekState.time)}
+                </div>
               </div>
             </div>
           )}
