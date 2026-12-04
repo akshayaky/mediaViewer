@@ -27,7 +27,20 @@ interface FloatingFilterVisual {
   label: string;
   imageUrl: string;
   sourceTokenValue: string;
-  style: React.CSSProperties;
+  initialTopPct: number;
+  initialLeftPct: number;
+  initialRotate: number;
+}
+
+interface BubblePhysicsState {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  rotate: number;
+  width: number;
+  height: number;
+  isDragging: boolean;
 }
 
 const PERIMETER_SLOTS: Array<{ top: number; left: number }> = [
@@ -54,6 +67,60 @@ function hashString(str: string): number {
 
 function normalizeFilterToken(value: string): string {
   return value.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+}
+
+export interface SingleFilterGhostCompletion {
+  kind: 'cast' | 'publisher' | 'developer';
+  partial: string;
+  remainingText: string;
+  completedToken: string;
+  tokenStartIndex: number;
+}
+
+export function computeSingleFilterGhostCompletion(
+  query: string,
+  candidatesByKind: {
+    cast: string[];
+    publisher: string[];
+    developer: string[];
+  }
+): SingleFilterGhostCompletion | null {
+  const match = /(?:^|\s)(cast|publisher|developer):([^\s"]*)$/i.exec(query);
+  if (!match) return null;
+
+  const kind = match[1].toLowerCase() as 'cast' | 'publisher' | 'developer';
+  const partial = match[2];
+  if (!partial) return null;
+
+  const lowerPartial = partial.toLocaleLowerCase();
+  const seen = new Set<string>();
+  const prefixMatches: string[] = [];
+
+  for (const rawName of candidatesByKind[kind]) {
+    const formatted = rawName.trim().replace(/\s+/g, '-');
+    if (!formatted) continue;
+    const lowerFormatted = formatted.toLocaleLowerCase();
+    if (seen.has(lowerFormatted)) continue;
+    seen.add(lowerFormatted);
+
+    if (lowerFormatted.startsWith(lowerPartial)) {
+      prefixMatches.push(formatted);
+      if (prefixMatches.length > 1) return null;
+    }
+  }
+
+  if (prefixMatches.length !== 1) return null;
+  const matchedFormatted = prefixMatches[0];
+  if (matchedFormatted.length <= partial.length) return null;
+
+  const tokenStartIndex = query.length - match[1].length - 1 - partial.length;
+  return {
+    kind,
+    partial,
+    remainingText: matchedFormatted.slice(partial.length),
+    completedToken: `${kind}:${matchedFormatted}`,
+    tokenStartIndex
+  };
 }
 
 interface UniversalSearchOverlayProps {
@@ -132,13 +199,68 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
   const [activeIndex, setActiveIndex] = useState(0);
   const [errorMessage, setErrorMessage] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+  const modalRef = useRef<HTMLElement>(null);
   const resultsContainerRef = useRef<HTMLDivElement>(null);
   const resultRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const bubbleRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const bubblePhysicsRef = useRef<Map<string, BubblePhysicsState>>(new Map());
+  const dragStateRef = useRef<{
+    key: string;
+    pointerId: number;
+    offsetX: number;
+    offsetY: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    lastTime: number;
+    vx: number;
+    vy: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressedClickKeyRef = useRef<string | null>(null);
   const shouldScrollActiveRef = useRef(false);
   const requestId = useRef(0);
   const externalSearchQueries = useRef(new Set<string>());
   const externalResultsCache = useRef(new Map<string, MetadataSearchResult[]>());
   const parsedQuery = useMemo(() => parseMediaTextFilter(query), [query]);
+
+  const filterCandidatesByKind = useMemo(() => {
+    const castSet = new Set<string>();
+    const publisherSet = new Set<string>();
+    const developerSet = new Set<string>();
+
+    for (const item of media) {
+      if (item.cast) {
+        for (const c of item.cast) {
+          if (c.name) castSet.add(c.name.trim());
+        }
+      }
+      if (item.publisher) publisherSet.add(item.publisher.trim());
+      if (item.developer) developerSet.add(item.developer.trim());
+    }
+
+    return {
+      cast: Array.from(castSet),
+      publisher: Array.from(publisherSet),
+      developer: Array.from(developerSet)
+    };
+  }, [media]);
+
+  const ghostCompletion = useMemo(
+    () => computeSingleFilterGhostCompletion(query, filterCandidatesByKind),
+    [query, filterCandidatesByKind]
+  );
+
+  const handleAcceptGhost = useCallback(() => {
+    if (!ghostCompletion) return;
+    setQuery(prev => {
+      const current = computeSingleFilterGhostCompletion(prev, filterCandidatesByKind);
+      if (!current) return prev;
+      return `${prev.slice(0, current.tokenStartIndex)}${current.completedToken} `;
+    });
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [ghostCompletion, filterCandidatesByKind]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -441,11 +563,9 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
 
       return {
         ...item,
-        style: {
-          top: `${Math.min(86, Math.max(4, base.top + jitterY))}%`,
-          left: `${Math.min(88, Math.max(4, base.left + jitterX))}%`,
-          transform: `rotate(${rotate}deg)`
-        }
+        initialTopPct: Math.min(86, Math.max(4, base.top + jitterY)),
+        initialLeftPct: Math.min(88, Math.max(4, base.left + jitterX)),
+        initialRotate: rotate
       };
     });
   }, [parsedQuery.filters, media, companyLogos]);
@@ -524,9 +644,19 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
 
   const handleSelectFloatingVisual = useCallback((item: FloatingFilterVisual) => {
     const completedToken = `${item.kind}:${item.label.trim().replace(/\s+/g, '-')}`;
+    const targetNorm = normalizeFilterToken(item.label);
     const escapedSource = item.sourceTokenValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const tokenRegex = new RegExp(`(^|\\s)${item.kind}:${escapedSource}(?=\\s|$)`, 'i');
+    const tokenRegex = new RegExp(`(^|\\s)${item.kind}:(?:"${escapedSource}"|${escapedSource})(?=\\s|$)`, 'i');
     setQuery(prev => {
+      const existingFilters = parseMediaTextFilter(prev).filters;
+      const alreadyExists = existingFilters.some(f => {
+        if (f.kind !== item.kind) return false;
+        const val = f.kind === 'cast' ? f.cast : f.kind === 'publisher' ? f.publisher : f.developer;
+        return normalizeFilterToken(val) === targetNorm;
+      });
+      if (alreadyExists) {
+        return prev;
+      }
       if (tokenRegex.test(prev)) {
         const replaced = prev.replace(tokenRegex, `$1${completedToken}`);
         return replaced.endsWith(' ') ? replaced : `${replaced} `;
@@ -535,6 +665,225 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
       return trimmed ? `${trimmed} ${completedToken} ` : `${completedToken} `;
     });
     requestAnimationFrame(() => inputRef.current?.focus());
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen || floatingFilterVisuals.length === 0) {
+      bubblePhysicsRef.current.clear();
+      dragStateRef.current = null;
+      return;
+    }
+
+    const activeKeys = new Set(floatingFilterVisuals.map(v => v.key));
+    for (const existingKey of bubblePhysicsRef.current.keys()) {
+      if (!activeKeys.has(existingKey)) {
+        bubblePhysicsRef.current.delete(existingKey);
+      }
+    }
+
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
+
+    for (const item of floatingFilterVisuals) {
+      if (!bubblePhysicsRef.current.has(item.key)) {
+        const h = hashString(item.key);
+        const angle = ((h % 360) * Math.PI) / 180;
+        const speed = 38 + (h % 26); // 38..63 px/s gentle ambient float
+        const el = bubbleRefs.current.get(item.key);
+        const width = el?.offsetWidth || 100;
+        const height = el?.offsetHeight || 96;
+        const x = Math.min(Math.max(8, (item.initialLeftPct / 100) * vw), Math.max(8, vw - width - 8));
+        const y = Math.min(Math.max(8, (item.initialTopPct / 100) * vh), Math.max(8, vh - height - 8));
+
+        bubblePhysicsRef.current.set(item.key, {
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          rotate: item.initialRotate,
+          width,
+          height,
+          isDragging: false
+        });
+
+        if (el) {
+          el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) rotate(${item.initialRotate}deg)`;
+        }
+      }
+    }
+
+    let rafId = 0;
+    let lastTimestamp = performance.now();
+
+    const step = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTimestamp) / 1000));
+      lastTimestamp = now;
+
+      const curVw = window.innerWidth;
+      const curVh = window.innerHeight;
+      const modalRect = modalRef.current?.getBoundingClientRect();
+      const margin = 8;
+      const modalPad = 8;
+
+      for (const [key, state] of bubblePhysicsRef.current.entries()) {
+        const el = bubbleRefs.current.get(key);
+        if (!el) continue;
+
+        if (state.width === 0 || state.height === 0) {
+          state.width = el.offsetWidth || 100;
+          state.height = el.offsetHeight || 96;
+        }
+
+        if (!state.isDragging) {
+          state.x += state.vx * dt;
+          state.y += state.vy * dt;
+
+          // Mild damping after a fast throw, while keeping gentle ambient drift
+          const speed = Math.hypot(state.vx, state.vy);
+          if (speed > 85) {
+            const damp = Math.pow(0.22, dt);
+            state.vx *= damp;
+            state.vy *= damp;
+          } else if (speed > 0 && speed < 32) {
+            const boost = 32 / speed;
+            state.vx *= 1 + (boost - 1) * dt * 2;
+            state.vy *= 1 + (boost - 1) * dt * 2;
+          }
+
+          // Viewport edges & corners collision
+          const maxX = Math.max(margin, curVw - state.width - margin);
+          const maxY = Math.max(margin, curVh - state.height - margin);
+
+          if (state.x <= margin) {
+            state.x = margin;
+            state.vx = Math.abs(state.vx) * 0.9;
+          } else if (state.x >= maxX) {
+            state.x = maxX;
+            state.vx = -Math.abs(state.vx) * 0.9;
+          }
+
+          if (state.y <= margin) {
+            state.y = margin;
+            state.vy = Math.abs(state.vy) * 0.9;
+          } else if (state.y >= maxY) {
+            state.y = maxY;
+            state.vy = -Math.abs(state.vy) * 0.9;
+          }
+
+          // Search modal collision
+          if (modalRect && modalRect.width > 0 && modalRect.height > 0) {
+            const mLeft = modalRect.left - modalPad;
+            const mRight = modalRect.right + modalPad;
+            const mTop = modalRect.top - modalPad;
+            const mBottom = modalRect.bottom + modalPad;
+
+            const overlapLeft = state.x + state.width - mLeft;
+            const overlapRight = mRight - state.x;
+            const overlapTop = state.y + state.height - mTop;
+            const overlapBottom = mBottom - state.y;
+
+            if (overlapLeft > 0 && overlapRight > 0 && overlapTop > 0 && overlapBottom > 0) {
+              const minOverlap = Math.min(overlapLeft, overlapRight, overlapTop, overlapBottom);
+              const minBounce = 45;
+
+              if (minOverlap === overlapLeft) {
+                state.x = mLeft - state.width;
+                state.vx = -Math.max(minBounce, Math.abs(state.vx) * 0.9);
+              } else if (minOverlap === overlapRight) {
+                state.x = mRight;
+                state.vx = Math.max(minBounce, Math.abs(state.vx) * 0.9);
+              } else if (minOverlap === overlapTop) {
+                state.y = mTop - state.height;
+                state.vy = -Math.max(minBounce, Math.abs(state.vy) * 0.9);
+              } else {
+                state.y = mBottom;
+                state.vy = Math.max(minBounce, Math.abs(state.vy) * 0.9);
+              }
+            }
+          }
+        }
+
+        el.style.transform = `translate3d(${state.x.toFixed(1)}px, ${state.y.toFixed(1)}px, 0) rotate(${state.rotate}deg)`;
+      }
+
+      rafId = window.requestAnimationFrame(step);
+    };
+
+    rafId = window.requestAnimationFrame(step);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [isOpen, floatingFilterVisuals]);
+
+  const handleBubblePointerDown = useCallback((item: FloatingFilterVisual, event: React.PointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0) return;
+    const state = bubblePhysicsRef.current.get(item.key);
+    if (!state) return;
+
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    state.isDragging = true;
+    suppressedClickKeyRef.current = null;
+
+    dragStateRef.current = {
+      key: item.key,
+      pointerId: event.pointerId,
+      offsetX: event.clientX - state.x,
+      offsetY: event.clientY - state.y,
+      startX: event.clientX,
+      startY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      lastTime: performance.now(),
+      vx: 0,
+      vy: 0,
+      moved: false
+    };
+  }, []);
+
+  const handleBubblePointerMove = useCallback((item: FloatingFilterVisual, event: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.key !== item.key || drag.pointerId !== event.pointerId) return;
+    const state = bubblePhysicsRef.current.get(item.key);
+    if (!state) return;
+
+    const travel = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
+    if (travel > 4) {
+      drag.moved = true;
+    }
+
+    const now = performance.now();
+    const dt = Math.max(0.004, (now - drag.lastTime) / 1000);
+    drag.vx = ((event.clientX - drag.lastX) / dt) * 0.6;
+    drag.vy = ((event.clientY - drag.lastY) / dt) * 0.6;
+    drag.lastX = event.clientX;
+    drag.lastY = event.clientY;
+    drag.lastTime = now;
+
+    const margin = 8;
+    const maxX = Math.max(margin, window.innerWidth - state.width - margin);
+    const maxY = Math.max(margin, window.innerHeight - state.height - margin);
+    state.x = Math.min(maxX, Math.max(margin, event.clientX - drag.offsetX));
+    state.y = Math.min(maxY, Math.max(margin, event.clientY - drag.offsetY));
+  }, []);
+
+  const handleBubblePointerUp = useCallback((item: FloatingFilterVisual, event: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.key !== item.key || drag.pointerId !== event.pointerId) return;
+    const state = bubblePhysicsRef.current.get(item.key);
+    if (state) {
+      state.isDragging = false;
+      if (drag.moved) {
+        const maxThrow = 550;
+        state.vx = Math.max(-maxThrow, Math.min(maxThrow, drag.vx));
+        state.vy = Math.max(-maxThrow, Math.min(maxThrow, drag.vy));
+        suppressedClickKeyRef.current = item.key;
+      }
+    }
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    dragStateRef.current = null;
   }, []);
 
   if (!isOpen) return null;
@@ -549,38 +898,63 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
       {floatingFilterVisuals.map(item => (
         <button
           key={item.key}
+          ref={el => {
+            if (el) {
+              bubbleRefs.current.set(item.key, el);
+            } else {
+              bubbleRefs.current.delete(item.key);
+            }
+          }}
           type="button"
-          style={item.style}
-          title={`Select ${item.kind}: ${item.label}`}
+          style={{
+            top: 0,
+            left: 0,
+            willChange: 'transform',
+            touchAction: 'none'
+          }}
+          title={`Select or drag ${item.kind}: ${item.label}`}
+          onPointerDown={event => handleBubblePointerDown(item, event)}
+          onPointerMove={event => handleBubblePointerMove(item, event)}
+          onPointerUp={event => handleBubblePointerUp(item, event)}
+          onPointerCancel={event => handleBubblePointerUp(item, event)}
           onClick={event => {
             event.stopPropagation();
+            if (suppressedClickKeyRef.current === item.key) {
+              suppressedClickKeyRef.current = null;
+              return;
+            }
             handleSelectFloatingVisual(item);
           }}
-          className="fixed z-0 hidden sm:flex flex-col items-center gap-1.5 select-none animate-fadeIn opacity-90 transition-all duration-200 cursor-pointer hover:scale-110 hover:opacity-100 focus:outline-none"
+          className="fixed z-0 hidden sm:flex flex-col items-center gap-1.5 select-none animate-fadeIn opacity-90 cursor-grab active:cursor-grabbing hover:opacity-100 focus:outline-none"
         >
-          {item.kind === 'cast' ? (
-            <div className="h-16 w-16 md:h-20 md:w-20 overflow-hidden rounded-full border border-white/25 bg-white/10 p-0.5 shadow-2xl backdrop-blur-md">
-              <img
-                src={item.imageUrl}
-                alt={item.label}
-                className="h-full w-full rounded-full object-cover"
-              />
-            </div>
-          ) : (
-            <div className="rounded-2xl border border-white/25 bg-white/10 px-3.5 py-2 shadow-2xl backdrop-blur-md">
-              <img
-                src={item.imageUrl}
-                alt={item.label}
-                className="h-7 max-w-[110px] w-auto object-contain"
-              />
-            </div>
-          )}
-          <span className="max-w-[130px] truncate rounded-full border border-white/10 bg-black/55 px-2.5 py-0.5 text-[10px] font-medium text-white/80 backdrop-blur-sm">
-            {item.label}
-          </span>
+          <div className="flex flex-col items-center gap-1.5 transition-transform duration-150 hover:scale-110">
+            {item.kind === 'cast' ? (
+              <div className="h-16 w-16 md:h-20 md:w-20 overflow-hidden rounded-full border border-white/25 bg-white/10 p-0.5 shadow-2xl backdrop-blur-md">
+                <img
+                  src={item.imageUrl}
+                  alt={item.label}
+                  draggable={false}
+                  className="h-full w-full rounded-full object-cover"
+                />
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-white/25 bg-white/10 px-3.5 py-2 shadow-2xl backdrop-blur-md">
+                <img
+                  src={item.imageUrl}
+                  alt={item.label}
+                  draggable={false}
+                  className="h-7 max-w-[110px] w-auto object-contain"
+                />
+              </div>
+            )}
+            <span className="max-w-[130px] truncate rounded-full border border-white/10 bg-black/55 px-2.5 py-0.5 text-[10px] font-medium text-white/80 backdrop-blur-sm">
+              {item.label}
+            </span>
+          </div>
         </button>
       ))}
       <section
+        ref={modalRef}
         role="dialog"
         aria-modal="true"
         aria-label="Universal search"
@@ -602,6 +976,8 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
             highlightClassName="text-lg"
             highlightStyle={{ fontFamily: 'inherit', fontSize: '1.125rem', lineHeight: '1.75rem', letterSpacing: 'normal' }}
             scope="library"
+            ghostSuffix={ghostCompletion?.remainingText}
+            onAcceptGhost={handleAcceptGhost}
           />
           {(isLoadingLibrary || isSearchingApi) && <Loader2 className="h-4 w-4 animate-spin text-white/45" />}
           {isAndroid && (

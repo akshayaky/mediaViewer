@@ -130,6 +130,8 @@ export interface HighlightedFilterInputProps {
   autoFocus?: boolean;
   scope?: 'library' | 'external';
   customFilters?: SearchFilterDefinition[];
+  ghostSuffix?: string;
+  onAcceptGhost?: () => void;
 }
 
 export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFilterInputProps>(
@@ -148,7 +150,9 @@ export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFi
       ariaLabel,
       autoFocus,
       scope = 'library',
-      customFilters
+      customFilters,
+      ghostSuffix,
+      onAcceptGhost
     },
     forwardedRef
   ) => {
@@ -168,6 +172,13 @@ export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFi
     const [isValuesOpen, setIsValuesOpen] = useState(false);
     const [activeValueIndex, setActiveValueIndex] = useState(0);
     const [activeFilterKey, setActiveFilterKey] = useState<string | null>(null);
+    const [isCaretAtEnd, setIsCaretAtEnd] = useState(true);
+
+    const updateCaretAtEnd = useCallback((el: HTMLInputElement | null) => {
+      if (!el) return;
+      const len = el.value.length;
+      setIsCaretAtEnd(el.selectionStart === len && el.selectionEnd === len);
+    }, []);
 
     const parsed = useMemo(() => parseMediaTextFilter(value), [value]);
 
@@ -519,6 +530,22 @@ export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFi
           return;
         }
 
+        // Inline ghost autocomplete acceptance with ArrowRight when caret is at the end
+        if (
+          event.key === 'ArrowRight' &&
+          !isValuesOpen &&
+          !isDiscoveryOpen &&
+          ghostSuffix &&
+          onAcceptGhost &&
+          event.currentTarget.selectionStart === value.length &&
+          event.currentTarget.selectionEnd === value.length
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          onAcceptGhost();
+          return;
+        }
+
         // Pass through other keys to parent
         onKeyDown?.(event);
       },
@@ -531,6 +558,9 @@ export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFi
         filteredDefinitions,
         activeDiscoveryIndex,
         insertFilter,
+        ghostSuffix,
+        onAcceptGhost,
+        value.length,
         onKeyDown
       ]
     );
@@ -566,6 +596,11 @@ export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFi
                   {token.text}
                 </span>
               ))}
+              {ghostSuffix && isCaretAtEnd && (
+                <span className="text-white/30" data-testid="ghost-autocomplete-suffix">
+                  {ghostSuffix}
+                </span>
+              )}
             </span>
           </span>
         )}
@@ -575,14 +610,25 @@ export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFi
           value={value}
           onChange={event => {
             shouldAutoOpenFromInputRef.current = true;
+            updateCaretAtEnd(event.target);
             onChange(event.target.value);
             requestAnimationFrame(syncOverlayScroll);
           }}
           onScroll={syncOverlayScroll}
-          onClick={syncOverlayScroll}
-          onKeyUp={syncOverlayScroll}
+          onClick={event => {
+            updateCaretAtEnd(event.currentTarget);
+            syncOverlayScroll();
+          }}
+          onKeyUp={event => {
+            updateCaretAtEnd(event.currentTarget);
+            syncOverlayScroll();
+          }}
+          onSelect={event => updateCaretAtEnd(event.currentTarget)}
           onKeyDown={handleKeyDown}
-          onFocus={onFocus}
+          onFocus={event => {
+            updateCaretAtEnd(event.currentTarget);
+            onFocus?.(event);
+          }}
           onBlur={onBlur}
           placeholder={placeholder}
           aria-label={ariaLabel}

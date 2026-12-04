@@ -401,3 +401,50 @@ describe('Priority Search Classification & Publisher Logo Resolution', () => {
     expect(results.map(r => r.item.id)).toEqual(['avg', 'kw']);
   });
 });
+
+describe('Single-Match Inline Ghost Autocomplete', () => {
+  it('returns remaining text only when a single cast, publisher, or developer matches the prefix', async () => {
+    const { computeSingleFilterGhostCompletion } = await import('../components/UniversalSearchOverlay');
+    const candidates = {
+      cast: ['Tom Hanks', 'Tom Cruise', 'Leonardo DiCaprio'],
+      publisher: ['Nintendo', 'Sony Interactive'],
+      developer: ['FromSoftware', 'Valve']
+    };
+
+    // Multiple cast matches ('Tom Hanks', 'Tom Cruise') -> null
+    expect(computeSingleFilterGhostCompletion('cast:tom', candidates)).toBeNull();
+
+    // Single cast match -> returns remaining hyphenated suffix
+    expect(computeSingleFilterGhostCompletion('cast:tom-h', candidates)).toEqual({
+      kind: 'cast',
+      partial: 'tom-h',
+      remainingText: 'anks',
+      completedToken: 'cast:Tom-Hanks',
+      tokenStartIndex: 0
+    });
+
+    // Single publisher match with preceding filter
+    expect(computeSingleFilterGhostCompletion('type:game publisher:nint', candidates)).toEqual({
+      kind: 'publisher',
+      partial: 'nint',
+      remainingText: 'endo',
+      completedToken: 'publisher:Nintendo',
+      tokenStartIndex: 10
+    });
+
+    // Single developer match
+    expect(computeSingleFilterGhostCompletion('developer:From', candidates)).toEqual({
+      kind: 'developer',
+      partial: 'From',
+      remainingText: 'Software',
+      completedToken: 'developer:FromSoftware',
+      tokenStartIndex: 0
+    });
+
+    // Already complete -> null
+    expect(computeSingleFilterGhostCompletion('developer:Valve', candidates)).toBeNull();
+
+    // Empty partial -> null
+    expect(computeSingleFilterGhostCompletion('cast:', candidates)).toBeNull();
+  });
+});
