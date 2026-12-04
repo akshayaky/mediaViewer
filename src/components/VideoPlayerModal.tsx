@@ -160,7 +160,7 @@ export interface VideoPlayerModalProps {
   logoSourceRect?: { left: number; top: number; width: number; height: number } | null;
   allLocalFiles?: LocalFile[];
   initialFillToScreen?: boolean;
-  onClose: () => void;
+  onClose: (exitLogoRect?: { left: number; top: number; width: number; height: number } | null) => void;
   onPlaybackCompleted?: () => Promise<void>;
   onEpisodeChange?: (nextFile: LocalFile, season?: number, episode?: number, title?: string, position?: number) => void;
 }
@@ -496,6 +496,19 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const portraitLogoRef = useRef<HTMLImageElement>(null);
   const logoMorphStartedRef = useRef<boolean>(false);
 
+  const getExitLogoRect = useCallback(() => {
+    if (!effectiveLogoUrl || logoFailed) return null;
+    const el = showPortraitLayout ? portraitLogoRef.current : headerLogoRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0
+      ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+      : null;
+  }, [effectiveLogoUrl, logoFailed, showPortraitLayout]);
+
+  const getExitLogoRectRef = useRef(getExitLogoRect);
+  getExitLogoRectRef.current = getExitLogoRect;
+
   const startLogoMorph = useCallback(() => {
     if (!shouldMorphLogo || !logoSourceRect || logoMorphStartedRef.current) return;
     const targetEl = showPortraitLayout ? portraitLogoRef.current : headerLogoRef.current;
@@ -623,7 +636,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         return;
       }
       event.preventDefault();
-      onClose();
+      onClose(getExitLogoRectRef.current());
     };
 
     window.addEventListener('close-mobile-sheets', handleCloseSheets);
@@ -2252,6 +2265,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   }, [togglePlay, toggleMute, toggleFullscreen, toggleSubtitles, cycleSubtitles, cycleAudio, handleSpeedChange, playbackSpeed]);
 
   const handleExitPlayer = async () => {
+    const exitLogoRect = getExitLogoRect();
     if (isAndroid && typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
       import('@tauri-apps/api/core').then(({ invoke }) => {
         void invoke('set_screen_orientation', { orientation: 'user' });
@@ -2271,7 +2285,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         await saveProgress(video.currentTime, video.duration);
       }
     }
-    onClose();
+    onClose(exitLogoRect);
   };
 
   const touchGestureRef = useRef<{

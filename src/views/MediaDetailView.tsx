@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { LocalFile, Media, MediaHistory, MediaStatus, MediaType } from '../types/media';
 import { useMediaDetail } from '../hooks/useMediaDetail';
 import { calculateResumeTarget } from '../helper/episodeProgress';
@@ -206,6 +207,29 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const resumeBackdropImgRef = useRef<HTMLImageElement>(null);
   const logoImgRef = useRef<HTMLImageElement>(null);
   const handledAutoPlayKey = useRef<string | null>(null);
+  const [returningLogoMorph, setReturningLogoMorph] = useState<{
+    src: string;
+    rect: { left: number; top: number; width: number; height: number };
+  } | null>(null);
+  const returningLogoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (returningLogoTimerRef.current) {
+        clearTimeout(returningLogoTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activePlayerSession) {
+      if (returningLogoTimerRef.current) {
+        clearTimeout(returningLogoTimerRef.current);
+        returningLogoTimerRef.current = null;
+      }
+      setReturningLogoMorph(null);
+    }
+  }, [activePlayerSession]);
 
   const getLogoSourceRect = useCallback(() => {
     const rawRect = logoImgRef.current?.getBoundingClientRect();
@@ -1476,7 +1500,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                   ref={logoImgRef}
                   src={logoUrl}
                   alt={currentMedia.title}
-                  className="max-h-24 sm:max-h-35 w-auto h-auto max-w-full sm:max-w-md object-contain object-left drop-shadow-[0_10px_10px_rgba(0,0,0,0.8)]"
+                  className={`max-h-24 sm:max-h-35 w-auto h-auto max-w-full sm:max-w-md object-contain object-left drop-shadow-[0_10px_10px_rgba(0,0,0,0.8)] ${
+                    returningLogoMorph ? 'opacity-0' : ''
+                  }`}
                   onError={(e) => {
                     e.currentTarget.style.display = 'none';
                     const titleEl = document.getElementById(`media-title-text-${currentMedia.id}`);
@@ -2776,6 +2802,25 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         />
       )}
 
+      {/* Returning Logo Morph Transition from Video Player */}
+      {returningLogoMorph && typeof document !== 'undefined' && createPortal(
+        <img
+          src={returningLogoMorph.src}
+          alt=""
+          aria-hidden="true"
+          className="fixed pointer-events-none z-[9999] object-contain object-left drop-shadow-[0_10px_10px_rgba(0,0,0,0.8)]"
+          style={{
+            left: returningLogoMorph.rect.left,
+            top: returningLogoMorph.rect.top,
+            width: returningLogoMorph.rect.width,
+            height: returningLogoMorph.rect.height,
+            transition:
+              'left 420ms cubic-bezier(0.22, 1, 0.36, 1), top 420ms cubic-bezier(0.22, 1, 0.36, 1), width 420ms cubic-bezier(0.22, 1, 0.36, 1), height 420ms cubic-bezier(0.22, 1, 0.36, 1)'
+          }}
+        />,
+        document.body
+      )}
+
       {/* Video Player Modal Overlay */}
       {activePlayerSession && (
         <VideoPlayerModal
@@ -2791,8 +2836,38 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           logoSourceRect={activePlayerSession.logoSourceRect}
           allLocalFiles={allPlayableFiles}
           initialFillToScreen={fillVideoToScreen}
-          onClose={() => {
+          onClose={(exitLogoRect) => {
             setActivePlayerSession(null);
+            if (exitLogoRect && logoUrl && logoImgRef.current) {
+              const targetRect = logoImgRef.current.getBoundingClientRect();
+              if (targetRect.width > 0 && targetRect.height > 0) {
+                if (returningLogoTimerRef.current) {
+                  clearTimeout(returningLogoTimerRef.current);
+                }
+                setReturningLogoMorph({ src: logoUrl, rect: exitLogoRect });
+                requestAnimationFrame(() => {
+                  requestAnimationFrame(() => {
+                    setReturningLogoMorph(prev =>
+                      prev
+                        ? {
+                            ...prev,
+                            rect: {
+                              left: targetRect.left,
+                              top: targetRect.top,
+                              width: targetRect.width,
+                              height: targetRect.height
+                            }
+                          }
+                        : null
+                    );
+                  });
+                });
+                returningLogoTimerRef.current = setTimeout(() => {
+                  returningLogoTimerRef.current = null;
+                  setReturningLogoMorph(null);
+                }, 440);
+              }
+            }
             loadSettings();
             void Promise.all([refreshLocalFiles(), refreshHistoryAndState()])
               .catch(error => console.error('Failed to refresh media details after playback:', error));
