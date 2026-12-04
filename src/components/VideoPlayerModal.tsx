@@ -155,6 +155,8 @@ export interface VideoPlayerModalProps {
   initialPosition?: number;
   previewFrame?: string | null;
   previewSourceRect?: { left: number; top: number; width: number; height: number } | null;
+  logoUrl?: string;
+  logoSourceRect?: { left: number; top: number; width: number; height: number } | null;
   allLocalFiles?: LocalFile[];
   initialFillToScreen?: boolean;
   onClose: () => void;
@@ -195,6 +197,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   initialPosition = 0,
   previewFrame,
   previewSourceRect,
+  logoUrl,
+  logoSourceRect,
   allLocalFiles = [],
   initialFillToScreen = false,
   onClose,
@@ -475,6 +479,56 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const showPortraitLayout = isMobilePortrait && !isFullscreen;
   const showWindowControls = !isFullscreen && !isAndroid && !showPortraitLayout;
   const showPortraitLayoutRef = useRef(showPortraitLayout);
+
+  const effectiveLogoUrl = logoUrl || media.logo;
+  const [logoFailed, setLogoFailed] = useState<boolean>(false);
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [effectiveLogoUrl]);
+
+  const shouldMorphLogo = Boolean(effectiveLogoUrl && logoSourceRect && !logoFailed);
+  const [isLogoMorphing, setIsLogoMorphing] = useState<boolean>(shouldMorphLogo);
+  const [logoMorphRect, setLogoMorphRect] = useState<{ left: number; top: number; width: number; height: number } | null>(
+    () => (shouldMorphLogo && logoSourceRect ? logoSourceRect : null)
+  );
+  const headerLogoRef = useRef<HTMLImageElement>(null);
+  const portraitLogoRef = useRef<HTMLImageElement>(null);
+  const logoMorphStartedRef = useRef<boolean>(false);
+
+  const startLogoMorph = useCallback(() => {
+    if (!shouldMorphLogo || !logoSourceRect || logoMorphStartedRef.current) return;
+    const targetEl = showPortraitLayout ? portraitLogoRef.current : headerLogoRef.current;
+    if (!targetEl) return;
+    const targetRect = targetEl.getBoundingClientRect();
+    if (targetRect.width <= 0 || targetRect.height <= 0) return;
+
+    logoMorphStartedRef.current = true;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        setLogoMorphRect({
+          left: targetRect.left,
+          top: targetRect.top,
+          width: targetRect.width,
+          height: targetRect.height
+        });
+      });
+    });
+  }, [logoSourceRect, shouldMorphLogo, showPortraitLayout]);
+
+  useEffect(() => {
+    if (!shouldMorphLogo) {
+      setIsLogoMorphing(false);
+      return;
+    }
+    const targetEl = showPortraitLayout ? portraitLogoRef.current : headerLogoRef.current;
+    if (targetEl && targetEl.complete && targetEl.naturalWidth > 0) {
+      startLogoMorph();
+    }
+    const timer = setTimeout(() => {
+      setIsLogoMorphing(false);
+    }, 440);
+    return () => clearTimeout(timer);
+  }, [shouldMorphLogo, showPortraitLayout, startLogoMorph]);
   useEffect(() => {
     showPortraitLayoutRef.current = showPortraitLayout;
   }, [showPortraitLayout]);
@@ -2513,6 +2567,24 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         </video>
       ) : null}
 
+      {/* Seamless Logo Morph Transition */}
+      {isLogoMorphing && effectiveLogoUrl && !logoFailed && logoMorphRect && (
+        <img
+          src={effectiveLogoUrl}
+          alt=""
+          aria-hidden="true"
+          className="fixed pointer-events-none z-[15] object-contain object-left drop-shadow-[0_4px_12px_rgba(0,0,0,0.85)]"
+          style={{
+            left: logoMorphRect.left,
+            top: logoMorphRect.top,
+            width: logoMorphRect.width,
+            height: logoMorphRect.height,
+            transition:
+              'left 420ms cubic-bezier(0.22, 1, 0.36, 1), top 420ms cubic-bezier(0.22, 1, 0.36, 1), width 420ms cubic-bezier(0.22, 1, 0.36, 1), height 420ms cubic-bezier(0.22, 1, 0.36, 1)'
+          }}
+        />
+      )}
+
       {/* Seamless Resume Frame Placeholder */}
       {previewFrame && (
         shouldMorphPreview && morphRect ? (
@@ -2856,15 +2928,28 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             before:rounded-2xl before:bg-white/[0.08] before:backdrop-blur-xl
             before:[mask-image:linear-gradient(to_right,black_0%,black_55%,transparent_100%)]">
             <div className="flex items-center gap-3">
-              <h1 className="text-3xl lg:text-4xl xl:text-5xl font-bold truncate drop-shadow-md">
-                {headerTitle}
-              </h1>
+              {effectiveLogoUrl && !logoFailed ? (
+                <img
+                  ref={headerLogoRef}
+                  src={effectiveLogoUrl}
+                  alt={media.title}
+                  onLoad={startLogoMorph}
+                  onError={() => setLogoFailed(true)}
+                  className={`max-h-14 lg:max-h-16 xl:max-h-20 w-auto h-auto max-w-[260px] lg:max-w-[340px] xl:max-w-[420px] object-contain object-left drop-shadow-[0_4px_12px_rgba(0,0,0,0.85)] ${
+                    isLogoMorphing ? 'opacity-0' : 'opacity-100'
+                  }`}
+                />
+              ) : (
+                <h1 className="text-3xl lg:text-4xl xl:text-5xl font-bold truncate drop-shadow-md">
+                  {headerTitle}
+                </h1>
+              )}
               {useNativePlayer ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-xs font-semibold text-emerald-400 border border-emerald-500/30">
+                <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-xs font-semibold text-emerald-400 border border-emerald-500/30">
                   {isAndroid ? 'libmpv · MediaCodec' : 'libmpv · D3D11VA'}
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-xs font-semibold text-amber-400 border border-amber-500/30" title={engineFallbackReason || 'HTML5 Fallback'}>
+                <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-xs font-semibold text-amber-400 border border-amber-500/30" title={engineFallbackReason || 'HTML5 Fallback'}>
                   HTML5 Fallback
                 </span>
               )}
@@ -3946,15 +4031,28 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             {/* Show Title & Episode Subheader */}
             <div className="px-4 pt-4 pb-2">
               <div className="flex items-center gap-2">
-                <h1 className="text-xl font-bold text-white tracking-tight leading-snug">
-                  {media.title}
-                </h1>
+                {effectiveLogoUrl && !logoFailed ? (
+                  <img
+                    ref={portraitLogoRef}
+                    src={effectiveLogoUrl}
+                    alt={media.title}
+                    onLoad={startLogoMorph}
+                    onError={() => setLogoFailed(true)}
+                    className={`max-h-10 w-auto h-auto max-w-[220px] object-contain object-left ${
+                      isLogoMorphing ? 'opacity-0' : 'opacity-100'
+                    }`}
+                  />
+                ) : (
+                  <h1 className="text-xl font-bold text-white tracking-tight leading-snug">
+                    {media.title}
+                  </h1>
+                )}
                 {useNativePlayer ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-400 border border-emerald-500/30">
+                  <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-400 border border-emerald-500/30">
                     libmpv
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-400 border border-amber-500/30" title={engineFallbackReason || 'HTML5 Fallback'}>
+                  <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-400 border border-amber-500/30" title={engineFallbackReason || 'HTML5 Fallback'}>
                     HTML5
                   </span>
                 )}

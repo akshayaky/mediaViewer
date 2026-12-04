@@ -201,9 +201,18 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     title?: string;
     previewFrame?: string | null;
     previewSourceRect?: { left: number; top: number; width: number; height: number } | null;
+    logoSourceRect?: { left: number; top: number; width: number; height: number } | null;
   } | null>(null);
   const resumeBackdropImgRef = useRef<HTMLImageElement>(null);
+  const logoImgRef = useRef<HTMLImageElement>(null);
   const handledAutoPlayKey = useRef<string | null>(null);
+
+  const getLogoSourceRect = useCallback(() => {
+    const rawRect = logoImgRef.current?.getBoundingClientRect();
+    return rawRect && rawRect.width > 0 && rawRect.height > 0
+      ? { left: rawRect.left, top: rawRect.top, width: rawRect.width, height: rawRect.height }
+      : null;
+  }, []);
 
   const [fillVideoToScreen, setFillVideoToScreen] = useState<boolean>(false);
 
@@ -665,6 +674,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       title: epTitle || matchedEpisode?.name || remoteFile.parsed_title || `${remoteFile.filename} (${peer.device.device_name})`,
       previewFrame: null,
       previewSourceRect: null,
+      logoSourceRect: getLogoSourceRect(),
     });
   };
 
@@ -791,7 +801,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         position: startFromBeginning ? 0 : target.position,
         title: target.title || resolvedFallbackTitle || target.file.parsed_title || target.file.filename,
         previewFrame: frame,
-        previewSourceRect
+        previewSourceRect,
+        logoSourceRect: getLogoSourceRect()
       });
     }
   };
@@ -818,6 +829,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           title: autoPlayRemoteFile.parsed_title || autoPlayRemoteFile.filename,
           previewFrame: null,
           previewSourceRect: null,
+          logoSourceRect: getLogoSourceRect(),
         });
         onAutoPlayHandled?.();
       })();
@@ -1461,6 +1473,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
             {logoUrl ? (
               <div className="mdv-title-lockup py-1">
                 <img
+                  ref={logoImgRef}
                   src={logoUrl}
                   alt={currentMedia.title}
                   className="max-h-24 sm:max-h-35 w-auto h-auto max-w-full sm:max-w-md object-contain object-left drop-shadow-[0_10px_10px_rgba(0,0,0,0.8)]"
@@ -1855,7 +1868,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                                         episode: ep.episode_number,
                                                         position: epPos,
                                                         title: ep.name || "",
-                                                        previewFrame: epPos > 0 ? getCachedVideoFrame(activeEpFile.path, epPos) : null
+                                                        previewFrame: epPos > 0 ? getCachedVideoFrame(activeEpFile.path, epPos) : null,
+                                                        logoSourceRect: getLogoSourceRect()
                                                       });
                                                     }
                                                   }
@@ -2191,7 +2205,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                 episode: Number(lf.episode),
                                 position: position,
                                 title: episodeName || "",
-                                previewFrame: position > 0 ? getCachedVideoFrame(lf.path, position) : null
+                                previewFrame: position > 0 ? getCachedVideoFrame(lf.path, position) : null,
+                                logoSourceRect: getLogoSourceRect()
                               });
                             }
                           }}
@@ -2772,6 +2787,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           initialPosition={activePlayerSession.position}
           previewFrame={activePlayerSession.previewFrame}
           previewSourceRect={activePlayerSession.previewSourceRect}
+          logoUrl={logoUrl}
+          logoSourceRect={activePlayerSession.logoSourceRect}
           allLocalFiles={allPlayableFiles}
           initialFillToScreen={fillVideoToScreen}
           onClose={() => {
