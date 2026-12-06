@@ -523,30 +523,32 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
     logoMorphStartedRef.current = true;
     requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        setLogoMorphRect({
-          left: targetRect.left,
-          top: targetRect.top,
-          width: targetRect.width,
-          height: targetRect.height
-        });
+      setLogoMorphRect({
+        left: targetRect.left,
+        top: targetRect.top,
+        width: targetRect.width,
+        height: targetRect.height
       });
     });
   }, [logoSourceRect, shouldMorphLogo, showPortraitLayout]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!shouldMorphLogo) {
       setIsLogoMorphing(false);
       return;
     }
-    const targetEl = showPortraitLayout ? portraitLogoRef.current : headerLogoRef.current;
-    if (targetEl && targetEl.complete && targetEl.naturalWidth > 0) {
-      startLogoMorph();
+    startLogoMorph();
+    let retryRaf = 0;
+    if (!logoMorphStartedRef.current) {
+      retryRaf = requestAnimationFrame(() => startLogoMorph());
     }
     const timer = setTimeout(() => {
       setIsLogoMorphing(false);
     }, 440);
-    return () => clearTimeout(timer);
+    return () => {
+      if (retryRaf) cancelAnimationFrame(retryRaf);
+      clearTimeout(timer);
+    };
   }, [shouldMorphLogo, showPortraitLayout, startLogoMorph]);
   useEffect(() => {
     showPortraitLayoutRef.current = showPortraitLayout;
@@ -1285,10 +1287,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     }
   }, [fillVideoToScreen, showPortraitLayout, useNativePlayer, showPlaybackNotice]);
 
-  // Align video to the top in narrow / portrait view, or center in landscape / fullscreen
+  // Center video vertically inside its viewport (portrait TextureView is already sized to 16:9)
   useEffect(() => {
     if (useNativePlayer) {
-      void nativePlayerService.setProperty('video-align-y', showPortraitLayout ? '-1.0' : '0.0');
+      void nativePlayerService.setProperty('video-align-y', '0.0');
     }
   }, [showPortraitLayout, useNativePlayer]);
 
@@ -1505,7 +1507,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   }
                   setVideoFrameReady(true);
                   setLoading(false);
-                  void nativePlayerService.setProperty('video-align-y', showPortraitLayoutRef.current ? '-1.0' : '0.0');
+                  void nativePlayerService.setProperty('video-align-y', '0.0');
                   void nativePlayerService.setProperty('panscan', (!showPortraitLayoutRef.current && fillVideoToScreenRef.current) ? '1.0' : '0.0');
                   applyNativeSubtitleStyle(subtitleStyleRef.current);
                 }
@@ -1620,7 +1622,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               try {
                 await nativePlayerService.loadFile(activeFile.path, initialPosition);
                 console.info('[VideoPlayerModal] File loaded into native player at position:', initialPosition);
-                void nativePlayerService.setProperty('video-align-y', showPortraitLayoutRef.current ? '-1.0' : '0.0');
+                void nativePlayerService.setProperty('video-align-y', '0.0');
                 void nativePlayerService.setProperty('panscan', (!showPortraitLayoutRef.current && fillVideoToScreenRef.current) ? '1.0' : '0.0');
                 void nativePlayerService.setProperty('sub-use-margins', 'no');
                 void nativePlayerService.setProperty('sub-pos', getNativeSubPos(subtitleVerticalPosRef.current, showControlsRef.current));
@@ -2244,7 +2246,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   // Fullscreen
   const toggleFullscreen = useCallback(async () => {
-    const nextFs = !isFullscreen;
+    const nextFs = isAndroid ? showPortraitLayoutRef.current : !isFullscreen;
     setIsFullscreen(nextFs);
     await applyFullscreen(nextFs);
   }, [isFullscreen, applyFullscreen]);
@@ -2600,6 +2602,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const suppressNextVideoClickRef = useRef(false);
 
   const handleVideoTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (isAnyPanelOpenRef.current) return;
     if (e.touches.length !== 1) return;
     const touch = e.touches[0];
     const rect = e.currentTarget.getBoundingClientRect();
@@ -2618,6 +2621,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   };
 
   const handleVideoTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (isAnyPanelOpenRef.current) return;
     const gesture = touchGestureRef.current;
     if (!gesture || e.touches.length !== 1) return;
     const touch = e.touches[0];
@@ -2854,6 +2858,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               revealControls();
               return;
             }
+            if (isAndroid) {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+              if (relX < 0.28 || relX > 0.72) {
+                if (showControlsRef.current) {
+                  setShowControls(false);
+                } else {
+                  revealControls();
+                }
+                return;
+              }
+            }
             togglePlay();
           }}
         />
@@ -2872,6 +2888,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               closeAllPanels();
               revealControls();
               return;
+            }
+            if (isAndroid) {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+              if (relX < 0.28 || relX > 0.72) {
+                if (showControlsRef.current) {
+                  setShowControls(false);
+                } else {
+                  revealControls();
+                }
+                return;
+              }
             }
             togglePlay();
           }}
@@ -3073,6 +3101,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               role="dialog"
               aria-modal="true"
               aria-label="Episode selector"
+              onTouchStart={e => e.stopPropagation()}
+              onTouchMove={e => e.stopPropagation()}
+              onTouchEnd={e => e.stopPropagation()}
               className={`absolute flex h-[18rem] max-h-[max(0px,calc(100dvh-12rem-var(--sab,0px)))] w-[calc(100vw-2rem)] max-w-2xl flex-col overflow-hidden rounded-xl border border-white/20 bg-[#111319]/55 shadow-[0_24px_60px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] sm:w-[min(42rem,calc(100vw-2rem))] sidebar:h-[min(36rem,max(0px,calc(100dvh-12rem-var(--sab,0px))))] sidebar:max-h-[max(0px,calc(100dvh-12rem-var(--sab,0px)))] sidebar:flex-row sm:rounded-2xl ${
                 showWindowControls ? 'right-[-8rem] top-11' : 'right-0 top-14'
               }`}
@@ -4105,7 +4136,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               className={`group text-white cursor-pointer ${showPortraitLayout ? 'p-1' : 'p-2'}`}
               title="Fullscreen (F)"
             >
-              {isFullscreen
+              {(isAndroid ? !showPortraitLayout : isFullscreen)
                 ? <Minimize className={`${showPortraitLayout ? 'w-4 h-4' : 'w-5 h-5'} transition-transform group-hover:scale-110 group-focus-visible:scale-110`} />
                 : <Maximize className={`${showPortraitLayout ? 'w-4 h-4' : 'w-5 h-5'} transition-transform group-hover:scale-110 group-focus-visible:scale-110`} />}
             </button>

@@ -396,11 +396,17 @@ fn tv_exit_app(window: tauri::Window) -> Result<(), String> {
             unsafe {
                 let vm = jni::JavaVM::from_raw(vm_ptr as *mut _).map_err(|e| e.to_string())?;
                 let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
-                let class = env
-                    .find_class("com/akymaster/veyview/MainActivity")
-                    .map_err(|e| e.to_string())?;
-                env.call_static_method(class, "exitTvApp", "()V", &[])
-                    .map_err(|e| e.to_string())?;
+                if let Some(raw_cls) = native_player::get_main_activity_class_raw() {
+                    let class = std::mem::ManuallyDrop::new(jni::objects::JClass::from_raw(raw_cls));
+                    env.call_static_method(&*class, "exitTvApp", "()V", &[])
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    let class = env
+                        .find_class("com/akymaster/veyview/MainActivity")
+                        .map_err(|e| e.to_string())?;
+                    env.call_static_method(class, "exitTvApp", "()V", &[])
+                        .map_err(|e| e.to_string())?;
+                }
             }
         }
         Ok(())

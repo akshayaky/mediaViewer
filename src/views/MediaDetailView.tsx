@@ -249,6 +249,34 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
   const [fillVideoToScreen, setFillVideoToScreen] = useState<boolean>(false);
 
+  const episodeFilesMap = useMemo(() => {
+    const map = new Map<string, LocalFile[]>();
+    for (const lf of localFiles) {
+      if (!lf.exists || lf.media_id !== currentMedia.id || lf.season === undefined || lf.episode === undefined) continue;
+      const endEp = lf.end_episode !== undefined && lf.end_episode >= lf.episode ? lf.end_episode : lf.episode;
+      for (let epNum = lf.episode; epNum <= endEp; epNum++) {
+        const key = `${lf.season}_${epNum}`;
+        const list = map.get(key);
+        if (list) list.push(lf);
+        else map.set(key, [lf]);
+      }
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => getFileQualityRank(b) - getFileQualityRank(a) || b.size - a.size);
+    }
+    return map;
+  }, [localFiles, currentMedia.id]);
+
+  const episodeProgressMap = useMemo(() => {
+    const map = new Map<string, (typeof allProgress)[number]>();
+    for (const p of allProgress) {
+      if (p.season !== undefined && p.episode !== undefined) {
+        map.set(`${p.season}_${p.episode}`, p);
+      }
+    }
+    return map;
+  }, [allProgress]);
+
   const loadSettings = useCallback(() => {
     dbService.getSettings().then(s => {
       setPlayerModeSetting(s.player_mode || 'builtin');
@@ -940,6 +968,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
     let touchStartY = 0;
     let isTouchingAtTop = false;
+    let currentPullDistance = 0;
     let wheelPullDistance = 0;
     let wheelSpringTimeout: ReturnType<typeof setTimeout> | null = null;
     let rafId: number | null = null;
@@ -947,14 +976,27 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     const getBackdropImages = () =>
       backdropEl.querySelectorAll<HTMLElement>('.mdv-backdrop-img');
 
+    const getScrollContentElements = () =>
+      Array.from(scrollContainer.children).filter(
+        (el): el is HTMLElement =>
+          el instanceof HTMLElement &&
+          !el.classList.contains('mdv-backdrop') &&
+          !el.classList.contains('mdv-header')
+      );
+
     const applyBackdropState = (scrollTop: number, pullDistance = 0) => {
       const isPhone = !isTvMode && window.innerWidth < PHONE_BACKDROP_CONFIG.PHONE_BREAKPOINT;
 
       if (!isPhone) {
         backdropEl.style.height = '';
+        backdropEl.style.transition = '';
         getBackdropImages().forEach(img => {
           img.style.transform = '';
           img.style.transition = '';
+        });
+        getScrollContentElements().forEach(el => {
+          el.style.transform = '';
+          el.style.transition = '';
         });
         return;
       }
@@ -962,26 +1004,32 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       const viewportWidth = scrollContainer.clientWidth || window.innerWidth;
       const uncroppedHeight = viewportWidth / PHONE_BACKDROP_CONFIG.TARGET_ASPECT_RATIO;
 
-      // When scrolling down, reduce height slower than scroll until uncropped
+      // When scrolling down, reduce height smoothly with scroll until uncropped
       if (scrollTop > 0) {
+        currentPullDistance = 0;
         const heightReduction = scrollTop * PHONE_BACKDROP_CONFIG.SCROLL_SHRINK_RATE;
         const targetHeight = Math.max(
           uncroppedHeight,
           PHONE_BACKDROP_CONFIG.INITIAL_HEIGHT - heightReduction
         );
+        backdropEl.style.transition = 'none';
         backdropEl.style.height = `${targetHeight}px`;
 
         getBackdropImages().forEach(img => {
           img.style.transform = '';
           img.style.transition = '';
         });
+        getScrollContentElements().forEach(el => {
+          el.style.transform = '';
+          el.style.transition = '';
+        });
       } else {
-        // At the top (or overscrolling): keep initial height
-        backdropEl.style.height = `${PHONE_BACKDROP_CONFIG.INITIAL_HEIGHT}px`;
-
-        // Calculate zoom when trying to scroll past top
+        // At the top (or pulling past top): zoom backdrop image in-place and translate scrollable content down
         const effectivePull = pullDistance > 0 ? pullDistance : Math.max(0, -scrollTop);
+        backdropEl.style.transition = 'none';
+        backdropEl.style.height = `${PHONE_BACKDROP_CONFIG.INITIAL_HEIGHT}px`;
         if (effectivePull > 0) {
+          const pullOffset = Math.min(120, effectivePull * 0.45);
           const zoom = 1 + Math.min(
             PHONE_BACKDROP_CONFIG.MAX_PULL_ZOOM - 1,
             effectivePull * PHONE_BACKDROP_CONFIG.PULL_ZOOM_SENSITIVITY
@@ -990,19 +1038,42 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
             img.style.transition = 'none';
             img.style.transform = `scale(${zoom})`;
           });
+          getScrollContentElements().forEach(el => {
+            el.style.transition = 'none';
+            el.style.transform = `translate3d(0, ${pullOffset}px, 0)`;
+          });
         } else {
           getBackdropImages().forEach(img => {
             img.style.transform = '';
             img.style.transition = '';
           });
+          getScrollContentElements().forEach(el => {
+            el.style.transform = '';
+            el.style.transition = '';
+          });
         }
       }
+    };
+
+    const resetPullSmoothly = () => {
+      currentPullDistance = 0;
+      const ease = `260ms cubic-bezier(0.22, 1, 0.36, 1)`;
+      backdropEl.style.transition = `height ${ease}`;
+      backdropEl.style.height = `${PHONE_BACKDROP_CONFIG.INITIAL_HEIGHT}px`;
+      getBackdropImages().forEach(img => {
+        img.style.transition = `transform ${ease}`;
+        img.style.transform = 'scale(1)';
+      });
+      getScrollContentElements().forEach(el => {
+        el.style.transition = `transform ${ease}`;
+        el.style.transform = 'translate3d(0, 0, 0)';
+      });
     };
 
     const handleScroll = () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
-        applyBackdropState(scrollContainer.scrollTop);
+        applyBackdropState(scrollContainer.scrollTop, isTouchingAtTop ? currentPullDistance : 0);
       });
     };
 
@@ -1011,8 +1082,10 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       if (scrollContainer.scrollTop <= 1) {
         touchStartY = e.touches[0].clientY;
         isTouchingAtTop = true;
+        currentPullDistance = 0;
       } else {
         isTouchingAtTop = false;
+        currentPullDistance = 0;
       }
     };
 
@@ -1022,21 +1095,24 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         const currentY = e.touches[0].clientY;
         const deltaY = currentY - touchStartY;
         if (deltaY > 0) {
+          currentPullDistance = deltaY;
           applyBackdropState(0, deltaY);
+        } else if (currentPullDistance > 0) {
+          currentPullDistance = 0;
+          applyBackdropState(0, 0);
         }
       } else {
         isTouchingAtTop = false;
+        currentPullDistance = 0;
       }
     };
 
     const handleTouchEnd = () => {
       if (!isTouchingAtTop) return;
       isTouchingAtTop = false;
-      const images = getBackdropImages();
-      images.forEach(img => {
-        img.style.transition = `transform ${PHONE_BACKDROP_CONFIG.SPRING_BACK_DURATION_MS}ms cubic-bezier(0.2, 0.9, 0.3, 1)`;
-        img.style.transform = 'scale(1)';
-      });
+      if (currentPullDistance > 0) {
+        resetPullSmoothly();
+      }
     };
 
     const handleWheel = (e: WheelEvent) => {
@@ -1048,11 +1124,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         if (wheelSpringTimeout) clearTimeout(wheelSpringTimeout);
         wheelSpringTimeout = setTimeout(() => {
           wheelPullDistance = 0;
-          const images = getBackdropImages();
-          images.forEach(img => {
-            img.style.transition = `transform ${PHONE_BACKDROP_CONFIG.SPRING_BACK_DURATION_MS}ms cubic-bezier(0.2, 0.9, 0.3, 1)`;
-            img.style.transform = 'scale(1)';
-          });
+          resetPullSmoothly();
         }, 150);
       }
     };
@@ -1872,7 +1944,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           )}
         </div>
       )}
-      {/* Main Content Layout */}
+      {/* Main Content Layout (deferred during FLIP open transition to keep animation smooth) */}
+      {!isTransitioning && (
+      <>
       <div
         className="mdv-main mdv-sidebar-aware"
         data-sidebar-aware
@@ -2000,7 +2074,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                       >
                         <div className="mdv-season-info">
                           {season.poster_path && (
-                            <img src={season.poster_path} alt={season.name} className="mdv-season-poster" />
+                            <img src={season.poster_path} alt={season.name} loading="lazy" decoding="async" className="mdv-season-poster" />
                           )}
                           <div>
                             <h3 className="mdv-season-name">{season.name}</h3>
@@ -2027,25 +2101,17 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                 const epKey = `${season.season_number}_${ep.episode_number}`;
                                 const epWatched = isEpisodeWatched(historyList, season.season_number, ep.episode_number);
 
-                                const matchingFiles = localFiles.filter(lf =>
-                                  lf.exists &&
-                                  lf.media_id === currentMedia.id &&
-                                  lf.season === season.season_number &&
-                                  (lf.episode === ep.episode_number ||
-                                    (lf.episode !== undefined && lf.end_episode !== undefined && lf.episode <= ep.episode_number && lf.end_episode >= ep.episode_number))
-                                );
-
-                                const sortedFiles = [...matchingFiles].sort((a, b) => getFileQualityRank(b) - getFileQualityRank(a) || b.size - a.size);
+                                const sortedFiles = episodeFilesMap.get(epKey) || [];
                                 const selectedFileId = selectedEpFiles[epKey] || (sortedFiles[0] ? sortedFiles[0].id : undefined);
                                 const activeEpFile = sortedFiles.find(f => f.id === selectedFileId) || sortedFiles[0];
 
-                                const epProg = allProgress.find(p => p.season === season.season_number && p.episode === ep.episode_number);
+                                const epProg = episodeProgressMap.get(epKey);
                                 const epPct = epProg && epProg.duration_seconds > 0 ? Math.min(100, Math.round((epProg.position_seconds / epProg.duration_seconds) * 100)) : 0;
 
                                 return (
                                   <div key={ep.episode_number} className="mdv-tile mdv-tile--sm mdv-episode relative group">
                                     {ep.still_path ? (
-                                      <img src={ep.still_path} alt={ep.name} className="mdv-episode-still" />
+                                      <img src={ep.still_path} alt={ep.name} loading="lazy" decoding="async" className="mdv-episode-still" />
                                     ) : (
                                       <div className="w-28 h-16 bg-[#1a1c29] rounded-lg shrink-0 flex items-center justify-center text-gray-500 border border-[#2d3145]">
                                         <Tv className="w-6 h-6 text-sky-400" />
@@ -2648,6 +2714,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           )}
         </section>
       </div>
+      </>
+      )}
 
       {/* Ephemeral Related Media Detail Preview Modal */}
       {previewRelatedItem && (

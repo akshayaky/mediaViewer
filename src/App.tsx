@@ -725,9 +725,9 @@ export function App() {
       const finishClose = () => {
         activeAnimationsRef.current = [];
         isClosingRef.current = false;
-        cleanupHiddenCard();
 
         requestAnimationFrame(() => {
+          cleanupHiddenCard();
           if (container) {
             container.style.display = 'none';
             container.style.willChange = '';
@@ -1350,7 +1350,8 @@ export function App() {
             className="absolute inset-0 z-0 overflow-y-auto"
             style={{
               scrollbarGutter: 'stable',
-              pointerEvents: isDetailTransitioning || hasUnderlyingGrid ? 'none' : undefined
+              pointerEvents: isDetailTransitioning || hasUnderlyingGrid ? 'none' : undefined,
+              visibility: hasUnderlyingGrid && !isDetailTransitioning ? 'hidden' : undefined
             }}
           >
             {hasUnderlyingGrid ? renderGridView() : renderActiveView()}
@@ -1362,7 +1363,8 @@ export function App() {
             className="absolute inset-0 z-0 overflow-y-auto"
             style={{
               scrollbarGutter: 'stable',
-              pointerEvents: isDetailTransitioning || hasUnderlyingHome ? 'none' : undefined
+              pointerEvents: isDetailTransitioning || hasUnderlyingHome ? 'none' : undefined,
+              visibility: hasUnderlyingHome && !isDetailTransitioning ? 'hidden' : undefined
             }}
           >
             {renderHomeView()}

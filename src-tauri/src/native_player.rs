@@ -490,6 +490,14 @@ pub fn clear_android_native_surface() {
 }
 
 #[cfg(target_os = "android")]
+static MAIN_ACTIVITY_CLASS: std::sync::OnceLock<jni::objects::GlobalRef> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn get_main_activity_class_raw() -> Option<jni::sys::jclass> {
+    MAIN_ACTIVITY_CLASS.get().map(|r| r.as_raw())
+}
+
+#[cfg(target_os = "android")]
 #[no_mangle]
 pub unsafe extern "C" fn Java_com_akymaster_veyview_MainActivity_onNativeSurfaceCreated(
     env: *mut jni::sys::JNIEnv,
@@ -506,6 +514,14 @@ pub unsafe extern "C" fn Java_com_akymaster_veyview_MainActivity_onNativeSurface
             return;
         }
     };
+    if !_class.is_null() {
+        let thiz_obj = std::mem::ManuallyDrop::new(unsafe { jni::objects::JObject::from_raw(_class) });
+        if let Ok(cls) = jni_env.get_object_class(&*thiz_obj) {
+            if let Ok(global_cls) = jni_env.new_global_ref(&cls) {
+                let _ = MAIN_ACTIVITY_CLASS.set(global_cls);
+            }
+        }
+    }
     let local_obj = unsafe { jni::objects::JObject::from_raw(surface) };
     match jni_env.new_global_ref(&local_obj) {
         Ok(global_ref) => {
@@ -1449,13 +1465,23 @@ pub fn set_screen_orientation(orientation: String) -> Result<(), String> {
                 let vm = jni::JavaVM::from_raw(vm_ptr as *mut _).map_err(|e| e.to_string())?;
                 let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
                 let j_str = env.new_string(&orientation).map_err(|e| e.to_string())?;
-                let class = env.find_class("com/akymaster/veyview/MainActivity").map_err(|e| e.to_string())?;
-                env.call_static_method(
-                    class,
-                    "setOrientation",
-                    "(Ljava/lang/String;)V",
-                    &[(&j_str).into()],
-                ).map_err(|e| e.to_string())?;
+                if let Some(raw_cls) = get_main_activity_class_raw() {
+                    let class = std::mem::ManuallyDrop::new(jni::objects::JClass::from_raw(raw_cls));
+                    env.call_static_method(
+                        &*class,
+                        "setOrientation",
+                        "(Ljava/lang/String;)V",
+                        &[(&j_str).into()],
+                    ).map_err(|e| e.to_string())?;
+                } else {
+                    let class = env.find_class("com/akymaster/veyview/MainActivity").map_err(|e| e.to_string())?;
+                    env.call_static_method(
+                        class,
+                        "setOrientation",
+                        "(Ljava/lang/String;)V",
+                        &[(&j_str).into()],
+                    ).map_err(|e| e.to_string())?;
+                }
             }
         }
     }

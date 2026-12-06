@@ -166,13 +166,20 @@ class MainActivity : TauriActivity() {
     val textureView = videoTextureView ?: return
     val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val insets = ViewCompat.getRootWindowInsets(textureView)
-    val statusBarInset = if (isLandscape) 0 else (insets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: 0)
+    val statusBarInset = if (isLandscape || cachedIsTvDevice) 0 else (insets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: 0)
+    val targetHeight = if (!isLandscape && !cachedIsTvDevice) {
+      val widthPx = resources.displayMetrics.widthPixels
+      if (widthPx > 0) (widthPx * 9) / 16 else ViewGroup.LayoutParams.MATCH_PARENT
+    } else {
+      ViewGroup.LayoutParams.MATCH_PARENT
+    }
     val lp = textureView.layoutParams as? ViewGroup.MarginLayoutParams ?: ViewGroup.MarginLayoutParams(
       ViewGroup.LayoutParams.MATCH_PARENT,
-      ViewGroup.LayoutParams.MATCH_PARENT
+      targetHeight
     )
-    if (lp.topMargin != statusBarInset) {
+    if (lp.topMargin != statusBarInset || lp.height != targetHeight) {
       lp.topMargin = statusBarInset
+      lp.height = targetHeight
       textureView.layoutParams = lp
     }
   }

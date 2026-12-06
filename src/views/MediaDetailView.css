@@ -127,6 +127,7 @@
 .mdv-detail-scroll-container {
   overflow-y: scroll;
   overflow-x: hidden;
+  overscroll-behavior-y: none;
   scrollbar-gutter: stable;
   scrollbar-color: rgba(255, 255, 255, 0.22) rgba(0, 0, 0, 0.28);
   scrollbar-width: thin;

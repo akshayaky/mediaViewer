@@ -113,7 +113,7 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
   useEffect(() => {
     if (isTransitioning) return;
     void refreshAddedExternalIds();
-  }, [isTransitioning, refreshAddedExternalIds, currentMedia]);
+  }, [isTransitioning, refreshAddedExternalIds, initialMedia.id]);
 
   useEffect(() => {
     let isMounted = true;
