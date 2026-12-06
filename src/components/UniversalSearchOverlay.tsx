@@ -17,7 +17,7 @@ import { HighlightedFilterInput } from './HighlightedFilterInput';
 import { getModalSurfaceStyle } from '../helper/mediaDetailTheme';
 import { useTvMode } from '../tv/TvModeContext';
 import { useTvBackHandler } from '../tv/useTvNavigation';
-import { moveFocus } from '../tv/spatialNavigation';
+import { focusElementSafely, moveFocus } from '../tv/spatialNavigation';
 
 type SearchResult =
   | { kind: 'media'; media: Media; score: number; file?: LocalFile; matchedKeyword?: string; matchedPublisher?: string }
@@ -278,7 +278,11 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
     setExternalResults([]);
     setErrorMessage('');
     setActiveIndex(0);
-    inputRef.current?.focus();
+    if (isTvMode) {
+      requestAnimationFrame(() => focusElementSafely(inputRef.current, 'auto'));
+    } else {
+      inputRef.current?.focus();
+    }
     let isMounted = true;
     setIsLoadingLibrary(true);
     void syncEngine.queryAllPeersAvailableMediaIds().then(ids => {
@@ -968,11 +972,23 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
         data-focus-zone="modal"
         aria-label="Universal search"
         onKeyDown={e => {
-          if (isTvMode && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+          if (isTvMode) {
             const active = document.activeElement;
-            if (!(active instanceof HTMLInputElement)) {
+            const isBoxFocusedInput = active instanceof HTMLElement && active.hasAttribute('data-tv-box-focus');
+            const isEditingInput = active instanceof HTMLInputElement && !isBoxFocusedInput;
+
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+              if (isEditingInput) return;
               e.preventDefault();
               moveFocus(e.key === 'ArrowLeft' ? 'left' : 'right', modalRef.current ?? undefined);
+              return;
+            }
+            if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+              e.preventDefault();
+              moveFocus(e.key === 'ArrowUp' ? 'up' : 'down', modalRef.current ?? undefined);
+              return;
+            }
+            if (e.key === 'Enter' && (active instanceof HTMLButtonElement || isBoxFocusedInput)) {
               return;
             }
           }
@@ -989,7 +1005,7 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
             onChange={setQuery}
             placeholder="Search your library (type / for filters)..."
             aria-label="Search your library"
-            autoFocus
+            autoFocus={!isTvMode}
             wrapperClassName="flex-1"
             inputClassName="h-16 w-full bg-transparent text-lg outline-none placeholder:text-white/35"
             highlightClassName="text-lg"
@@ -1105,6 +1121,7 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
                     resultRefs.current[index] = el;
                   }}
                   onMouseEnter={() => setActiveIndex(index)}
+                  onFocus={() => setActiveIndex(index)}
                   onClick={() => void executeResult(result)}
                   className={`flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left transition-colors ${
                     activeIndex === index ? 'bg-white/10 text-white' : 'text-white/80 hover:bg-white/5'
