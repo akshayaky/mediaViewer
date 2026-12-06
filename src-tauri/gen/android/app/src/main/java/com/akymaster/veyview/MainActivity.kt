@@ -50,12 +50,14 @@ class MainActivity : TauriActivity() {
       return isTvUiMode || hasLeanback || hasLeanbackOnly
     }
 
+    @androidx.annotation.Keep
     @JvmStatic
     fun isTvDevice(): Boolean {
       instanceRef?.get()?.let { return detectTvDevice(it) }
       return cachedIsTvDevice
     }
 
+    @androidx.annotation.Keep
     @JvmStatic
     fun exitTvApp() {
       instanceRef?.get()?.let { activity ->
@@ -65,6 +67,7 @@ class MainActivity : TauriActivity() {
       }
     }
 
+    @androidx.annotation.Keep
     @JvmStatic
     fun setOrientation(orientation: String) {
       instanceRef?.get()?.let { activity ->
@@ -248,7 +251,10 @@ class MainActivity : TauriActivity() {
     updateVideoSurfaceInsets()
   }
 
+  @androidx.annotation.Keep
   private external fun onNativeSurfaceCreated(surface: Surface)
+  @androidx.annotation.Keep
   private external fun onNativeSurfaceChanged(surface: Surface, width: Int, height: Int)
+  @androidx.annotation.Keep
   private external fun onNativeSurfaceDestroyed(surface: Surface)
 }

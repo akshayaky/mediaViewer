@@ -49,6 +49,10 @@
 }
 
 @layer base {
+  html, body {
+    overscroll-behavior-y: none;
+  }
+
   body {
     @apply bg-[#0c0d10] text-gray-100 antialiased font-sans selection:bg-[var(--hero-accent,#E27D12)] selection:text-white overflow-hidden;
     padding-right: var(--sar);

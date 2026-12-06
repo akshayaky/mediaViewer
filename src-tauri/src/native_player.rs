@@ -1474,13 +1474,25 @@ pub fn set_screen_orientation(orientation: String) -> Result<(), String> {
                         &[(&j_str).into()],
                     ).map_err(|e| e.to_string())?;
                 } else {
-                    let class = env.find_class("com/akymaster/veyview/MainActivity").map_err(|e| e.to_string())?;
-                    env.call_static_method(
-                        class,
-                        "setOrientation",
-                        "(Ljava/lang/String;)V",
-                        &[(&j_str).into()],
-                    ).map_err(|e| e.to_string())?;
+                    let ctx_ptr = ndk_context::android_context().context();
+                    if !ctx_ptr.is_null() {
+                        let ctx_obj = std::mem::ManuallyDrop::new(jni::objects::JObject::from_raw(ctx_ptr as jni::sys::jobject));
+                        let class = env.get_object_class(&*ctx_obj).map_err(|e| e.to_string())?;
+                        env.call_static_method(
+                            class,
+                            "setOrientation",
+                            "(Ljava/lang/String;)V",
+                            &[(&j_str).into()],
+                        ).map_err(|e| e.to_string())?;
+                    } else {
+                        let class = env.find_class("com/akymaster/veyview/MainActivity").map_err(|e| e.to_string())?;
+                        env.call_static_method(
+                            class,
+                            "setOrientation",
+                            "(Ljava/lang/String;)V",
+                            &[(&j_str).into()],
+                        ).map_err(|e| e.to_string())?;
+                    }
                 }
             }
         }

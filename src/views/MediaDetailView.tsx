@@ -977,7 +977,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       backdropEl.querySelectorAll<HTMLElement>('.mdv-backdrop-img');
 
     const getScrollContentElements = () =>
-      Array.from(scrollContainer.children).filter(
+      Array.from(pageEl.children).filter(
         (el): el is HTMLElement =>
           el instanceof HTMLElement &&
           !el.classList.contains('mdv-backdrop') &&
@@ -1024,8 +1024,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           el.style.transition = '';
         });
       } else {
-        // At the top (or pulling past top): zoom backdrop image in-place and translate scrollable content down
-        const effectivePull = pullDistance > 0 ? pullDistance : Math.max(0, -scrollTop);
+        // At the top (or pulling past top on non-Android): zoom backdrop image in-place without moving backdrop or header
+        const effectivePull = isAndroid ? 0 : (pullDistance > 0 ? pullDistance : Math.max(0, -scrollTop));
         backdropEl.style.transition = 'none';
         backdropEl.style.height = `${PHONE_BACKDROP_CONFIG.INITIAL_HEIGHT}px`;
         if (effectivePull > 0) {
@@ -1071,6 +1071,10 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     };
 
     const handleScroll = () => {
+      if (isAndroid) {
+        applyBackdropState(scrollContainer.scrollTop, 0);
+        return;
+      }
       if (rafId !== null) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
         applyBackdropState(scrollContainer.scrollTop, isTouchingAtTop ? currentPullDistance : 0);
@@ -1078,7 +1082,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     };
 
     const handleTouchStart = (e: TouchEvent) => {
-      if (window.innerWidth >= PHONE_BACKDROP_CONFIG.PHONE_BREAKPOINT) return;
+      if (isAndroid || window.innerWidth >= PHONE_BACKDROP_CONFIG.PHONE_BREAKPOINT) return;
       if (scrollContainer.scrollTop <= 1) {
         touchStartY = e.touches[0].clientY;
         isTouchingAtTop = true;
@@ -1090,7 +1094,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     };
 
     const handleTouchMove = (e: TouchEvent) => {
-      if (!isTouchingAtTop || window.innerWidth >= PHONE_BACKDROP_CONFIG.PHONE_BREAKPOINT) return;
+      if (isAndroid || !isTouchingAtTop || window.innerWidth >= PHONE_BACKDROP_CONFIG.PHONE_BREAKPOINT) return;
       if (scrollContainer.scrollTop <= 1) {
         const currentY = e.touches[0].clientY;
         const deltaY = currentY - touchStartY;
@@ -1108,7 +1112,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     };
 
     const handleTouchEnd = () => {
-      if (!isTouchingAtTop) return;
+      if (isAndroid || !isTouchingAtTop) return;
       isTouchingAtTop = false;
       if (currentPullDistance > 0) {
         resetPullSmoothly();
