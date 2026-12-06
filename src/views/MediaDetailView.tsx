@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { LocalFile, Media, MediaHistory, MediaStatus, MediaType } from '../types/media';
 import { useMediaDetail } from '../hooks/useMediaDetail';
 import { calculateResumeTarget } from '../helper/episodeProgress';
@@ -19,6 +20,10 @@ import { VideoPlayerModal } from '../components/VideoPlayerModal';
 import { PlayOnDeviceModal } from '../components/PlayOnDeviceModal';
 import { TitleBarPortal } from '../components/TitleBarDragRegion';
 import { HorizontalDragScroll } from '../components/HorizontalDragScroll';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { useTvMode } from '../tv/TvModeContext';
+import { useTvBackHandler } from '../tv/useTvNavigation';
+import { focusElementSafely } from '../tv/spatialNavigation';
 import { syncEngine } from '../sync/syncEngine';
 import { LocalDeviceInfo, RemoteMediaFileInfo, RemotePeerAvailability } from '../sync/types';
 import { toLanguageCode } from '../services/MediaTextFilter';
@@ -32,6 +37,7 @@ import {
   Tv,
   Gamepad2,
   FolderCheck,
+  FolderOpen,
   FolderX,
   Cast,
   Globe,
@@ -176,6 +182,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     updateHistoryEntry,
     deleteHistoryEntry,
     addCustomFilePath,
+    updateLocalFilePath,
+    deleteLocalFile,
     relatedMedia,
     isLoadingRelated,
     addedExternalIds,
@@ -190,6 +198,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     refreshHistoryAndState
   } = useMediaDetail(initialMedia, isTransitioning, initialHistory);
 
+  const { isTvMode } = useTvMode();
   const [playerModeSetting, setPlayerModeSetting] = useState<'builtin' | 'os_default'>('builtin');
   const [sidebarHideEnabled, setSidebarHideEnabled] = useState<boolean>(() =>
     typeof document !== 'undefined' ? document.body.classList.contains('sidebar-hide-enabled') : true
@@ -270,6 +279,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const menuContainerRef = useRef<HTMLDivElement>(null);
   const [showFixMatchModal, setShowFixMatchModal] = useState(false);
   const [isDeletingMedia, setIsDeletingMedia] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState<
+    | { kind: 'delete-media' }
+    | { kind: 'delete-history'; history: MediaHistory }
+    | { kind: 'error'; message: string }
+    | null
+  >(null);
 
   useEffect(() => {
     if (!showMenu) return;
@@ -321,12 +336,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     return 'type:game';
   };
 
-  const handleDeleteMedia = async () => {
-    const shouldDelete = window.confirm(
-      `Delete "${currentMedia.title}" and all related library records? Local files on disk will not be deleted.`
-    );
-    if (!shouldDelete) return;
+  const handleDeleteMedia = () => {
+    setConfirmDialog({ kind: 'delete-media' });
+  };
 
+  const executeDeleteMedia = async () => {
+    setConfirmDialog(null);
     setIsDeletingMedia(true);
     try {
       await dbService.deleteMedia(currentMedia.id);
@@ -334,8 +349,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       onBack();
     } catch (err) {
       console.error('Failed to delete media:', err);
-      window.alert('Could not delete this item. Please try again.');
       setIsDeletingMedia(false);
+      setConfirmDialog({ kind: 'error', message: 'Could not delete this item. Please try again.' });
     }
   };
 
@@ -529,6 +544,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const [historyError, setHistoryError] = useState('');
 
   const [showFilePickerModal, setShowFilePickerModal] = useState(false);
+  const [editingLocalFile, setEditingLocalFile] = useState<LocalFile | null>(null);
   const [customPath, setCustomPath] = useState('');
 
   const activeLocalFile = localFiles.find(lf => lf.exists) || localFiles[0];
@@ -615,6 +631,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           season: rf.season ?? undefined,
           episode: rf.episode ?? undefined,
           end_episode: rf.end_episode ?? undefined,
+          remote_subtitles: rf.subtitles,
         });
       }
     }
@@ -688,6 +705,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       season: remoteFile.season ?? undefined,
       episode: remoteFile.episode ?? undefined,
       end_episode: remoteFile.end_episode ?? undefined,
+      remote_subtitles: remoteFile.subtitles,
     };
 
     setActivePlayerSession({
@@ -930,7 +948,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       backdropEl.querySelectorAll<HTMLElement>('.mdv-backdrop-img');
 
     const applyBackdropState = (scrollTop: number, pullDistance = 0) => {
-      const isPhone = window.innerWidth < PHONE_BACKDROP_CONFIG.PHONE_BREAKPOINT;
+      const isPhone = !isTvMode && window.innerWidth < PHONE_BACKDROP_CONFIG.PHONE_BREAKPOINT;
 
       if (!isPhone) {
         backdropEl.style.height = '';
@@ -1064,7 +1082,58 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       scrollContainer.removeEventListener('wheel', handleWheel);
       window.removeEventListener('resize', handleResize);
     };
-  }, [isTransitioning, currentMedia.id, artworkSource]);
+  }, [isTransitioning, currentMedia.id, artworkSource, isTvMode]);
+
+  const hasAutoFocusedPlayForIdRef = useRef<string | null>(null);
+  const hasPlayButton = Boolean(
+    (activeLocalFile && isAvailableLocally) || (firstRemotePeerWithFile && firstRemoteFile)
+  );
+
+  useEffect(() => {
+    if (!isTvMode || isTransitioning || activePlayerSession) return;
+    const timer = setTimeout(() => {
+      if (hasPlayButton && hasAutoFocusedPlayForIdRef.current !== currentMedia.id) {
+        const playBtn = pageRef.current?.querySelector<HTMLElement>('.mdv-btn-play');
+        if (playBtn && focusElementSafely(playBtn, 'auto')) {
+          hasAutoFocusedPlayForIdRef.current = currentMedia.id;
+          return;
+        }
+      }
+      const activeEl = document.activeElement;
+      if (!activeEl || activeEl === document.body || !pageRef.current?.contains(activeEl)) {
+        const target =
+          pageRef.current?.querySelector<HTMLElement>('.mdv-btn-play') ||
+          pageRef.current?.querySelector<HTMLElement>('.mdv-back-btn');
+        focusElementSafely(target, 'auto');
+      }
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [isTvMode, isTransitioning, currentMedia.id, activePlayerSession, hasPlayButton]);
+
+  useTvBackHandler(isTvMode && showMenu, () => {
+    setShowMenu(false);
+    return true;
+  });
+  useTvBackHandler(isTvMode && Boolean(previewRelatedItem), () => {
+    setPreviewRelatedItem(null);
+    setPreviewDetails(null);
+    return true;
+  });
+  useTvBackHandler(isTvMode && showAddHistoryModal, () => {
+    setShowAddHistoryModal(false);
+    setEditingHistory(null);
+    return true;
+  });
+  useTvBackHandler(isTvMode && Boolean(linkEpTarget), () => {
+    setLinkEpTarget(null);
+    return true;
+  });
+  useTvBackHandler(isTvMode && showFilePickerModal, () => {
+    setShowFilePickerModal(false);
+    setEditingLocalFile(null);
+    setCustomPath('');
+    return true;
+  });
 
   const openHistoryModal = (history?: MediaHistory) => {
     setEditingHistory(history || null);
@@ -1113,8 +1182,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     }
   };
 
-  const handleDeleteHistory = async (history: MediaHistory) => {
-    if (!window.confirm('Delete this history log? This cannot be undone.')) return;
+  const handleDeleteHistory = (history: MediaHistory) => {
+    setConfirmDialog({ kind: 'delete-history', history });
+  };
+
+  const executeDeleteHistory = async (history: MediaHistory) => {
+    setConfirmDialog(null);
     setHistoryError('');
     try {
       await deleteHistoryEntry(history.id);
@@ -1124,10 +1197,30 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     }
   };
 
-  const handleCustomPathSubmit = (e: React.FormEvent) => {
+  const handleBrowseLocalFile = async () => {
+    if (!isTauri()) return;
+    try {
+      const selected = await invoke<string | null>('select_local_file', {
+        mediaType: currentMedia.type
+      });
+      if (selected) {
+        setCustomPath(selected);
+      }
+    } catch (err) {
+      console.error('Failed to open native file picker:', err);
+    }
+  };
+
+  const handleCustomPathSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    addCustomFilePath(customPath);
+    if (!customPath.trim()) return;
+    if (editingLocalFile) {
+      await updateLocalFilePath(editingLocalFile.id, customPath);
+    } else {
+      await addCustomFilePath(customPath);
+    }
     setShowFilePickerModal(false);
+    setEditingLocalFile(null);
     setCustomPath('');
   };
 
@@ -1215,24 +1308,31 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
       {/* Pinned Header Bar Actions */}
       {!activePlayerSession && (() => {
+        const compactBack = isAndroid || isTvMode;
         const backButton = (
           <button
             onClick={onBack}
             onMouseDown={(e) => e.stopPropagation()}
             data-tauri-drag-region="false"
-            className={`mdv-btn mdv-btn-glass mdv-back-btn cursor-pointer group flex items-center h-8 w-8 ${
-              isAndroid ? 'justify-center' : 'hover:w-36 transition-[width,margin] duration-300 ease-in-out overflow-hidden whitespace-nowrap justify-start'
-            } !p-0 !gap-0 hover:backdrop-blur-md`}
+            className={`mdv-btn mdv-btn-glass mdv-back-btn cursor-pointer group flex items-center h-8 ${
+              isTvMode
+                ? 'w-auto !px-3 !gap-2'
+                : isAndroid
+                  ? 'w-8 justify-center !p-0 !gap-0'
+                  : 'w-8 hover:w-36 transition-[width,margin] duration-300 ease-in-out overflow-hidden whitespace-nowrap justify-start !p-0 !gap-0'
+            } hover:backdrop-blur-md`}
             title="Back to Library"
-            style={!isAndroid ? {
+            style={!compactBack ? {
               marginLeft: backButtonMarginLeft,
               transition: 'margin-left 0.3s cubic-bezier(0.16, 1, 0.3, 1), width 0.3s ease-in-out'
             } : undefined}
           >
-            <div className="w-8 h-8 flex items-center justify-center shrink-0">
+            <div className={`${isTvMode ? 'w-5 h-5' : 'w-8 h-8'} flex items-center justify-center shrink-0`}>
               <ArrowLeft className="w-4 h-4 text-white" />
             </div>
-            {!isAndroid && (
+            {isTvMode ? (
+              <span className="text-sm font-medium text-white">Back</span>
+            ) : !isAndroid && (
               <span className="opacity-0 group-hover:opacity-100 transition-opacity duration-200 delay-100 text-xs font-medium text-white pr-2.5">
                 Back to Library
               </span>
@@ -1260,9 +1360,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                 : 'w-full text-left px-4 py-2.5 text-xs text-gray-200 hover:bg-white/[0.08] hover:text-white hover:shadow-[inset_0_0_12px_rgba(255,255,255,0.05)] flex items-center space-x-2.5 transition-all cursor-pointer';
               return (
               <div 
+                role={isTvMode ? 'dialog' : undefined}
+                aria-modal={isTvMode ? 'true' : undefined}
+                data-focus-zone={isTvMode ? 'modal' : undefined}
                 onMouseDown={(e) => e.stopPropagation()}
                 data-tauri-drag-region="false"
-                onMouseLeave={!isAndroid ? () => setShowMenu(false) : undefined}
+                onMouseLeave={!isAndroid && !isTvMode ? () => setShowMenu(false) : undefined}
                 className={`absolute right-0 top-full mt-2 w-56 border ${isLightMenu ? 'border-black/12' : 'border-white/10'} rounded-xl shadow-2xl py-1 z-50 animate-fadeIn before:absolute before:-top-2 before:h-2 before:inset-x-0 after:absolute after:-bottom-4 after:h-4 after:inset-x-0`}
                 style={getModalSurfaceStyle(detailAccentColor)}
               >
@@ -1317,10 +1420,17 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           </div>
         );
 
-        if (isAndroid || (typeof document !== 'undefined' && !document.getElementById('titlebar-left'))) {
+        if (isAndroid || isTvMode || (typeof document !== 'undefined' && !document.getElementById('titlebar-left'))) {
           return (
             <div className="mdv-header">
-              <div className="mdv-header-actions">
+              <div
+                className="mdv-header-actions"
+                style={isTvMode ? {
+                  left: 'var(--tv-safe-x, 40px)',
+                  right: 'var(--tv-safe-x, 40px)',
+                  top: 'var(--tv-safe-y, 24px)',
+                } : undefined}
+              >
                 {backButton}
                 {optionsMenu}
               </div>
@@ -1348,11 +1458,20 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           <div className="mdv-title-block">
             <div className="mdv-badges">
               <span
+                role="button"
+                tabIndex={0}
+                data-tv-focusable="true"
                 className="mdv-type-badge cursor-pointer transition-transform hover:scale-105 hover:brightness-125"
                 title={`Filter by type: ${currentMedia.type}`}
                 onClick={e => {
                   e.stopPropagation();
                   handleTriggerSearch(getTypeFilter(currentMedia.type));
+                }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleTriggerSearch(getTypeFilter(currentMedia.type));
+                  }
                 }}
               >
                 {getTypeIcon()}
@@ -1361,11 +1480,20 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
               {isAvailableLocally ? (
                 <span
+                  role="button"
+                  tabIndex={0}
+                  data-tv-focusable="true"
                   className="mdv-status-badge mdv-status-badge--ok cursor-pointer transition-transform hover:scale-105 hover:brightness-125"
                   title="Filter by local files: Available Locally"
                   onClick={e => {
                     e.stopPropagation();
                     handleTriggerSearch('local:available');
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleTriggerSearch('local:available');
+                    }
                   }}
                 >
                   <FolderCheck className="mdv-icon-md" />
@@ -1373,11 +1501,20 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                 </span>
               ) : isLocalMissing ? (
                 <span
+                  role="button"
+                  tabIndex={0}
+                  data-tv-focusable="true"
                   className="mdv-status-badge mdv-status-badge--warn cursor-pointer transition-transform hover:scale-105 hover:brightness-125"
                   title="Filter by local files: Local file missing"
                   onClick={e => {
                     e.stopPropagation();
                     handleTriggerSearch('local:missing');
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleTriggerSearch('local:missing');
+                    }
                   }}
                 >
                   <FolderX className="mdv-icon-md" />
@@ -1387,11 +1524,20 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
               {currentMedia.release_year && (
                 <span
+                  role="button"
+                  tabIndex={0}
+                  data-tv-focusable="true"
                   className="mdv-pill cursor-pointer transition-transform hover:scale-105 hover:brightness-125"
                   title={`Filter by year: ${currentMedia.release_year}`}
                   onClick={e => {
                     e.stopPropagation();
                     handleTriggerSearch(`year:${currentMedia.release_year}`);
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleTriggerSearch(`year:${currentMedia.release_year}`);
+                    }
                   }}
                 >
                   <Calendar className="mdv-icon-sm mdv-icon-accent-on-dark" />
@@ -1401,11 +1547,20 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
               {currentMedia.runtime && (
                 <span
+                  role="button"
+                  tabIndex={0}
+                  data-tv-focusable="true"
                   className="mdv-pill cursor-pointer transition-transform hover:scale-105 hover:brightness-125"
                   title={`Filter by runtime: ${currentMedia.runtime} mins`}
                   onClick={e => {
                     e.stopPropagation();
                     handleTriggerSearch(`runtime:${currentMedia.runtime}`);
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleTriggerSearch(`runtime:${currentMedia.runtime}`);
+                    }
                   }}
                 >
                   <Clock className="mdv-icon-sm mdv-icon-accent-on-dark" />
@@ -1415,11 +1570,20 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
               {currentMedia.language && (
                 <span
+                  role="button"
+                  tabIndex={0}
+                  data-tv-focusable="true"
                   className="mdv-pill cursor-pointer transition-transform hover:scale-105 hover:brightness-125"
                   title={`Filter by language: ${currentMedia.language.toUpperCase()}`}
                   onClick={e => {
                     e.stopPropagation();
                     handleTriggerSearch(`lang:${toLanguageCode(currentMedia.language)}`);
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleTriggerSearch(`lang:${toLanguageCode(currentMedia.language)}`);
+                    }
                   }}
                 >
                   <Globe className="mdv-icon-sm mdv-icon-accent-on-dark" />
@@ -1430,11 +1594,20 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
               {currentMedia.publisher && (
                 currentMedia.publisher_logo ? (
                   <span
+                    role="button"
+                    tabIndex={0}
+                    data-tv-focusable="true"
                     className="inline-flex h-8 items-center justify-center rounded-full border border-white/25 bg-white/[0.08] p-0.5 backdrop-blur-md cursor-pointer transition-transform hover:scale-105 hover:brightness-125"
                     title={`Filter by publisher: ${currentMedia.publisher}`}
                     onClick={e => {
                       e.stopPropagation();
                       handleTriggerSearch(`publisher:${currentMedia.publisher!.trim().replace(/\s+/g, '-')}`);
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleTriggerSearch(`publisher:${currentMedia.publisher!.trim().replace(/\s+/g, '-')}`);
+                      }
                     }}
                   >
                     <span className="inline-flex h-full items-center justify-center rounded-full border border-white/20 bg-black/25 px-3 py-1">
@@ -1447,11 +1620,20 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                   </span>
                 ) : (
                   <span
+                    role="button"
+                    tabIndex={0}
+                    data-tv-focusable="true"
                     className="mdv-pill cursor-pointer transition-transform hover:scale-105 hover:brightness-125"
                     title={`Filter by publisher: ${currentMedia.publisher}`}
                     onClick={e => {
                       e.stopPropagation();
                       handleTriggerSearch(`publisher:${currentMedia.publisher!.trim().replace(/\s+/g, '-')}`);
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleTriggerSearch(`publisher:${currentMedia.publisher!.trim().replace(/\s+/g, '-')}`);
+                      }
                     }}
                   >
                     <Building className="mdv-icon-sm mdv-icon-amber" />
@@ -1463,11 +1645,20 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
               {currentMedia.developer && (
                 currentMedia.developer_logo ? (
                   <span
+                    role="button"
+                    tabIndex={0}
+                    data-tv-focusable="true"
                     className="inline-flex h-8 items-center justify-center rounded-full border border-white/25 bg-white/[0.08] p-0.5 backdrop-blur-md cursor-pointer transition-transform hover:scale-105 hover:brightness-125"
                     title={`Filter by developer: ${currentMedia.developer}`}
                     onClick={e => {
                       e.stopPropagation();
                       handleTriggerSearch(`developer:${currentMedia.developer!.trim().replace(/\s+/g, '-')}`);
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleTriggerSearch(`developer:${currentMedia.developer!.trim().replace(/\s+/g, '-')}`);
+                      }
                     }}
                   >
                     <span className="inline-flex h-full items-center justify-center rounded-full border border-white/20 bg-black/25 px-3 py-1">
@@ -1480,11 +1671,20 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                   </span>
                 ) : (
                   <span
+                    role="button"
+                    tabIndex={0}
+                    data-tv-focusable="true"
                     className="mdv-pill cursor-pointer transition-transform hover:scale-105 hover:brightness-125"
                     title={`Filter by developer: ${currentMedia.developer}`}
                     onClick={e => {
                       e.stopPropagation();
                       handleTriggerSearch(`developer:${currentMedia.developer!.trim().replace(/\s+/g, '-')}`);
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleTriggerSearch(`developer:${currentMedia.developer!.trim().replace(/\s+/g, '-')}`);
+                      }
                     }}
                   >
                     <Code className="mdv-icon-sm mdv-icon-purple" />
@@ -1524,11 +1724,20 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                 {currentMedia.genres.map(g => (
                   <span
                     key={g}
+                    role="button"
+                    tabIndex={0}
+                    data-tv-focusable="true"
                     className="mdv-genre cursor-pointer transition-transform hover:scale-105 hover:brightness-125"
                     title={`Filter by genre: ${g}`}
                     onClick={e => {
                       e.stopPropagation();
                       handleTriggerSearch(`genre:${g.trim().replace(/\s+/g, '-')}`);
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleTriggerSearch(`genre:${g.trim().replace(/\s+/g, '-')}`);
+                      }
                     }}
                   >
                     {g}
@@ -1728,15 +1937,24 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                 <span>Top Cast Members</span>
               </h2>
 
-              <HorizontalDragScroll className="mdv-cast-rail">
+              <HorizontalDragScroll className="mdv-cast-rail" dataFocusZone="rail">
                 {currentMedia.cast.map(member => (
                   <div
                     key={member.id}
-                    className="mdv-cast-member cursor-pointer select-none transition-transform hover:scale-105"
+                    role="button"
+                    tabIndex={0}
+                    data-tv-focusable="true"
+                    className="mdv-cast-member cursor-pointer select-none transition-transform hover:scale-105 focus-visible:scale-105 rounded-xl p-1"
                     title="Click to find media with this actor"
                     onClick={e => {
                       e.stopPropagation();
                       handleTriggerSearch(`cast:${member.name.trim().replace(/\s+/g, '-')}`);
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleTriggerSearch(`cast:${member.name.trim().replace(/\s+/g, '-')}`);
+                      }
                     }}
                   >
                     <div className="mdv-cast-avatar select-none">
@@ -2177,7 +2395,11 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
               </h2>
 
               <button
-                onClick={() => setShowFilePickerModal(true)}
+                onClick={() => {
+                  setEditingLocalFile(null);
+                  setCustomPath('');
+                  setShowFilePickerModal(true);
+                }}
                 className="mdv-btn mdv-btn-configure"
               >
                 <Edit3 className="mdv-icon-xs" />
@@ -2199,11 +2421,39 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                         <p className="mdv-file-name" title={lf.path}>
                           {lf.filename}
                         </p>
-                        {lf.exists ? (
-                          <span className="mdv-tag mdv-tag--ok">Available</span>
-                        ) : (
-                          <span className="mdv-tag mdv-tag--warn">Missing</span>
-                        )}
+                        <div className="mdv-file-head-actions">
+                          {lf.exists ? (
+                            <span className="mdv-tag mdv-tag--ok">Available</span>
+                          ) : (
+                            <span className="mdv-tag mdv-tag--warn">Missing</span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingLocalFile(lf);
+                              setCustomPath(lf.path);
+                              setShowFilePickerModal(true);
+                            }}
+                            className="mdv-icon-btn"
+                            title="Edit file path"
+                            aria-label={`Edit ${lf.filename}`}
+                          >
+                            <Edit3 className="mdv-icon-xs" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (window.confirm(`Remove "${lf.filename}" from this library entry? The file on disk will not be deleted.`)) {
+                                await deleteLocalFile(lf.id);
+                              }
+                            }}
+                            className="mdv-icon-btn mdv-icon-btn--danger"
+                            title="Delete local file entry"
+                            aria-label={`Delete ${lf.filename}`}
+                          >
+                            <Trash2 className="mdv-icon-xs" />
+                          </button>
+                        </div>
                       </div>
 
                       <p className="mdv-file-path">{lf.path}</p>
@@ -2314,6 +2564,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                     className="group relative bg-[#1b1d2a] border border-[#2d3145] hover:border-[#E27D12] rounded-xl overflow-hidden shadow-lg transition-all flex flex-col justify-between"
                   >
                     <div
+                      role="button"
+                      tabIndex={0}
+                      data-tv-focusable="true"
                       onClick={async () => {
                         if (item.external_id) {
                           const existing = await dbService.getMediaByExternalId(item.provider, item.external_id);
@@ -2337,6 +2590,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                           setPreviewDetails(null);
                         } finally {
                           setIsLoadingPreview(false);
+                        }
+                      }}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          e.currentTarget.click();
                         }
                       }}
                       className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-[#232736]"
@@ -2392,7 +2651,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
       {/* Ephemeral Related Media Detail Preview Modal */}
       {previewRelatedItem && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-focus-zone="modal"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
           <div className="bg-[#14161f] border border-[#2d3145] rounded-2xl w-full max-w-2xl flex flex-col max-h-[85vh] shadow-2xl overflow-hidden animate-fadeIn">
             <div className="p-5 border-b border-[#232736] flex items-center justify-between">
               <div className="flex items-center space-x-2">
@@ -2547,7 +2811,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
       {/* Log History Modal */}
       {showAddHistoryModal && (
-        <div className="mdv-modal-backdrop">
+        <div role="dialog" aria-modal="true" data-focus-zone="modal" className="mdv-modal-backdrop">
           <div className="mdv-modal" style={getModalSurfaceStyle(detailAccentColor)}>
             <h3 className="mdv-modal-title">{editingHistory ? 'Edit Interaction Log' : 'Log Interaction Session'}</h3>
             <form onSubmit={handleAddHistorySubmit} className="mdv-form">
@@ -2645,7 +2909,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
       {/* Link File to Episode Modal */}
       {linkEpTarget && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div role="dialog" aria-modal="true" data-focus-zone="modal" className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-[#14161f] border border-[#2d3145] rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl animate-fadeIn">
             <div className="flex items-center justify-between border-b border-[#232736] pb-3">
               <h3 className="font-bold text-base text-white flex items-center space-x-2">
@@ -2685,13 +2949,26 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
               <div className="space-y-1">
                 <label className="text-xs font-semibold text-gray-400">Or Enter Custom File Path</label>
-                <input
-                  type="text"
-                  placeholder="C:\Media\TV\Show\S01E03.mkv"
-                  value={customPath}
-                  onChange={(e) => setCustomPath(e.target.value)}
-                  className="w-full bg-[#1b1d2a] border border-[#2d3145] rounded-xl px-3 py-2 text-xs text-white font-mono"
-                />
+                <div className="mdv-input-row">
+                  <input
+                    type="text"
+                    placeholder="C:\Media\TV\Show\S01E03.mkv"
+                    value={customPath}
+                    onChange={(e) => setCustomPath(e.target.value)}
+                    className="w-full bg-[#1b1d2a] border border-[#2d3145] rounded-xl px-3 py-2 text-xs text-white font-mono"
+                  />
+                  {isTauri() && (
+                    <button
+                      type="button"
+                      onClick={handleBrowseLocalFile}
+                      className="mdv-btn mdv-btn-configure shrink-0"
+                      title="Browse with Windows file picker"
+                    >
+                      <FolderOpen className="mdv-icon-xs" />
+                      <span>Browse</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -2894,40 +3171,93 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
       {/* File / Executable Selector Modal */}
       {showFilePickerModal && (
-        <div className="mdv-modal-backdrop">
+        <div role="dialog" aria-modal="true" data-focus-zone="modal" className="mdv-modal-backdrop">
           <div className="mdv-modal">
-            <h3 className="mdv-modal-title">Configure Executable or Video File</h3>
+            <h3 className="mdv-modal-title">
+              {editingLocalFile ? 'Edit Local File Path' : 'Configure Executable or Video File'}
+            </h3>
             <form onSubmit={handleCustomPathSubmit} className="mdv-form">
               <div>
                 <label className="mdv-label">
                   Local File Path / Shortcut (.exe, .lnk, .mkv)
                 </label>
-                <input
-                  type="text"
-                  required
-                  placeholder={currentMedia.type === 'VideoGame' ? 'D:\\Games\\Game.lnk or .exe' : 'D:\\Movies\\Film.mkv'}
-                  value={customPath}
-                  onChange={e => setCustomPath(e.target.value)}
-                  className="mdv-input mdv-input--mono"
-                />
+                <div className="mdv-input-row">
+                  <input
+                    type="text"
+                    required
+                    placeholder={currentMedia.type === 'VideoGame' ? 'D:\\Games\\Game.lnk or .exe' : 'D:\\Movies\\Film.mkv'}
+                    value={customPath}
+                    onChange={e => setCustomPath(e.target.value)}
+                    className="mdv-input mdv-input--mono"
+                  />
+                  {isTauri() && (
+                    <button
+                      type="button"
+                      onClick={handleBrowseLocalFile}
+                      className="mdv-btn mdv-btn-configure shrink-0"
+                      title="Browse with Windows file picker"
+                    >
+                      <FolderOpen className="mdv-icon-xs" />
+                      <span>Browse</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="mdv-modal-actions">
                 <button
                   type="button"
-                  onClick={() => setShowFilePickerModal(false)}
+                  onClick={() => {
+                    setShowFilePickerModal(false);
+                    setEditingLocalFile(null);
+                    setCustomPath('');
+                  }}
                   className="mdv-btn mdv-btn-cancel"
                 >
                   Cancel
                 </button>
                 <button type="submit" className="mdv-btn mdv-btn-accent mdv-btn-save">
-                  Save File Path
+                  {editingLocalFile ? 'Save Changes' : 'Save File Path'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+      <ConfirmModal
+        isOpen={confirmDialog !== null}
+        title={
+          confirmDialog?.kind === 'delete-media'
+            ? 'Delete Media Entry'
+            : confirmDialog?.kind === 'delete-history'
+              ? 'Delete History Log'
+              : 'Action Failed'
+        }
+        message={
+          confirmDialog?.kind === 'delete-media'
+            ? `Delete "${currentMedia.title}" and all related library records? Local files on disk will not be deleted.`
+            : confirmDialog?.kind === 'delete-history'
+              ? 'Delete this history log? This cannot be undone.'
+              : confirmDialog?.message || ''
+        }
+        confirmLabel={
+          confirmDialog?.kind === 'error'
+            ? 'OK'
+            : 'Delete'
+        }
+        destructive={confirmDialog?.kind === 'delete-media' || confirmDialog?.kind === 'delete-history'}
+        alertOnly={confirmDialog?.kind === 'error'}
+        onConfirm={() => {
+          if (confirmDialog?.kind === 'delete-media') {
+            void executeDeleteMedia();
+          } else if (confirmDialog?.kind === 'delete-history') {
+            void executeDeleteHistory(confirmDialog.history);
+          } else {
+            setConfirmDialog(null);
+          }
+        }}
+        onCancel={() => setConfirmDialog(null)}
+      />
     </div>
   );
 };

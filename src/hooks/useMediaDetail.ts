@@ -118,14 +118,18 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
   useEffect(() => {
     let isMounted = true;
     Promise.all([
+      dbService.getMediaById(currentMedia.id),
       dbService.getHistoryForMedia(currentMedia.id),
       dbService.getMediaState(currentMedia.id),
       dbService.getLocalFilesForMedia(currentMedia.id),
       dbService.getAvailabilityForMedia(currentMedia.id),
       dbService.getAllPlaybackProgressForMedia(currentMedia.id),
       dbService.getAllSkipSegmentsForMedia(currentMedia.id)
-    ]).then(([history, mediaState, files, availability, progress, skipSegs]) => {
+    ]).then(([latestMedia, history, mediaState, files, availability, progress, skipSegs]) => {
       if (!isMounted) return;
+      if (latestMedia) {
+        setCurrentMedia(latestMedia);
+      }
       setHistoryList(history);
       setState(mediaState);
       setLocalFiles(files);
@@ -217,8 +221,10 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
       title: details.title || candidate.title,
       original_title: details.original_title || candidate.original_title,
       release_year: details.release_year || candidate.release_year,
+      language: details.language,
       description: details.description || candidate.description,
       genres: details.genres || [],
+      keywords: details.keywords,
       runtime: details.runtime,
       poster: details.poster || candidate.poster,
       backdrop: details.backdrop || candidate.backdrop,
@@ -376,6 +382,9 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
 
       await dbService.saveMedia(updatedMedia);
       setCurrentMedia(updatedMedia);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('library-scanned'));
+      }
 
       if (updatedMedia.poster || updatedMedia.backdrop || updatedMedia.logo) {
         artworkCacheProvider.setCachedArtwork(
@@ -475,6 +484,26 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
 
     await dbService.saveLocalFile(newLocalFile);
     await refreshLocalFiles();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('library-scanned'));
+    }
+  };
+
+  const updateLocalFilePath = async (fileId: string, newPath: string) => {
+    if (!newPath.trim()) return;
+    await dbService.updateLocalFilePath(fileId, newPath);
+    await refreshLocalFiles();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('library-scanned'));
+    }
+  };
+
+  const deleteLocalFile = async (fileId: string) => {
+    await dbService.deleteLocalFile(fileId);
+    await refreshLocalFiles();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('library-scanned'));
+    }
   };
 
   const toggleEpisodeWatchStatus = async (seasonNumber: number, episodeNumber: number, isCurrentlyWatched: boolean) => {
@@ -524,6 +553,8 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
     updateHistoryEntry,
     deleteHistoryEntry,
     addCustomFilePath,
+    updateLocalFilePath,
+    deleteLocalFile,
     relatedMedia,
     isLoadingRelated,
     addedExternalIds,

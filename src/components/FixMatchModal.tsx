@@ -13,6 +13,8 @@ import { MetadataSearchFilters } from './MetadataSearchFilters';
 import { HighlightedFilterInput } from './HighlightedFilterInput';
 import { matchesMediaTextFilter, parseMediaTextFilter } from '../services/MediaTextFilter';
 import { getModalTheme } from '../helper/mediaDetailTheme';
+import { useTvBackHandler } from '../tv/useTvNavigation';
+import { popFocusSnapshot, pushFocusSnapshot } from '../tv/spatialNavigation';
 
 
 interface FixMatchModalProps {
@@ -43,6 +45,19 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
   const [previewDetails, setPreviewDetails] = useState<Partial<Media> | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [debouncedQuery, setDebouncedQuery] = useState(query);
+
+  useTvBackHandler(isOpen, () => {
+    onClose();
+    return true;
+  });
+
+  useEffect(() => {
+    if (!isOpen) return;
+    pushFocusSnapshot();
+    return () => {
+      requestAnimationFrame(() => popFocusSnapshot());
+    };
+  }, [isOpen]);
   const [lastSearchedKey, setLastSearchedKey] = useState('');
   const bottomPaddingForMobile = `5rem`;
   const [sidebarHideEnabled, setSidebarHideEnabled] = useState(false);
@@ -179,8 +194,10 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
         title: details.title || selectedResult.title,
         original_title: details.original_title || selectedResult.original_title,
         release_year: details.release_year || selectedResult.release_year,
+        language: details.language || media.language,
         description: details.description || selectedResult.description,
         genres: details.genres || media.genres || [],
+        keywords: details.keywords || media.keywords,
         runtime: details.runtime || media.runtime,
         poster: details.poster || selectedResult.poster || media.poster,
         backdrop: details.backdrop || selectedResult.backdrop || media.backdrop,
@@ -243,7 +260,11 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
   const modalTheme = getModalTheme(accentColor);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+    <div
+      role="dialog"
+      aria-modal="true"
+      data-focus-zone="modal"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
       style={{ 
         paddingLeft: pagePadding,
         paddingBottom: isDesktop? undefined: bottomPaddingForMobile

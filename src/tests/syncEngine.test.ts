@@ -151,6 +151,12 @@ async function createIsolatedExecutor(): Promise<SqliteExecutor> {
       parsed_title TEXT,
       parsed_year INTEGER
     )`,
+    `CREATE TABLE local_file_subtitles (
+      id TEXT PRIMARY KEY,
+      local_file_id TEXT NOT NULL,
+      path TEXT NOT NULL,
+      added_at TEXT NOT NULL
+    )`,
     `CREATE UNIQUE INDEX idx_external_ids_provider_ext ON external_ids(provider, external_id) WHERE deleted_at IS NULL`,
     `CREATE UNIQUE INDEX idx_playback_progress_media_ep ON playback_progress(media_id, season, episode) WHERE deleted_at IS NULL`,
     `CREATE UNIQUE INDEX idx_skip_segments_lookup ON media_skip_segments(external_id, season, episode) WHERE deleted_at IS NULL`,
@@ -491,6 +497,63 @@ describe('Phase 3: LAN Transport & SyncEngine', () => {
     expect(received).toHaveLength(1);
     expect(received[0].mediaId).toBe('m_push_1');
     expect(received[0].streamUrl).toContain('http://192.168.1.44:18492/stream?token=');
+    unsub();
+  });
+
+  it('includes connected external subtitles when querying peer files and triggering remote play', async () => {
+    const hostInfo = await hostEngine.getLocalDeviceInfo();
+    const t1 = '2026-06-01T08:00:00.000Z';
+    await seedMedia(hostDb, 'm_sub_1', 'Arrival', t1, hostInfo.deviceId);
+    await hostDb.execute(
+      `INSERT INTO local_file (id, media_id, path, filename, extension, size, discovered_at, last_seen_at, file_exists, file_type)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['lf_sub_1', 'm_sub_1', 'C:\\Movies\\Arrival.mkv', 'Arrival.mkv', 'mkv', 2048, t1, t1, 1, 'movie']
+    );
+    await hostDb.execute(
+      `INSERT INTO local_file_subtitles (id, local_file_id, path, added_at)
+       VALUES (?, ?, ?, ?)`,
+      ['sub_1', 'lf_sub_1', 'C:\\Subtitles\\Arrival.en.srt', t1]
+    );
+
+    const session = await hostEngine.startPairingSession();
+    await clientEngine.pairWithQrText(session.qrText);
+
+    const avail = await clientEngine.queryPeerMediaFiles(hostInfo.deviceId, 'm_sub_1');
+    expect(avail.files).toHaveLength(1);
+    expect(avail.files[0].subtitles).toHaveLength(1);
+    expect(avail.files[0].subtitles?.[0].filename).toBe('Arrival.en.srt');
+    expect(avail.files[0].subtitles?.[0].streamUrl).toContain('/subtitle/Arrival.en.srt?token=');
+    expect(avail.files[0].subtitles?.[0].custom).toBe(true);
+
+    await clientDb.execute(
+      `INSERT INTO local_file (id, media_id, path, filename, extension, size, discovered_at, last_seen_at, file_exists, file_type)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['lf_client_sub_1', 'm_sub_1', 'C:\\Movies\\Arrival.mkv', 'Arrival.mkv', 'mkv', 2048, t1, t1, 1, 'movie']
+    );
+    await clientDb.execute(
+      `INSERT INTO local_file_subtitles (id, local_file_id, path, added_at)
+       VALUES (?, ?, ?, ?)`,
+      ['csub_1', 'lf_client_sub_1', 'C:\\Subtitles\\Arrival.en.srt', t1]
+    );
+
+    const received: Array<{ mediaId: string; subtitles?: Array<{ filename: string; streamUrl?: string }> }> = [];
+    const unsub = hostEngine.onRemotePlayRequest(req => {
+      received.push({ mediaId: req.mediaId, subtitles: req.subtitles });
+    });
+
+    const resp = await clientEngine.triggerRemotePlay(hostInfo.deviceId, {
+      mediaId: 'm_sub_1',
+      fileId: 'lf_client_sub_1',
+      localFilePath: 'C:\\Movies\\Arrival.mkv',
+      filename: 'Arrival.mkv',
+      extension: 'mkv',
+    });
+
+    expect(resp.accepted).toBe(true);
+    expect(received).toHaveLength(1);
+    expect(received[0].subtitles).toHaveLength(1);
+    expect(received[0].subtitles?.[0].filename).toBe('Arrival.en.srt');
+    expect(received[0].subtitles?.[0].streamUrl).toContain('/subtitle/Arrival.en.srt?token=');
     unsub();
   });
 });

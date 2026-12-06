@@ -10,6 +10,10 @@ import { getLastWatchedEpisodeArtwork } from '../helper/episodeProgress';
 import { classifyMediaSearchMatch, matchesMediaTextFilter, MediaSearchMatch, parseMediaTextFilter, resolveCompanyLogo } from '../services/MediaTextFilter';
 import { HighlightedFilterInput } from '../components/HighlightedFilterInput';
 import { getMediaCardMaxWidth, getMediaCardWidth, getPortraitGridColumnCount } from '../helper/mediaCardSizing';
+import { useTvMode } from '../tv/TvModeContext';
+import { useTvBackHandler } from '../tv/useTvNavigation';
+import { TvSelectModal } from '../components/TvSelectModal';
+import { focusElementSafely, getActiveModalRoot } from '../tv/spatialNavigation';
 
 const DEFAULT_GRID_PREFERENCES: MediaGridPreferences = {
   sortBy: 'created_at',
@@ -136,6 +140,7 @@ interface MediaGridViewProps {
   onPreviewStart?: (media: Media, rect: DOMRect) => void;
   onPreviewEnd?: () => void;
   onAddNewMedia?: () => void;
+  onOpenIntegrations?: () => void;
   isCollapsed?: boolean;
   isDetailsOpen?: boolean;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
@@ -149,10 +154,12 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
   onPreviewStart,
   onPreviewEnd,
   onAddNewMedia,
+  onOpenIntegrations,
   isCollapsed,
   isDetailsOpen,
   scrollContainerRef
 }) => {
+  const { isTvMode } = useTvMode();
   const { isDesktop, pagePadding } = useSidebarPadding(isCollapsed);
 
   const mediaGridRef = useRef<HTMLDivElement>(null);
@@ -170,7 +177,10 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
   const [watchFilter, setWatchFilter] = useState<string>('All');
   const [completionFilter, setCompletionFilter] = useState<string>('All');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [showSkeleton, setShowSkeleton] = useState(false);
   const [isAdvancedFiltersOpen, setIsAdvancedFiltersOpen] = useState(false);
+  const [tvPickerKind, setTvPickerKind] = useState<'sort' | 'group' | 'orientation' | null>(null);
   const filterPanelRef = useRef<HTMLDivElement>(null);
   const [mediaList, setMediaList] = useState<Media[]>([]);
   const [stateByMediaId, setStateByMediaId] = useState<Record<string, Awaited<ReturnType<typeof dbService.getMediaState>>>>({});
@@ -215,37 +225,50 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
   };
 
   const refreshList = async () => {
-    const [media, allLocalFiles, loadedCompanyLogos] = await Promise.all([
-      dbService.getAllMedia(),
-      dbService.getAllLocalFiles(),
-      dbService.getCompanyLogos()
-    ]);
-    const [states, histories] = await Promise.all([
-      Promise.all(media.map(item => dbService.getMediaState(item.id))),
-      Promise.all(media.map(item => dbService.getHistoryForMedia(item.id)))
-    ]);
-    const localMap: Record<string, Array<{ exists: boolean }>> = {};
-    for (const file of allLocalFiles) {
-      if (!file.media_id) continue;
-      if (!localMap[file.media_id]) localMap[file.media_id] = [];
-      localMap[file.media_id].push({ exists: file.exists });
+    try {
+      const [media, allLocalFiles, loadedCompanyLogos] = await Promise.all([
+        dbService.getAllMedia(),
+        dbService.getAllLocalFiles(),
+        dbService.getCompanyLogos()
+      ]);
+      const [states, histories] = await Promise.all([
+        Promise.all(media.map(item => dbService.getMediaState(item.id))),
+        Promise.all(media.map(item => dbService.getHistoryForMedia(item.id)))
+      ]);
+      const localMap: Record<string, Array<{ exists: boolean }>> = {};
+      for (const file of allLocalFiles) {
+        if (!file.media_id) continue;
+        if (!localMap[file.media_id]) localMap[file.media_id] = [];
+        localMap[file.media_id].push({ exists: file.exists });
+      }
+      setMediaList(media);
+      setLocalFilesByMediaId(localMap);
+      void syncEngine.queryAllPeersAvailableMediaIds().then(ids => {
+        setRemoteAvailableIds(ids);
+      }).catch(() => {});
+      setCompanyLogos(loadedCompanyLogos);
+      setStateByMediaId(Object.fromEntries(states.map(state => [state.media_id, state])));
+      setScoreByMediaId(Object.fromEntries(media.map((item, index) => [item.id, histories[index][0]?.score])));
+      setHistoryByMediaId(Object.fromEntries(media.map((item, index) => [item.id, histories[index]])));
+      setLandscapeImageByMediaId(Object.fromEntries(media.map((item, index) => [
+        item.id,
+        item.type === 'TV Series'
+          ? getLastWatchedEpisodeArtwork(item, histories[index]).still || item.backdrop
+          : item.backdrop
+      ])));
+    } finally {
+      setIsLoading(false);
     }
-    setMediaList(media);
-    setLocalFilesByMediaId(localMap);
-    void syncEngine.queryAllPeersAvailableMediaIds().then(ids => {
-      setRemoteAvailableIds(ids);
-    }).catch(() => {});
-    setCompanyLogos(loadedCompanyLogos);
-    setStateByMediaId(Object.fromEntries(states.map(state => [state.media_id, state])));
-    setScoreByMediaId(Object.fromEntries(media.map((item, index) => [item.id, histories[index][0]?.score])));
-    setHistoryByMediaId(Object.fromEntries(media.map((item, index) => [item.id, histories[index]])));
-    setLandscapeImageByMediaId(Object.fromEntries(media.map((item, index) => [
-      item.id,
-      item.type === 'TV Series'
-        ? getLastWatchedEpisodeArtwork(item, histories[index]).still || item.backdrop
-        : item.backdrop
-    ])));
   };
+
+  useEffect(() => {
+    if (!isLoading) {
+      setShowSkeleton(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowSkeleton(true), 150);
+    return () => window.clearTimeout(timer);
+  }, [isLoading]);
   
 
   useEffect(() => {
@@ -806,8 +829,8 @@ useEffect(() => {
 
   const cardOrientation = typeFilter ? orientationByType[typeFilter] || 'portrait' : 'portrait';
   const useLandscapeCards = cardOrientation === 'landscape';
-  const cardWidth = getMediaCardWidth(cardOrientation);
-  const cardMaxWidth = getMediaCardMaxWidth(cardOrientation);
+  const cardWidth = getMediaCardWidth(cardOrientation, isTvMode);
+  const cardMaxWidth = getMediaCardMaxWidth(cardOrientation, isTvMode);
   const rowGap = typeof window !== 'undefined' && window.innerWidth >= 768
     ? 20
     : typeof window !== 'undefined' && window.innerWidth >= 640
@@ -816,15 +839,19 @@ useEffect(() => {
   const portraitGridColumnCount = getPortraitGridColumnCount(
     mediaGridWidth,
     rowGap,
-    typeof window !== 'undefined' ? window.innerWidth : 0
+    typeof window !== 'undefined' ? window.innerWidth : 0,
+    isTvMode
   );
   const renderGroupItems = (group: (typeof groupedItems)[number]) => {
+    const isUngrouped = !group.label;
+    const useCenteredPortraitFlex = !useLandscapeCards && isUngrouped;
+    const portraitFlexWidth = `calc((100% - ${(portraitGridColumnCount - 1) * rowGap}px) / ${portraitGridColumnCount})`;
     const cards = group.items.map(media => (
       <div
         key={`${group.key}:${media.id}`}
         className="min-w-0"
         style={{
-          flex: useLandscapeCards ? `1 1 ${cardWidth}` : undefined,
+          flex: useLandscapeCards ? `1 1 ${cardWidth}` : useCenteredPortraitFlex ? `0 0 ${portraitFlexWidth}` : undefined,
           maxWidth: useLandscapeCards
             ? `min(${cardMaxWidth}, calc(50% - 0.625rem))`
             : undefined
@@ -853,9 +880,13 @@ useEffect(() => {
     return (
       <div
         className={`mt-2 gap-2 sm:gap-4 md:gap-5 ${
-          useLandscapeCards ? 'flex flex-wrap justify-start' : 'grid'
+          useLandscapeCards
+            ? `flex flex-wrap ${isUngrouped ? 'justify-center' : 'justify-start'}`
+            : useCenteredPortraitFlex
+              ? 'flex flex-wrap justify-center'
+              : 'grid'
         }`}
-        style={useLandscapeCards
+        style={useLandscapeCards || useCenteredPortraitFlex
           ? undefined
           : { gridTemplateColumns: `repeat(${portraitGridColumnCount}, minmax(0, 1fr))` }}
       >
@@ -887,12 +918,36 @@ useEffect(() => {
     setSearchQuery('');
   };
 
+  useTvBackHandler(isTvMode && isAdvancedFiltersOpen, () => {
+    setIsAdvancedFiltersOpen(false);
+    return true;
+  });
+
+  const lastAutoFocusedFilterRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!isTvMode || isDetailsOpen || sortedItems.length === 0) return;
+    const filterKey = typeFilter || 'all';
+    if (lastAutoFocusedFilterRef.current === filterKey) return;
+    if (getActiveModalRoot()) return;
+    const activeEl = document.activeElement;
+    if (!activeEl || activeEl === document.body) {
+      lastAutoFocusedFilterRef.current = filterKey;
+      requestAnimationFrame(() => {
+        const firstCard = mediaGridRef.current?.querySelector<HTMLElement>('[data-card-media-id]');
+        focusElementSafely(firstCard, 'auto');
+      });
+    }
+  }, [isTvMode, isDetailsOpen, sortedItems.length, typeFilter]);
+
   return (
     <div
+      data-focus-zone="grid"
       className="p-4 sm:p-6 md:p-8 pb-24 md:pb-8 space-y-4 mx-auto max-w-none transition-all duration-300"
       style={{
         paddingLeft: pagePadding,
-        paddingTop: isDesktop?'': 'calc(env(safe-area-inset-top, 0px) + 12px)'
+        paddingRight: isTvMode ? 'var(--tv-safe-x, 40px)' : undefined,
+        paddingTop: isTvMode ? 'var(--tv-safe-y, 24px)' : (isDesktop ? '' : 'calc(env(safe-area-inset-top, 0px) + 12px)'),
+        paddingBottom: isTvMode ? 'calc(2rem + var(--tv-safe-y, 24px))' : undefined
       }}
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#1f222e] pb-4">
@@ -901,13 +956,12 @@ useEffect(() => {
           <p className="text-xs sm:text-sm text-gray-400 font-medium mt-1">{subtitle}</p>
         </div>
 
-        {(onAddNewMedia || typeFilter) && isDesktop && (
+        {(onAddNewMedia || typeFilter) && (isDesktop || isTvMode) && (
           <button
             onClick={() => {
               handleAddButtonClick();
-              navigator.vibrate(15);
-            }
-            }
+              if (!isTvMode && typeof navigator.vibrate === 'function') navigator.vibrate(15);
+            }}
             className="flex items-center justify-center gap-2 rounded-lg border border-[#E27D12]/40 bg-[#E27D12] px-3.5 py-2 text-sm font-semibold text-white shadow-sm shadow-black/20 transition-colors hover:bg-[#f08a1b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E27D12] cursor-pointer touch-target w-full sm:w-auto"
           >
             <Plus className="h-4 w-4" />
@@ -916,12 +970,12 @@ useEffect(() => {
         )}
       </div>
 
-      {(onAddNewMedia || typeFilter) && !isDesktop && (
+      {(onAddNewMedia || typeFilter) && !isDesktop && !isTvMode && (
         <button
           type="button"
           onClick={() => {
             handleAddButtonClick();
-            navigator.vibrate(15);
+            if (typeof navigator.vibrate === 'function') navigator.vibrate(15);
           }}
           aria-label="Add Entry"
           title="Add Entry"
@@ -991,6 +1045,8 @@ useEffect(() => {
                 />
                 <div
                   role="dialog"
+                  aria-modal={isTvMode ? 'true' : undefined}
+                  data-focus-zone={isTvMode ? 'modal' : undefined}
                   aria-label="Filters and organization"
                   className="fixed inset-x-0 bottom-0 z-50 max-h-[85dvh] overflow-y-auto rounded-t-2xl border-t border-white/10 bg-[#161822]/95 p-5 pb-[calc(4.5rem+var(--sab,0px))] shadow-2xl shadow-black/50 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:bottom-auto sm:mt-2 sm:max-h-[min(70vh,34rem)] sm:w-[min(38rem,calc(100vw-2rem))] sm:rounded-lg sm:border sm:border-[#343744] sm:bg-[#191a20] sm:p-4"
                   style={{
@@ -1209,53 +1265,102 @@ useEffect(() => {
 
         <div className="hidden flex-wrap items-center gap-2 border-t border-white/5 pt-2 sm:flex">
           <span className="mr-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-gray-500">Organize</span>
-          <label className="flex min-w-[8rem] flex-1 items-center gap-2 text-xs text-gray-500 sm:flex-none">
-            <span>Sort</span>
-            <select
-              aria-label="Sort by"
-              value={gridPreferences.sortBy}
-              onChange={event => updateGridPreferences(current => ({ ...current, sortBy: event.target.value as MediaGridSortField }))}
-              className="min-w-0 flex-1 rounded-md border border-[#30323a] bg-[#191a20] px-2 py-1.5 text-xs text-gray-200 focus:border-[#E27D12] focus:outline-none sm:w-36 sm:flex-none"
-            >
-              {SORT_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
-          </label>
-          <button
-            type="button"
-            onClick={() => updateGridPreferences(current => ({ ...current, sortDescending: !current.sortDescending }))}
-            aria-label={`Reverse sort order, currently ${gridPreferences.sortDescending ? 'descending' : 'ascending'}`}
-            title={`Sort ${gridPreferences.sortDescending ? 'descending' : 'ascending'}`}
-            className="rounded-md border border-[#30323a] bg-[#191a20] p-1.5 text-gray-300 transition-colors hover:border-[#E27D12]/60 hover:text-white"
-          >
-            <ArrowDownUp className="h-3.5 w-3.5 text-[#E27D12]" />
-          </button>
-          <label className="flex min-w-[8rem] flex-1 items-center gap-2 text-xs text-gray-500 sm:flex-none">
-            <span>Group</span>
-            <select
-              aria-label="Group by"
-              value={gridPreferences.groupBy}
-              onChange={event => updateGridPreferences(current => ({ ...current, groupBy: event.target.value as MediaGridGroupField }))}
-              className="min-w-0 flex-1 rounded-md border border-[#30323a] bg-[#191a20] px-2 py-1.5 text-xs text-gray-200 focus:border-[#E27D12] focus:outline-none sm:w-36 sm:flex-none"
-            >
-              {GROUP_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
-          </label>
-          {gridPreferences.groupBy !== 'none' && (
-            <button
-              type="button"
-              onClick={() => updateGridPreferences(current => ({ ...current, groupDescending: !current.groupDescending }))}
-              aria-label={`Reverse group order, currently ${gridPreferences.groupDescending ? 'descending' : 'ascending'}`}
-              title={`Groups ${gridPreferences.groupDescending ? 'descending' : 'ascending'}`}
-              className="flex items-center gap-1.5 rounded-md border border-[#30323a] bg-[#191a20] px-2 py-1.5 text-xs text-gray-300 transition-colors hover:border-[#E27D12]/60 hover:text-white"
-            >
-              <ArrowDownUp className="h-3.5 w-3.5 text-[#E27D12]" />
-              <span className="hidden sm:inline">{gridPreferences.groupDescending ? 'Groups ↓' : 'Groups ↑'}</span>
-            </button>
+          {isTvMode ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setTvPickerKind('sort')}
+                className="rounded-lg border border-[#30323a] bg-[#191a20] px-3 py-1.5 text-sm text-gray-200 hover:border-[#E27D12]/60 hover:text-white cursor-pointer"
+              >
+                Sort: {SORT_OPTIONS.find(o => o.value === gridPreferences.sortBy)?.label || gridPreferences.sortBy}
+              </button>
+              <button
+                type="button"
+                onClick={() => updateGridPreferences(current => ({ ...current, sortDescending: !current.sortDescending }))}
+                aria-label={`Reverse sort order, currently ${gridPreferences.sortDescending ? 'descending' : 'ascending'}`}
+                className="rounded-lg border border-[#30323a] bg-[#191a20] px-2.5 py-1.5 text-sm text-gray-300 hover:border-[#E27D12]/60 hover:text-white cursor-pointer flex items-center gap-1.5"
+              >
+                <ArrowDownUp className="h-4 w-4 text-[#E27D12]" />
+                <span>{gridPreferences.sortDescending ? 'Desc' : 'Asc'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTvPickerKind('group')}
+                className="rounded-lg border border-[#30323a] bg-[#191a20] px-3 py-1.5 text-sm text-gray-200 hover:border-[#E27D12]/60 hover:text-white cursor-pointer"
+              >
+                Group: {GROUP_OPTIONS.find(o => o.value === gridPreferences.groupBy)?.label || gridPreferences.groupBy}
+              </button>
+              {gridPreferences.groupBy !== 'none' && (
+                <button
+                  type="button"
+                  onClick={() => updateGridPreferences(current => ({ ...current, groupDescending: !current.groupDescending }))}
+                  className="flex items-center gap-1.5 rounded-lg border border-[#30323a] bg-[#191a20] px-3 py-1.5 text-sm text-gray-300 hover:border-[#E27D12]/60 hover:text-white cursor-pointer"
+                >
+                  <ArrowDownUp className="h-4 w-4 text-[#E27D12]" />
+                  <span>{gridPreferences.groupDescending ? 'Groups ↓' : 'Groups ↑'}</span>
+                </button>
+              )}
+              {typeFilter && (
+                <button
+                  type="button"
+                  onClick={() => setTvPickerKind('orientation')}
+                  className="ml-auto rounded-lg border border-[#30323a] bg-[#191a20] px-3 py-1.5 text-sm text-gray-200 hover:border-[#E27D12]/60 hover:text-white cursor-pointer"
+                >
+                  Cards: {cardOrientation === 'landscape' ? 'Landscape' : 'Portrait'}
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <label className="flex min-w-[8rem] flex-1 items-center gap-2 text-xs text-gray-500 sm:flex-none">
+                <span>Sort</span>
+                <select
+                  aria-label="Sort by"
+                  value={gridPreferences.sortBy}
+                  onChange={event => updateGridPreferences(current => ({ ...current, sortBy: event.target.value as MediaGridSortField }))}
+                  className="min-w-0 flex-1 rounded-md border border-[#30323a] bg-[#191a20] px-2 py-1.5 text-xs text-gray-200 focus:border-[#E27D12] focus:outline-none sm:w-36 sm:flex-none"
+                >
+                  {SORT_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+              </label>
+              <button
+                type="button"
+                onClick={() => updateGridPreferences(current => ({ ...current, sortDescending: !current.sortDescending }))}
+                aria-label={`Reverse sort order, currently ${gridPreferences.sortDescending ? 'descending' : 'ascending'}`}
+                title={`Sort ${gridPreferences.sortDescending ? 'descending' : 'ascending'}`}
+                className="rounded-md border border-[#30323a] bg-[#191a20] p-1.5 text-gray-300 transition-colors hover:border-[#E27D12]/60 hover:text-white"
+              >
+                <ArrowDownUp className="h-3.5 w-3.5 text-[#E27D12]" />
+              </button>
+              <label className="flex min-w-[8rem] flex-1 items-center gap-2 text-xs text-gray-500 sm:flex-none">
+                <span>Group</span>
+                <select
+                  aria-label="Group by"
+                  value={gridPreferences.groupBy}
+                  onChange={event => updateGridPreferences(current => ({ ...current, groupBy: event.target.value as MediaGridGroupField }))}
+                  className="min-w-0 flex-1 rounded-md border border-[#30323a] bg-[#191a20] px-2 py-1.5 text-xs text-gray-200 focus:border-[#E27D12] focus:outline-none sm:w-36 sm:flex-none"
+                >
+                  {GROUP_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+              </label>
+              {gridPreferences.groupBy !== 'none' && (
+                <button
+                  type="button"
+                  onClick={() => updateGridPreferences(current => ({ ...current, groupDescending: !current.groupDescending }))}
+                  aria-label={`Reverse group order, currently ${gridPreferences.groupDescending ? 'descending' : 'ascending'}`}
+                  title={`Groups ${gridPreferences.groupDescending ? 'descending' : 'ascending'}`}
+                  className="flex items-center gap-1.5 rounded-md border border-[#30323a] bg-[#191a20] px-2 py-1.5 text-xs text-gray-300 transition-colors hover:border-[#E27D12]/60 hover:text-white"
+                >
+                  <ArrowDownUp className="h-3.5 w-3.5 text-[#E27D12]" />
+                  <span className="hidden sm:inline">{gridPreferences.groupDescending ? 'Groups ↓' : 'Groups ↑'}</span>
+                </button>
+              )}
+              <CardDisplayMenu
+                orientation={typeFilter ? cardOrientation : undefined}
+                onOrientationChange={typeFilter ? orientation => setOrientationByType(current => ({ ...current, [typeFilter]: orientation })) : undefined}
+              />
+            </>
           )}
-          <CardDisplayMenu
-            orientation={typeFilter ? cardOrientation : undefined}
-            onOrientationChange={typeFilter ? orientation => setOrientationByType(current => ({ ...current, [typeFilter]: orientation })) : undefined}
-          />
         </div>
       </div>
 
@@ -1279,7 +1384,21 @@ useEffect(() => {
       )}
 
       {/* Grid */}
-      {sortedItems.length === 0 ? (
+      {isLoading && showSkeleton && mediaList.length === 0 ? (
+        <div
+          className={`grid gap-4 ${useLandscapeCards ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4' : ''}`}
+          style={useLandscapeCards ? undefined : { gridTemplateColumns: `repeat(${portraitGridColumnCount}, minmax(0, 1fr))` }}
+          aria-busy="true"
+          aria-label="Loading media grid"
+        >
+          {Array.from({ length: 12 }).map((_, idx) => (
+            <div
+              key={idx}
+              className={`${useLandscapeCards ? 'aspect-video' : 'aspect-[2/3]'} rounded-xl bg-white/[0.05] animate-pulse`}
+            />
+          ))}
+        </div>
+      ) : sortedItems.length === 0 && !isLoading ? (
       <div className="p-8 sm:p-12 text-center text-gray-400 bg-[#14161f] rounded-xl border border-[#232736]">
         <p className="text-sm sm:text-base font-medium">No media found matching your filter criteria.</p>
       </div>
@@ -1335,7 +1454,40 @@ useEffect(() => {
           isOpen={isAddModalOpen}
           onClose={() => setIsAddModalOpen(false)}
           onMediaAdded={() => refreshList()}
+          onOpenIntegrations={onOpenIntegrations}
           isCollapsed={isCollapsed}
+        />
+      )}
+
+      <TvSelectModal
+        isOpen={tvPickerKind === 'sort'}
+        title="Sort Library By"
+        options={SORT_OPTIONS}
+        value={gridPreferences.sortBy}
+        onSelect={value => updateGridPreferences(current => ({ ...current, sortBy: value }))}
+        onClose={() => setTvPickerKind(null)}
+      />
+
+      <TvSelectModal
+        isOpen={tvPickerKind === 'group'}
+        title="Group Library By"
+        options={GROUP_OPTIONS}
+        value={gridPreferences.groupBy}
+        onSelect={value => updateGridPreferences(current => ({ ...current, groupBy: value }))}
+        onClose={() => setTvPickerKind(null)}
+      />
+
+      {typeFilter && (
+        <TvSelectModal
+          isOpen={tvPickerKind === 'orientation'}
+          title="Card Orientation"
+          options={[
+            { value: 'portrait', label: 'Portrait' },
+            { value: 'landscape', label: 'Landscape' },
+          ]}
+          value={cardOrientation}
+          onSelect={orientation => setOrientationByType(current => ({ ...current, [typeFilter]: orientation }))}
+          onClose={() => setTvPickerKind(null)}
         />
       )}
     </div>

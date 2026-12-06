@@ -1,3 +1,5 @@
+import type { RemoteSubtitleInfo } from '../sync/types';
+
 export interface SubtitleTrack {
   id: string;
   label: string;
@@ -127,6 +129,34 @@ export class SubtitleService {
       language: 'und',
       url,
       custom: true
+    };
+  }
+
+  /**
+   * Loads a remote HTTP-streamed subtitle (e.g. from a paired LAN peer)
+   * into a SubtitleTrack usable by the HTML5 player.
+   */
+  public async loadRemoteSubtitleTrack(sub: RemoteSubtitleInfo): Promise<SubtitleTrack> {
+    if (!sub.streamUrl) {
+      throw new Error(`Missing streamUrl for remote subtitle "${sub.filename}".`);
+    }
+    const extension = sub.extension?.toLowerCase() || sub.filename.split('.').pop()?.toLowerCase() || '';
+    let url = sub.streamUrl;
+    if (extension === 'srt') {
+      const response = await fetch(sub.streamUrl);
+      if (!response.ok) {
+        throw new Error(`Could not load remote subtitle "${sub.filename}" (${response.status}).`);
+      }
+      const vtt = this.convertSrtToVtt(await response.text());
+      url = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
+    }
+
+    return {
+      id: sub.streamUrl,
+      label: sub.label || `${sub.filename} (Remote)`,
+      language: 'und',
+      url,
+      custom: Boolean(sub.custom),
     };
   }
 }

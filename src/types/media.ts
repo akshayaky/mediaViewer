@@ -1,3 +1,5 @@
+import type { RemoteSubtitleInfo } from '../sync/types';
+
 export type MediaType = 'Film' | 'TV Series' | 'VideoGame';
 
 export type MediaStatus = 'Finished' | 'Watched Episode' | 'Currently' | 'Abandoned' | 'Planned' | 'Paused';
@@ -107,6 +109,7 @@ export interface LocalFile {
   season?: number;
   episode?: number;
   end_episode?: number;
+  remote_subtitles?: RemoteSubtitleInfo[];
 }
 
 export interface Availability {
@@ -213,7 +216,12 @@ export interface AppSettings {
   auto_skip_recap?: boolean;
   extension_api_token?: string;
   extension_api_port?: number;
+  tv_mode?: TvModePreference;
+  tv_overscan_padding?: number;
+  tv_fullscreen_on_desktop?: boolean;
 }
+
+export type TvModePreference = 'auto' | 'on' | 'off';
 
 export interface SkipSegmentBounds {
   start: number;

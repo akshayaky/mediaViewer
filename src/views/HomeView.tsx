@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Film, Gamepad2, KeyRound, Tv } from 'lucide-react';
 import { HeroShowcase } from '../components/HeroShowcase';
 import { MediaRail } from '../components/MediaRail';
-import { Media, MediaCardOrientation, MediaHistory, MediaState, SelectMediaOptions } from '../types/media';
+import { AddMediaModal } from '../components/AddMediaModal';
+import { Media, MediaCardOrientation, MediaHistory, MediaState, MediaType, SelectMediaOptions } from '../types/media';
 import { dbService } from '../services/DatabaseService';
 import { animateAccentTransition, getAccentRgb, parseColor } from '../helper/mediaDetailTheme';
 import { useDominantColor } from '../helper/useDominantColour';
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
+import { useTvMode } from '../tv/TvModeContext';
+import { focusElementSafely, getActiveModalRoot } from '../tv/spatialNavigation';
 
 interface HeroCandidate {
   media: Media;
@@ -117,6 +121,7 @@ interface HomeViewProps {
     }
   ) => void;
   onAccentColorChange: (color?: string) => void;
+  onOpenIntegrations?: () => void;
   isCollapsed?: boolean;
   isDetailsOpen?: boolean;
 }
@@ -125,9 +130,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
    onSelectMedia,
    onPlayMedia,
    onAccentColorChange,
+   onOpenIntegrations,
    isCollapsed,
    isDetailsOpen
   }) => {
+  const { isTvMode } = useTvMode();
   const { pagePadding } = useSidebarPadding(isCollapsed);
   const [heroData, setHeroData] = useState<{
     media: Media[];
@@ -137,6 +144,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
     loaded: boolean;
     loadError: boolean;
   }>({ media: [], history: [], states: [], hasMedia: false, loaded: false, loadError: false });
+  const [showSkeleton, setShowSkeleton] = useState(false);
+  const [apiKeyStatus, setApiKeyStatus] = useState<{ loaded: boolean; hasTmdb: boolean; hasGameKeys: boolean }>({
+    loaded: false,
+    hasTmdb: false,
+    hasGameKeys: false,
+  });
+  const [addModalType, setAddModalType] = useState<MediaType | null>(null);
   const [libraryRevision, setLibraryRevision] = useState(0);
   const [cardOrientationByType, setCardOrientationByType] = useState<Partial<Record<Media['type'], MediaCardOrientation>>>({});
 
@@ -153,9 +167,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
     dbService.getSettings().then(settings => {
       if (!isMounted) return;
       setCardOrientationByType(settings.ui_preferences?.card_orientation_by_type || {});
+      setApiKeyStatus({
+        loaded: true,
+        hasTmdb: Boolean(settings.tmdb_api_key?.trim()),
+        hasGameKeys: Boolean(
+          (settings.twitch_client_id?.trim() && settings.twitch_client_secret?.trim()) ||
+          settings.rawg_api_key?.trim()
+        ),
+      });
     }).catch(error => console.error('Failed to load home card preferences:', error));
     return () => { isMounted = false; };
-  }, []);
+  }, [libraryRevision]);
+
+  useEffect(() => {
+    if (heroData.loaded) {
+      setShowSkeleton(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowSkeleton(true), 150);
+    return () => window.clearTimeout(timer);
+  }, [heroData.loaded]);
 
   useEffect(() => {
     let isMounted = true;
@@ -263,10 +294,144 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return animateAccentTransition(heroAccentColor, onAccentColorChange);
   }, [activeHero, dominantColor, heroAccentColor, onAccentColorChange]);
 
-  if (heroData.loaded && !heroData.hasMedia && !heroData.loadError) {
+  const hasAutoFocusedHeroRef = useRef(false);
+  useEffect(() => {
+    if (!isTvMode || isDetailsOpen || hasAutoFocusedHeroRef.current) return;
+    if (!activeHero && !(heroData.loaded && !heroData.hasMedia)) return;
+    if (getActiveModalRoot()) return;
+    const activeEl = document.activeElement;
+    if (!activeEl || activeEl === document.body) {
+      hasAutoFocusedHeroRef.current = true;
+      requestAnimationFrame(() => {
+        const heroBtn = document.querySelector<HTMLElement>('[data-focus-zone="hero"] [data-tv-autofocus="true"]');
+        focusElementSafely(heroBtn, 'auto');
+      });
+    }
+  }, [activeHero, heroData.hasMedia, heroData.loaded, isDetailsOpen, isTvMode]);
+
+  if (!heroData.loaded && showSkeleton) {
     return (
-      <div className="p-8 text-center text-gray-400">
-        <p>No media found in library.</p>
+      <div
+        className="min-h-full space-y-8 px-4 sm:px-8 py-6"
+        style={{
+          paddingLeft: pagePadding,
+          paddingRight: isTvMode ? 'var(--tv-safe-x, 40px)' : undefined,
+        }}
+        aria-busy="true"
+        aria-label="Loading home library"
+      >
+        <div className="h-[42vh] min-h-[300px] max-h-[500px] w-full rounded-2xl bg-white/[0.05] animate-pulse" />
+        {[0, 1].map(row => (
+          <div key={row} className="space-y-3">
+            <div className="h-5 w-48 rounded-md bg-white/[0.07] animate-pulse" />
+            <div className="flex gap-4 overflow-hidden">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="shrink-0 w-[160px] sm:w-[190px] aspect-[2/3] rounded-xl bg-white/[0.05] animate-pulse"
+                />
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (heroData.loaded && !heroData.hasMedia && !heroData.loadError) {
+    const hasAnyKeys = apiKeyStatus.hasTmdb || apiKeyStatus.hasGameKeys;
+    let assignedAutofocus = false;
+    const nextAutofocus = () => {
+      if (assignedAutofocus) return undefined;
+      assignedAutofocus = true;
+      return 'true';
+    };
+
+    return (
+      <div
+        className="min-h-full flex items-center justify-center p-6 sm:p-10"
+        style={{
+          paddingLeft: pagePadding,
+          paddingRight: isTvMode ? 'var(--tv-safe-x, 40px)' : undefined,
+        }}
+      >
+        <div
+          data-focus-zone="hero"
+          className="w-full max-w-2xl rounded-2xl border border-white/10 bg-[#141722]/85 p-8 text-center shadow-2xl space-y-6"
+        >
+          <div className="space-y-2">
+            <h2 className="text-2xl font-bold text-white">Your library is empty</h2>
+            <p className="text-sm text-gray-400">
+              {hasAnyKeys
+                ? 'Start building your collection by adding a movie, TV show, or game.'
+                : 'Connect your metadata API keys in Settings → Integrations to search and add movies, TV shows, or games.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            {apiKeyStatus.hasTmdb && (
+              <>
+                <button
+                  type="button"
+                  data-tv-autofocus={nextAutofocus()}
+                  onClick={() => setAddModalType('Film')}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#E27D12] hover:bg-[#f08b22] px-5 py-3 text-sm font-semibold text-white shadow-lg transition-colors cursor-pointer"
+                >
+                  <Film className="w-4 h-4" />
+                  <span>Add Movie</span>
+                </button>
+                <button
+                  type="button"
+                  data-tv-autofocus={nextAutofocus()}
+                  onClick={() => setAddModalType('TV Series')}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#1e2231] hover:bg-[#272c3f] border border-white/15 px-5 py-3 text-sm font-semibold text-white shadow-lg transition-colors cursor-pointer"
+                >
+                  <Tv className="w-4 h-4 text-sky-400" />
+                  <span>Add TV Show</span>
+                </button>
+              </>
+            )}
+
+            {apiKeyStatus.hasGameKeys && (
+              <button
+                type="button"
+                data-tv-autofocus={nextAutofocus()}
+                onClick={() => setAddModalType('VideoGame')}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#1e2231] hover:bg-[#272c3f] border border-white/15 px-5 py-3 text-sm font-semibold text-white shadow-lg transition-colors cursor-pointer"
+              >
+                <Gamepad2 className="w-4 h-4 text-purple-400" />
+                <span>Add Game</span>
+              </button>
+            )}
+
+            {(!hasAnyKeys || !apiKeyStatus.hasTmdb || !apiKeyStatus.hasGameKeys) && onOpenIntegrations && (
+              <button
+                type="button"
+                data-tv-autofocus={nextAutofocus()}
+                onClick={onOpenIntegrations}
+                className={`inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold transition-colors cursor-pointer ${
+                  hasAnyKeys
+                    ? 'bg-white/5 hover:bg-white/10 border border-white/15 text-gray-200'
+                    : 'bg-[#E27D12] hover:bg-[#f08b22] text-white shadow-lg'
+                }`}
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>Setup API Keys</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {addModalType && (
+          <AddMediaModal
+            type={addModalType}
+            isOpen={addModalType !== null}
+            onClose={() => setAddModalType(null)}
+            onMediaAdded={() => setLibraryRevision(r => r + 1)}
+            onOpenIntegrations={onOpenIntegrations}
+            isCollapsed={isCollapsed}
+          />
+        )}
       </div>
     );
   }
@@ -301,7 +466,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
       <div
         className="space-y-6 px-4 sm:px-8 pb-24 md:pb-8 transition-all duration-300"
         style={{
-          paddingLeft: pagePadding
+          paddingLeft: pagePadding,
+          paddingRight: isTvMode ? 'var(--tv-safe-x, 40px)' : undefined,
+          paddingBottom: isTvMode ? 'calc(2rem + var(--tv-safe-y, 24px))' : undefined
         }}
       >
         <MediaRail

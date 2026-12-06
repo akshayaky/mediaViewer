@@ -16,6 +16,8 @@ import {
   RemotePeerAvailability,
 } from '../sync/types';
 import { LocalFile } from '../types/media';
+import { useTvBackHandler } from '../tv/useTvNavigation';
+import { focusElementSafely, popFocusSnapshot, pushFocusSnapshot } from '../tv/spatialNavigation';
 
 interface PlayOnDeviceModalProps {
   isOpen: boolean;
@@ -109,13 +111,27 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
     }
   }, [hasLocalFile, peersWithFile]);
 
+  useTvBackHandler(isOpen, () => {
+    onClose();
+    return true;
+  });
+
   useEffect(() => {
     if (!isOpen) return;
+    pushFocusSnapshot();
+    const timer = setTimeout(() => {
+      const target = document.querySelector<HTMLElement>('[aria-label="Play On Device"] button');
+      focusElementSafely(target, 'auto');
+    }, 30);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+      requestAnimationFrame(() => popFocusSnapshot());
+    };
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
@@ -258,6 +274,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
       className="fixed inset-0 z-[60] flex flex-col justify-end sidebar:items-center sidebar:justify-center sidebar:p-4"
       role="dialog"
       aria-modal="true"
+      data-focus-zone="modal"
       aria-label="Play On Device"
     >
       {/* Backdrop */}

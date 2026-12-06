@@ -4,6 +4,7 @@ import {
   MediaHistory,
   MediaState,
   LocalFile,
+  SubtitleStyleSettings,
   Availability,
   NotionRawRecord,
   AppSettings,
@@ -318,6 +319,9 @@ export class DatabaseService {
     await this.addColumnIfNotExists('local_file', 'end_episode', 'INTEGER');
     await this.addColumnIfNotExists('local_file', 'parsed_title', 'TEXT');
     await this.addColumnIfNotExists('local_file', 'parsed_year', 'INTEGER');
+    await this.addColumnIfNotExists('local_file', 'preferred_subtitle_id', 'TEXT');
+    await this.addColumnIfNotExists('local_file', 'preferred_audio_track_id', 'TEXT');
+    await this.addColumnIfNotExists('local_file', 'preferred_subtitle_style', 'TEXT');
     await this.addColumnIfNotExists('media_skip_segments', 'recap_start', 'REAL');
     await this.addColumnIfNotExists('media_skip_segments', 'recap_end', 'REAL');
 
@@ -1253,6 +1257,84 @@ export class DatabaseService {
   public async linkLocalFileToMedia(file_id: string, media_id: string): Promise<void> {
     if (!this.db) return;
     await this.db.execute('UPDATE local_file SET media_id = ? WHERE id = ?', [media_id, file_id]);
+  }
+
+  public async updateLocalFilePath(file_id: string, newPath: string): Promise<void> {
+    if (!this.db) return;
+    const trimmedPath = newPath.trim();
+    if (!trimmedPath) return;
+    const filename = trimmedPath.split(/\\|\//).pop() || trimmedPath;
+    const ext = filename.includes('.') ? `.${filename.split('.').pop()!.toLowerCase()}` : '';
+    const now = new Date().toISOString();
+    await this.db.execute(
+      `UPDATE local_file SET path = ?, filename = ?, extension = ?, launch_info = ?, last_seen_at = ?, file_exists = 1 WHERE id = ?`,
+      [trimmedPath, filename, ext, trimmedPath, now, file_id]
+    );
+  }
+
+  public async deleteLocalFile(file_id: string): Promise<void> {
+    if (!this.db) return;
+    await this.db.execute('DELETE FROM local_file WHERE id = ?', [file_id]);
+  }
+
+  public async getLocalFilePlaybackPreferences(localFileId: string): Promise<{
+    subtitleId?: string;
+    audioTrackId?: string;
+    subtitleStyle?: SubtitleStyleSettings;
+  }> {
+    if (!this.db || !localFileId) return {};
+    const rows = await this.db.select<Record<string, any>[]>(
+      'SELECT preferred_subtitle_id, preferred_audio_track_id, preferred_subtitle_style FROM local_file WHERE id = ?',
+      [localFileId]
+    );
+    const row = rows[0];
+    if (!row) return {};
+    let parsedStyle: SubtitleStyleSettings | undefined;
+    if (typeof row.preferred_subtitle_style === 'string' && row.preferred_subtitle_style.trim()) {
+      try {
+        parsedStyle = JSON.parse(row.preferred_subtitle_style) as SubtitleStyleSettings;
+      } catch {
+        parsedStyle = undefined;
+      }
+    }
+    return {
+      subtitleId: typeof row.preferred_subtitle_id === 'string' ? row.preferred_subtitle_id : undefined,
+      audioTrackId: typeof row.preferred_audio_track_id === 'string' ? row.preferred_audio_track_id : undefined,
+      subtitleStyle: parsedStyle
+    };
+  }
+
+  public async saveLocalFilePlaybackPreferences(
+    localFileId: string,
+    prefs: {
+      subtitleId?: string;
+      audioTrackId?: string;
+      subtitleStyle?: SubtitleStyleSettings;
+    }
+  ): Promise<void> {
+    if (!this.db || !localFileId) return;
+    const setClauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (prefs.subtitleId !== undefined) {
+      setClauses.push('preferred_subtitle_id = ?');
+      params.push(prefs.subtitleId);
+    }
+    if (prefs.audioTrackId !== undefined) {
+      setClauses.push('preferred_audio_track_id = ?');
+      params.push(prefs.audioTrackId);
+    }
+    if (prefs.subtitleStyle !== undefined) {
+      setClauses.push('preferred_subtitle_style = ?');
+      params.push(JSON.stringify(prefs.subtitleStyle));
+    }
+
+    if (setClauses.length === 0) return;
+    params.push(localFileId);
+    await this.db.execute(
+      `UPDATE local_file SET ${setClauses.join(', ')} WHERE id = ?`,
+      params
+    );
   }
 
   public async updateLocalFileAssociation(

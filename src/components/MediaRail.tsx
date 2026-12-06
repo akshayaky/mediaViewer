@@ -5,6 +5,7 @@ import { getLastWatchedEpisodeArtwork } from '../helper/episodeProgress';
 import { getMediaCardWidth } from '../helper/mediaCardSizing';
 import { HorizontalDragScroll } from './HorizontalDragScroll';
 import { MediaCard } from './MediaCard';
+import { useTvMode } from '../tv/TvModeContext';
 
 const PAGE_SIZE = 12;
 
@@ -35,6 +36,7 @@ export const MediaRail: React.FC<MediaRailProps> = ({
   onPreviewEnd,
   revision = 0
 }) => {
+  const { isTvMode } = useTvMode();
   const sectionRef = useRef<HTMLElement>(null);
   const entriesRef = useRef<HomeRailPage['entries']>([]);
   const loadingRef = useRef(false);
@@ -175,9 +177,10 @@ export const MediaRail: React.FC<MediaRailProps> = ({
         <HorizontalDragScroll
           ref={scrollRef}
           onScroll={handleScroll}
-          className="flex space-x-4 overflow-x-auto pb-4 pt-1 px-1 scrollbar-none"
+          dataFocusZone="rail"
+          className={`flex ${isTvMode ? 'space-x-5 py-3 px-2' : 'space-x-4 pb-4 pt-1 px-1'} overflow-x-auto scrollbar-none`}
         >
-          {entries.map(({ media, state, history }) => {
+          {entries.map(({ media, state, history }, index) => {
             const orientation = cardOrientation || cardOrientationByType[media.type] || 'portrait';
             const landscape = forceLandscape || orientation === 'landscape';
             const lastEpisodeStill = getLastWatchedEpisodeArtwork(media, history).still;
@@ -188,7 +191,12 @@ export const MediaRail: React.FC<MediaRailProps> = ({
               <div
                 key={media.id}
                 className="shrink-0"
-                style={{ width: getMediaCardWidth(landscape ? 'landscape' : 'portrait') }}
+                style={{ width: getMediaCardWidth(landscape ? 'landscape' : 'portrait', isTvMode) }}
+                onFocusCapture={() => {
+                  if (index >= entries.length - 4 && hasMoreRef.current) {
+                    void loadNextPage();
+                  }
+                }}
               >
                 <MediaCard
                   media={media}

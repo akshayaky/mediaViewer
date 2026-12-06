@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 
 export function useDominantColor(imageSrc?: string | null) {
@@ -82,6 +83,85 @@ export function useDominantColor(imageSrc?: string | null) {
   }, [imageSrc]);
 
   return rgb;
+}
+
+/**
+ * Samples average relative luminance (0..1) of non-transparent pixels in a logo image
+ * using an offscreen canvas so very dark logos can receive a light outer glow.
+ */
+export function useLogoLuminance(imageSrc?: string | null): { isDarkLogo: boolean } {
+  const [isDarkLogo, setIsDarkLogo] = useState(false);
+
+  useEffect(() => {
+    if (!imageSrc) {
+      setIsDarkLogo(false);
+      return;
+    }
+
+    let cancelled = false;
+    let objectUrl = "";
+
+    const sampleLuminance = async () => {
+      try {
+        const fetcher = isTauri() ? tauriFetch : fetch;
+        const response = await fetcher(imageSrc);
+        if (!response.ok) {
+          throw new Error(`Logo request failed: ${response.status}`);
+        }
+
+        const blob = await response.blob();
+        objectUrl = URL.createObjectURL(blob);
+
+        const img = new Image();
+        img.onload = () => {
+          if (cancelled) return;
+          const canvas = document.createElement("canvas");
+          canvas.width = 48;
+          canvas.height = 48;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return;
+
+          ctx.drawImage(img, 0, 0, 48, 48);
+          const pixels = ctx.getImageData(0, 0, 48, 48).data;
+
+          let luminanceSum = 0;
+          let count = 0;
+
+          for (let i = 0; i < pixels.length; i += 4) {
+            const alpha = pixels[i + 3];
+            if (alpha < 32) continue;
+
+            const r = pixels[i] / 255;
+            const g = pixels[i + 1] / 255;
+            const b = pixels[i + 2] / 255;
+            luminanceSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            count++;
+          }
+
+          if (!cancelled) {
+            setIsDarkLogo(count > 0 ? luminanceSum / count < 0.22 : false);
+          }
+        };
+
+        img.onerror = () => {
+          if (!cancelled) setIsDarkLogo(false);
+        };
+
+        img.src = objectUrl;
+      } catch {
+        if (!cancelled) setIsDarkLogo(false);
+      }
+    };
+
+    void sampleLuminance();
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [imageSrc]);
+
+  return { isDarkLogo };
 }
 
 type RGB = [number, number, number];

@@ -151,7 +151,7 @@ fn handle_connection(stream: &mut TcpStream) {
         return;
     };
 
-    let (mut file, file_len, mime_type) = if file_path.starts_with("content://") {
+    let (mut file, file_len, mime_type, is_subtitle_file, subtitle_filename) = if file_path.starts_with("content://") {
         #[cfg(target_os = "android")]
         {
             use tauri_plugin_android_fs::AndroidFsExt;
@@ -179,7 +179,7 @@ fn handle_connection(stream: &mut TcpStream) {
                 }
             };
             let mime = app.android_fs().get_mime_type(&uri).unwrap_or_else(|_| "video/mp4".to_string());
-            (file, len, mime)
+            (file, len, mime, false, String::new())
         }
         #[cfg(not(target_os = "android"))]
         {
@@ -215,6 +215,12 @@ fn handle_connection(stream: &mut TcpStream) {
             _ => "application/octet-stream",
         }.to_string();
 
+        let filename = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(if is_sub { "subtitle.srt" } else { "video.mp4" })
+            .replace('"', "");
+
         let file = match File::open(path) {
             Ok(f) => f,
             Err(_) => {
@@ -228,7 +234,13 @@ fn handle_connection(stream: &mut TcpStream) {
             Err(_) => 0,
         };
 
-        (file, len, mime)
+        (file, len, mime, is_sub, filename)
+    };
+
+    let extra_disposition = if is_subtitle_file && !subtitle_filename.is_empty() {
+        format!("Content-Disposition: inline; filename=\"{}\"\r\n", subtitle_filename)
+    } else {
+        String::new()
     };
 
     // Check for Range header
@@ -252,8 +264,9 @@ fn handle_connection(stream: &mut TcpStream) {
                  Content-Range: bytes {}-{}/{}\r\n\
                  Accept-Ranges: bytes\r\n\
                  Access-Control-Allow-Origin: *\r\n\
+                 {}\
                  Connection: close\r\n\r\n",
-                mime_type, chunk_size, start, end, file_len
+                mime_type, chunk_size, start, end, file_len, extra_disposition
             );
 
             if stream.write_all(response_headers.as_bytes()).is_err() {
@@ -286,8 +299,9 @@ fn handle_connection(stream: &mut TcpStream) {
          Content-Length: {}\r\n\
          Accept-Ranges: bytes\r\n\
          Access-Control-Allow-Origin: *\r\n\
+         {}\
          Connection: close\r\n\r\n",
-        mime_type, file_len
+        mime_type, file_len, extra_disposition
     );
 
     if stream.write_all(response_headers.as_bytes()).is_err() {

@@ -8,6 +8,8 @@ import { dbService } from '../services/DatabaseService';
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
 import { searchMediaMetadata } from '../services/MediaSearchService';
 import { getModalTheme } from '../helper/mediaDetailTheme';
+import { useTvBackHandler } from '../tv/useTvNavigation';
+import { popFocusSnapshot, pushFocusSnapshot } from '../tv/spatialNavigation';
 
 interface BackdropPickerModalProps {
   media: Media;
@@ -43,6 +45,19 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [quality, setQuality] = useState<QualityLevel>('veryHigh'); // default to high
+
+  useTvBackHandler(isOpen, () => {
+    onClose();
+    return true;
+  });
+
+  useEffect(() => {
+    if (!isOpen) return;
+    pushFocusSnapshot();
+    return () => {
+      requestAnimationFrame(() => popFocusSnapshot());
+    };
+  }, [isOpen]);
   const { isDesktop, pagePadding} = useSidebarPadding(isCollapsed, sidebarHideEnabled);
   const bottomPaddingForMobile = `5rem`;
 
@@ -213,7 +228,11 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
   const modalTheme = getModalTheme(accentColor);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+    <div
+      role="dialog"
+      aria-modal="true"
+      data-focus-zone="modal"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
       style={{ 
         paddingLeft: pagePadding,
         paddingBottom: isDesktop? undefined: bottomPaddingForMobile

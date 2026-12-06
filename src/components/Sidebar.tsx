@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { dbService } from '../services/DatabaseService';
 import { getSidebarAccentColors } from '../helper/mediaDetailTheme';
+import { useTvMode } from '../tv/TvModeContext';
 
 export type NavTab = 'home' | 'movies' | 'tv' | 'games' | 'history' | 'inbox' | 'settings';
 
@@ -36,9 +37,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   accentColor,
   onOpenUniversalSearch
 }) => {
+  const { isTvMode } = useTvMode();
   const [unmatchedCount, setUnmatchedCount] = useState(0);
   const [isMoreSheetOpen, setIsMoreSheetOpen] = useState(false);
+  const [isTvSidebarFocused, setIsTvSidebarFocused] = useState(false);
   const accentColors = accentColor ? getSidebarAccentColors(accentColor) : null;
+  const effectiveCollapsed = isTvMode ? !isTvSidebarFocused : isCollapsed;
 
   useEffect(() => {
     let isMounted = true;
@@ -89,7 +93,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'settings' as NavTab, label: 'Settings', icon: Settings }
   ];
 
-  const allNavItems = [...primaryNavItems, ...secondaryNavItems];
+  const allNavItems: Array<{ id: NavTab | 'search'; label: string; icon: React.ElementType; badge?: number }> = isTvMode
+    ? [
+        ...primaryNavItems,
+        { id: 'search', label: 'Search', icon: Search },
+        ...secondaryNavItems
+      ]
+    : [...primaryNavItems, ...secondaryNavItems];
 
   const handleMobileTabSelect = (tab: NavTab) => {
     onSelectTab(tab);
@@ -110,12 +120,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <>
-      {/* Desktop Sidebar (>= 900px) */}
+      {/* Desktop & TV Sidebar (>= 900px or TV Mode) */}
       <aside
         data-media-sidebar
-        className={`hidden sidebar:flex fixed inset-y-0 left-0 flex-col justify-between select-none z-40 transition-[width] duration-500
+        data-focus-zone="sidebar"
+        onFocusCapture={() => {
+          if (isTvMode) setIsTvSidebarFocused(true);
+        }}
+        onBlurCapture={event => {
+          if (isTvMode && !event.currentTarget.contains(event.relatedTarget as Node)) {
+            setIsTvSidebarFocused(false);
+          }
+        }}
+        className={`${isTvMode ? 'flex' : 'hidden sidebar:flex'} fixed inset-y-0 left-0 flex-col justify-between select-none z-40 transition-[width] duration-500
           ease-[cubic-bezier(0.16,1,0.3,1)] ${
-          isCollapsed ? 'w-20' : 'w-64'
+          effectiveCollapsed ? 'w-20' : 'w-64'
         } ${accentColors ? '' : 'bg-[#111319]/80 backdrop-blur-xl'} ${
           // Hide sidebar when in detail view unless hovered
           'mdv-sidebar-detail-hidden'
@@ -123,6 +142,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           style={sidebarSurfaceStyle}
         >
          {/* Collapse Toggle Button */}
+         {!isTvMode && (
          <button
            onClick={() => setIsCollapsed(!isCollapsed)}
            data-tauri-drag-region="false"
@@ -148,10 +168,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
              <ChevronLeft className="w-3 h-3" />
            )}
          </button>
+         )}
 
          <div className="flex flex-col h-full">
            {/* App Title Header */}
-           <div className={`p-4 flex items-center border-b border-white/5 transition-all duration-300 ${isCollapsed ? 'justify-center' :
+           <div className={`p-4 flex items-center border-b border-white/5 transition-all duration-300 ${effectiveCollapsed ? 'justify-center' :
  'space-x-3 p-6'}`}>
              <div
                className={`w-10 h-10 min-w-10 rounded-xl flex items-center justify-center shadow-lg ring-1 ring-white/20 transition-transform
@@ -161,7 +182,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
              </div>
 
-             {!isCollapsed && (
+             {!effectiveCollapsed && (
                <div className="animate-in fade-in slide-in-from-left-2 duration-500 fill-mode-forwards">
                  <h1
                    className="font-semibold text-lg text-white tracking-tight leading-tight whitespace-nowrap"
@@ -183,16 +204,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
            <nav className="p-3 space-y-1.5 flex-1 overflow-y-auto overflow-x-hidden scrollbar-hide">
             {allNavItems.map(item => {
               const Icon = item.icon;
-              const isActive = activeTab === item.id;
+              const isActive = item.id !== 'search' && activeTab === item.id;
               const hasBadge = item.badge !== undefined && item.badge > 0;
 
               return (
                 <button
                   key={item.id}
-                  onClick={() => onSelectTab(item.id)}
-                  title={isCollapsed ? item.label : undefined}
-                  className={`group relative w-full flex items-center rounded-xl text-sm font-medium transition-all duration-300 cursor-pointer ${
-                    isCollapsed ? 'justify-center p-3' : 'justify-between px-4 py-2.5'
+                  onClick={event => {
+                    if (item.id === 'search') {
+                      onOpenUniversalSearch();
+                    } else {
+                      if (isTvMode) {
+                        setIsTvSidebarFocused(false);
+                        event.currentTarget.blur();
+                      }
+                      onSelectTab(item.id);
+                    }
+                  }}
+                  aria-current={isActive ? 'page' : undefined}
+                  title={effectiveCollapsed ? item.label : undefined}
+                  className={`group relative w-full flex items-center rounded-xl ${isTvMode ? 'text-base py-3' : 'text-sm'} font-medium transition-all duration-300 cursor-pointer ${
+                    effectiveCollapsed ? 'justify-center p-3' : 'justify-between px-4 py-2.5'
                   } ${
                     isActive
                       ? 'text-white ring-1 ring-white/10 shadow-[0_4px_12px_rgba(0,0,0,0.2),inset_0_0_0_1px_rgba(255,255,255,0.1)]'
@@ -206,7 +238,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }}
                 >
                   {/* Icon & Label Container */}
-                  <div className={`flex items-center ${isCollapsed ? 'relative' : 'space-x-3.5'}`}>
+                  <div className={`flex items-center ${effectiveCollapsed ? 'relative' : 'space-x-3.5'}`}>
                     <Icon
                       className={`w-5 h-5 min-w-5 transition-colors duration-300 ${
                         isActive
@@ -219,7 +251,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     />
                     
                     {/* Collapsed Badge (Overlays the top-right of the icon) */}
-                    {isCollapsed && hasBadge && item.badge != undefined && (
+                    {effectiveCollapsed && hasBadge && item.badge != undefined && (
                       <span 
                         className={`absolute -top-1.5 -right-1.5 z-10 text-white text-[9px] font-bold h-4 min-w-4 px-1 flex items-center justify-center rounded-full shadow-sm ring-1 ring-white/20 ${accentColors ? '' : 'bg-[#E27D12]'}`}
                         style={accentColors ? { backgroundColor: accentColors.activeBackground } : undefined}
@@ -228,11 +260,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </span>
                     )}
 
-                    {!isCollapsed && <span className="whitespace-nowrap transition-colors duration-300">{item.label}</span>}
+                    {!effectiveCollapsed && <span className="whitespace-nowrap transition-colors duration-300">{item.label}</span>}
                   </div>
 
                   {/* Expanded Badge (Right-aligned layout) */}
-                  {!isCollapsed && item.badge != undefined && hasBadge &&  (
+                  {!effectiveCollapsed && item.badge != undefined && hasBadge &&  (
                     <span className={`text-white text-[10px] font-bold px-2 py-0.5 rounded-full shadow-sm ring-1 ring-white/20 ${accentColors ? '' : 'bg-[#E27D12]'}`}
                           style={accentColors ? { backgroundColor: accentColors.activeBackground } : undefined}>
                       {item.badge > 99 ? '99+' : item.badge}
@@ -245,7 +277,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
          </div>
 
          {/* Footer System Status */}
-         <div className={`p-4 border-t border-white/5 text-xs flex items-center transition-all duration-300 ${isCollapsed ? 'justify-center' : 'justify-between'}`}>
+         <div className={`p-4 border-t border-white/5 text-xs flex items-center transition-all duration-300 ${effectiveCollapsed ? 'justify-center' : 'justify-between'}`}>
            <div
              className="flex items-center space-x-2 text-white/40"
              style={accentColors ? { color: accentColors.inactiveForeground, opacity: 0.65 } : undefined}
@@ -254,9 +286,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
              </span>
-             {!isCollapsed && <span className="whitespace-nowrap font-medium transition-colors group-hover:text-white/60">SQLite Engine Ready</span>}
+             {!effectiveCollapsed && <span className="whitespace-nowrap font-medium transition-colors group-hover:text-white/60">SQLite Engine Ready</span>}
            </div>
-           {!isCollapsed && (
+           {!effectiveCollapsed && (
              <span
                className="font-mono text-[10px] text-white/30 tracking-tighter"
                style={accentColors ? { color: accentColors.inactiveForeground, opacity: 0.5 } : undefined}
@@ -268,6 +300,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
        </aside>
 
       {/* Mobile Bottom Navigation (< 900px) */}
+      {!isTvMode && (
       <nav
         className="flex sidebar:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-white/10 shadow-2xl items-center justify-around px-2 py-2"
         style={
@@ -372,9 +405,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="text-[10px] tracking-tight truncate text-center">More</span>
         </button>
       </nav>
+      )}
 
       {/* Mobile "More" Bottom Sheet Overlay */}
-      {isMoreSheetOpen && (
+      {!isTvMode && isMoreSheetOpen && (
         <div className="sidebar:hidden fixed inset-0 z-50 flex flex-col justify-end">
           {/* Backdrop */}
           <div

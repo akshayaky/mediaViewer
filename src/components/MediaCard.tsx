@@ -3,6 +3,7 @@ import { LocalFile, Media, MediaState, SelectMediaOptions } from '../types/media
 import { Film, Tv, Gamepad2, Play, RefreshCw, PauseCircle } from 'lucide-react';
 import { artworkCacheProvider } from '../providers/ArtworkCacheProvider';
 import { dbService } from '../services/DatabaseService';
+import { useTvMode } from '../tv/TvModeContext';
 
 interface MediaCardProps {
   media: Media;
@@ -131,7 +132,9 @@ export const MediaCard = React.memo<MediaCardProps>(({
     }).catch(error => console.warn(`Failed to recover artwork for "${media.title}":`, error));
   };
 
+  const { isTvMode } = useTvMode();
   const [isHovered, setIsHovered] = useState(false);
+  const [isFocused, setIsFocused] = useState(false);
 
   const getTypeIcon = () => {
     switch (media.type) {
@@ -149,8 +152,8 @@ export const MediaCard = React.memo<MediaCardProps>(({
   const renderBadge = () => {
     if (!state) return null;
     
-    // Only show badges on hover
-    if (!isHovered) return null;
+    // Show badges on hover or keyboard/TV focus
+    if (!isHovered && !isFocused) return null;
     
     if (state.currently_watching_playing) {
       return (
@@ -181,34 +184,51 @@ export const MediaCard = React.memo<MediaCardProps>(({
 
   const isFinePointer = typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches;
 
+  const handleActivateCard = (el: HTMLDivElement) => {
+    const rect = el.getBoundingClientRect();
+    onClick(media, rect, {
+      cardElement: el,
+      initialBackdrop: landscapeImage
+    });
+  };
+
   return (
     <div
       ref={cardRef}
+      role="button"
+      tabIndex={0}
+      aria-label={media.title}
       data-card-media-id={media.id}
-      onClick={event => {
-        const rect = event.currentTarget.getBoundingClientRect();
-        onClick(media, rect, {
-          cardElement: event.currentTarget,
-          initialBackdrop: landscapeImage
-        });
+      data-tv-focusable="true"
+      onClick={event => handleActivateCard(event.currentTarget)}
+      onKeyDown={event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          handleActivateCard(event.currentTarget);
+        } else if ((event.key === 'p' || event.key === 'P') && hasPlayableFile && onPlayMedia) {
+          event.preventDefault();
+          onPlayMedia(media);
+        }
       }}
+      onFocus={() => setIsFocused(true)}
+      onBlur={() => setIsFocused(false)}
       onMouseEnter={event => {
         setIsHovered(true);
-        if (isFinePointer) {
+        if (isFinePointer && !isTvMode) {
           const rect = event.currentTarget.getBoundingClientRect();
           onPreviewStart?.(media, rect);
         }
       }}
       onMouseLeave={() => {
         setIsHovered(false);
-        if (isFinePointer) {
+        if (isFinePointer && !isTvMode) {
           onPreviewEnd?.();
         }
       }}
-      className={`group relative cursor-pointer flex flex-col bg-[#151720] ${landscape ? 'rounded-[10px]' : 'rounded-sm'} transition-transform duration-300 hover:-translate-y-1 touch-target`}
+      className={`group relative cursor-pointer flex flex-col bg-[#151720] ${landscape ? 'rounded-[10px]' : 'rounded-sm'} transition-transform duration-300 hover:-translate-y-1 focus-visible:outline-none tv:focus-visible:scale-[1.06] tv:focus-visible:z-20 touch-target`}
     >
       {/* Backlight Glow Effect */}
-      <div className="absolute -inset-4 opacity-0 group-hover:opacity-70 transition-opacity duration-500 blur-3xl pointer-events-none z-0">
+      <div className="absolute -inset-4 opacity-0 group-hover:opacity-70 group-focus-visible:opacity-70 transition-opacity duration-500 blur-3xl pointer-events-none z-0">
         {cardImageUrl && (
           <img
             src={cardImageUrl}
@@ -282,16 +302,29 @@ export const MediaCard = React.memo<MediaCardProps>(({
               )}
             </div>
           )}
+          {!landscape && isTvMode && (
+            <div
+              className={`absolute inset-x-0 bottom-0 z-10 px-2.5 pb-2 pt-8 transition-opacity duration-200 bg-gradient-to-t from-black/90 via-black/55 to-transparent ${
+                isFocused ? 'opacity-100' : 'opacity-0'
+              }`}
+            >
+              <p className="text-xs font-bold text-white line-clamp-2 drop-shadow">{media.title}</p>
+            </div>
+          )}
           {hasPlayableFile && onPlayMedia && (
             <button
               type="button"
+              tabIndex={isTvMode ? -1 : 0}
+              data-tv-quick-play="true"
               aria-label={`Play ${media.title} from saved progress`}
               title="Play from saved progress"
               onClick={event => {
                 event.stopPropagation();
                 onPlayMedia(media);
               }}
-              className="absolute bottom-3 right-3 z-20 flex h-10 w-10 items-center justify-center rounded-full bg-[#E27D12] text-white shadow-lg transition hover:scale-105 hover:bg-[#f08b1e] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+              className={`absolute bottom-3 right-3 z-20 flex h-10 w-10 items-center justify-center rounded-full bg-[#E27D12] text-white shadow-lg transition hover:scale-105 hover:bg-[#f08b1e] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100 ${
+                isTvMode ? (isFocused ? 'opacity-100' : '') : '[@media(hover:none)]:opacity-100'
+              }`}
             >
               <Play className="h-5 w-5 fill-current" />
             </button>

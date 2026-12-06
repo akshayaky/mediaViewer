@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant tv (&:where([data-tv-mode="true"] *));
+
 @theme {
   --breakpoint-sidebar: 900px;
 }
@@ -14,6 +16,8 @@
   --sar: env(safe-area-inset-right, 0px);
   --sab: env(safe-area-inset-bottom, 0px);
   --sal: env(safe-area-inset-left, 0px);
+  --tv-safe-x: 0px;
+  --tv-safe-y: 0px;
   --mdv-hero-height: 520px;
 
   /* Clearance needed on the home page below the hero showcase so the first landscaped media rail is completely visible */
@@ -34,6 +38,14 @@
       108px + (clamp(220px, 18vw, 400px) * 10 / 16)
     );
   }
+}
+
+:root[data-tv-mode="true"] {
+  --titlebar-height: 0px;
+  --titlebar-right-inset: 0px;
+  --hero-showcase-rail-clearance: calc(
+    96px + var(--tv-safe-y, 24px) + (clamp(240px, 21vw, 400px) * 10 / 16)
+  );
 }
 
 @layer base {
@@ -226,4 +238,28 @@ body.video-player-active nav.fixed.bottom-0 {
     width: 0;
     height: 0;
   }
+}
+
+/* 10-foot TV mode focus & overscan defaults */
+[data-tv-mode="true"] * {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+[data-tv-mode="true"] *::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+[data-tv-mode="true"] :focus-visible,
+[data-tv-mode="true"] [data-tv-focused="true"] {
+  outline: 3px solid var(--hero-accent, #E27D12) !important;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px rgba(var(--hero-accent-rgb, 226, 125, 18), 0.25);
+  scroll-margin: 56px;
+}
+
+[data-tv-mode="true"] .hero-navigation-arrow {
+  display: flex;
 }

@@ -50,6 +50,7 @@ import {
   RemotePeerAvailability,
   RemotePlayRequest,
   RemotePlayResponse,
+  RemoteSubtitleInfo,
   SqliteExecutor,
   SyncApplyStats,
   SyncDeviceRecord,
@@ -532,6 +533,12 @@ export class SyncEngine {
         streamUrl: parsed.streamPort
           ? `http://${ip}:${parsed.streamPort}/stream?token=${encodeURIComponent(f.streamToken)}`
           : undefined,
+        subtitles: (f.subtitles || []).map(sub => ({
+          ...sub,
+          streamUrl: parsed.streamPort
+            ? `http://${ip}:${parsed.streamPort}/subtitle/${encodeURIComponent(sub.filename)}?token=${encodeURIComponent(sub.streamToken)}`
+            : sub.streamUrl,
+        })),
       }));
 
       return {
@@ -646,6 +653,7 @@ export class SyncEngine {
 
     const localDevice = await this.getLocalDeviceInfo();
     let resolvedStreamUrl = payload.streamUrl;
+    let resolvedSubtitles = payload.subtitles;
     if (!resolvedStreamUrl && payload.localFilePath) {
       const localIps =
         this.state.hostingIps.length > 0
@@ -655,6 +663,7 @@ export class SyncEngine {
       if (!senderIp) {
         throw new Error('Cannot stream to remote device: no local Wi-Fi IPv4 address detected.');
       }
+      const executor = this.executor ?? (await dbService.getSqliteExecutor());
       if (isTauriRuntime()) {
         const { invoke } = await import('@tauri-apps/api/core');
         const grant = await invoke<{ port: number; token: string }>('register_stream_token', {
@@ -663,6 +672,18 @@ export class SyncEngine {
         resolvedStreamUrl = `http://${senderIp}:${grant.port}/stream?token=${encodeURIComponent(grant.token)}`;
       } else {
         resolvedStreamUrl = `http://${senderIp}:18492/stream?token=push_${encodeURIComponent(payload.fileId || payload.mediaId)}`;
+      }
+      if (!resolvedSubtitles) {
+        const collected = await this.collectExternalSubtitlesForFile(executor, payload.fileId, payload.localFilePath);
+        if (collected.subtitles.length > 0) {
+          resolvedSubtitles = collected.subtitles.map(sub => {
+            const port = collected.streamPort || 18492;
+            return {
+              ...sub,
+              streamUrl: `http://${senderIp}:${port}/subtitle/${encodeURIComponent(sub.filename)}?token=${encodeURIComponent(sub.streamToken)}`,
+            };
+          });
+        }
       }
     }
 
@@ -673,6 +694,7 @@ export class SyncEngine {
       senderDeviceName: localDevice.deviceName,
       ...restPayload,
       streamUrl: resolvedStreamUrl,
+      subtitles: resolvedSubtitles,
     };
     const rawBody = JSON.stringify(requestPayload);
     const auth = signAuthenticatedRequest(peer.shared_secret, 'POST', '/sync/remote-play', rawBody);
@@ -957,6 +979,11 @@ export class SyncEngine {
         streamPort = 18492;
       }
 
+      const collectedSubs = await this.collectExternalSubtitlesForFile(executor, row.id, row.path);
+      if (collectedSubs.streamPort && !streamPort) {
+        streamPort = collectedSubs.streamPort;
+      }
+
       files.push({
         id: row.id,
         media_id: row.media_id,
@@ -970,6 +997,7 @@ export class SyncEngine {
         parsed_title: row.parsed_title,
         parsed_year: row.parsed_year,
         streamToken: token,
+        subtitles: collectedSubs.subtitles.length > 0 ? collectedSubs.subtitles : undefined,
       });
     }
 
@@ -1031,15 +1059,26 @@ export class SyncEngine {
     }
 
     let resolvedStreamUrl = payload.streamUrl;
-    if (resolvedStreamUrl && req.remoteIp) {
+    let resolvedSubtitles = payload.subtitles;
+    if (req.remoteIp) {
       const cleanRemoteIp = req.remoteIp.replace(/^::ffff:/i, '').trim();
       if (isRoutableLanIpv4(cleanRemoteIp)) {
-        try {
-          const parsedUrl = new URL(resolvedStreamUrl);
-          parsedUrl.hostname = cleanRemoteIp;
-          resolvedStreamUrl = parsedUrl.toString();
-        } catch {
-          // Keep original URL if parsing fails
+        const rewriteHost = (rawUrl?: string) => {
+          if (!rawUrl) return rawUrl;
+          try {
+            const parsedUrl = new URL(rawUrl);
+            parsedUrl.hostname = cleanRemoteIp;
+            return parsedUrl.toString();
+          } catch {
+            return rawUrl;
+          }
+        };
+        resolvedStreamUrl = rewriteHost(resolvedStreamUrl);
+        if (resolvedSubtitles && resolvedSubtitles.length > 0) {
+          resolvedSubtitles = resolvedSubtitles.map(sub => ({
+            ...sub,
+            streamUrl: rewriteHost(sub.streamUrl),
+          }));
         }
       }
     }
@@ -1054,6 +1093,7 @@ export class SyncEngine {
           ...payload,
           fileId: undefined,
           streamUrl: resolvedStreamUrl,
+          subtitles: resolvedSubtitles,
         };
 
     for (const listener of this.remotePlayListeners) {
@@ -1233,6 +1273,81 @@ export class SyncEngine {
         }),
       };
     }
+  }
+
+  private async collectExternalSubtitlesForFile(
+    executor: SqliteExecutor,
+    localFileId: string | undefined,
+    videoPath: string
+  ): Promise<{ streamPort: number; subtitles: RemoteSubtitleInfo[] }> {
+    const candidatePaths: Array<{ path: string; custom: boolean }> = [];
+    const seen = new Set<string>();
+
+    if (localFileId) {
+      try {
+        const rows = await executor.select<Array<{ path: string }>>(
+          'SELECT path FROM local_file_subtitles WHERE local_file_id = ? ORDER BY added_at ASC',
+          [localFileId]
+        );
+        for (const r of rows) {
+          if (r.path && !seen.has(r.path)) {
+            seen.add(r.path);
+            candidatePaths.push({ path: r.path, custom: true });
+          }
+        }
+      } catch {
+        // Ignore if table unavailable or query fails
+      }
+    }
+
+    if (isTauriRuntime() && videoPath && !videoPath.startsWith('content://') && !/^https?:\/\//i.test(videoPath)) {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const sidecars = await invoke<string[]>('list_subtitle_files', { videoPath });
+        for (const p of sidecars) {
+          if (p && !seen.has(p)) {
+            seen.add(p);
+            candidatePaths.push({ path: p, custom: false });
+          }
+        }
+      } catch {
+        // Ignore unreadable parent directories
+      }
+    }
+
+    let streamPort = 0;
+    const subtitles: RemoteSubtitleInfo[] = [];
+
+    for (let i = 0; i < candidatePaths.length; i++) {
+      const item = candidatePaths[i];
+      let streamToken = `mock_sub_token_${localFileId || 'push'}_${i}`;
+      if (isTauriRuntime()) {
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          const grant = await invoke<{ port: number; token: string }>('register_stream_token', {
+            filePath: item.path,
+          });
+          streamPort = grant.port;
+          streamToken = grant.token;
+        } catch {
+          continue;
+        }
+      } else {
+        streamPort = 18492;
+      }
+
+      const filename = item.path.split(/[\\/]/).pop() || `subtitle_${i + 1}.srt`;
+      const extension = filename.split('.').pop()?.toLowerCase() || 'srt';
+      subtitles.push({
+        filename,
+        extension,
+        label: item.custom ? `${filename} (Connected)` : `${filename} (Sidecar)`,
+        streamToken,
+        custom: item.custom,
+      });
+    }
+
+    return { streamPort, subtitles };
   }
 }
 

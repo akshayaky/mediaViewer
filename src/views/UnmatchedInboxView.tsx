@@ -25,6 +25,8 @@ import {
   Trash2
 } from 'lucide-react';
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { useTvMode } from '../tv/TvModeContext';
 
 interface UnmatchedInboxViewProps {
   onMediaMatched?: () => void;
@@ -32,7 +34,13 @@ interface UnmatchedInboxViewProps {
 }
 
 export const UnmatchedInboxView: React.FC<UnmatchedInboxViewProps> = ({ onMediaMatched, isCollapsed }) => {
+  const { isTvMode } = useTvMode();
   const { isDesktop, pagePadding } = useSidebarPadding(isCollapsed);
+  const [confirmAction, setConfirmAction] = useState<
+    | { kind: 'confirm-all'; matches: Array<{ fileId: string; mediaId: string }> }
+    | { kind: 'clear-all' }
+    | null
+  >(null);
   const [unmatchedFiles, setUnmatchedFiles] = useState<LocalFile[]>([]);
   const [allMedia, setAllMedia] = useState<Media[]>([]);
   const [searchQueries, setSearchQueryMap] = useState<Record<string, string>>({});
@@ -70,7 +78,7 @@ export const UnmatchedInboxView: React.FC<UnmatchedInboxViewProps> = ({ onMediaM
     await refreshFiles();
   };
 
-  const handleConfirmAllProposedMatches = async () => {
+  const handleConfirmAllProposedMatches = () => {
     const matchesToConfirm = unmatchedFiles
       .map(file => {
         const mediaType: MediaType =
@@ -86,11 +94,11 @@ export const UnmatchedInboxView: React.FC<UnmatchedInboxViewProps> = ({ onMediaM
       .filter((m): m is { fileId: string, mediaId: string } => m !== null);
 
     if (matchesToConfirm.length === 0) return;
+    setConfirmAction({ kind: 'confirm-all', matches: matchesToConfirm });
+  };
 
-    if (!window.confirm(`Confirm matches for ${matchesToConfirm.length} items?`)) {
-      return;
-    }
-
+  const executeConfirmAllProposedMatches = async (matchesToConfirm: Array<{ fileId: string; mediaId: string }>) => {
+    setConfirmAction(null);
     try {
       await Promise.all(matchesToConfirm.map(m => dbService.linkLocalFileToMedia(m.fileId, m.mediaId)));
       matchesToConfirm.forEach(m => {
@@ -108,11 +116,12 @@ export const UnmatchedInboxView: React.FC<UnmatchedInboxViewProps> = ({ onMediaM
       setClearError('Some matches could not be confirmed.');
     }
   };
-  const handleClearUnmatchedFiles = async () => {
-    if (!window.confirm(`Clear all ${unmatchedFiles.length} unmatched item records from the inbox? Local files on disk will not be deleted.`)) {
-      return;
-    }
+  const handleClearUnmatchedFiles = () => {
+    setConfirmAction({ kind: 'clear-all' });
+  };
 
+  const executeClearUnmatchedFiles = async () => {
+    setConfirmAction(null);
     setClearError('');
     try {
       const deletedCount = await dbService.clearUnmatchedLocalFiles();
@@ -267,10 +276,13 @@ export const UnmatchedInboxView: React.FC<UnmatchedInboxViewProps> = ({ onMediaM
 
   return (
     <div
+      data-focus-zone="inbox"
       className="p-4 sm:p-6 md:p-8 pb-24 md:pb-8 space-y-6 max-w-7xl mx-auto transition-all duration-300"
       style={{ 
         paddingLeft: pagePadding,
-        paddingTop: isDesktop?'': 'calc(env(safe-area-inset-top, 0px) + 12px)'
+        paddingRight: isTvMode ? 'var(--tv-safe-x, 40px)' : undefined,
+        paddingTop: isTvMode ? 'var(--tv-safe-y, 24px)' : (isDesktop ? '' : 'calc(env(safe-area-inset-top, 0px) + 12px)'),
+        paddingBottom: isTvMode ? 'calc(2rem + var(--tv-safe-y, 24px))' : undefined
      }}
     >
       {/* Header Bar */}
@@ -566,6 +578,25 @@ export const UnmatchedInboxView: React.FC<UnmatchedInboxViewProps> = ({ onMediaM
           })}
         </div>
       )}
+      <ConfirmModal
+        isOpen={confirmAction !== null}
+        title={confirmAction?.kind === 'confirm-all' ? 'Confirm All Matches' : 'Clear Unmatched Inbox'}
+        message={
+          confirmAction?.kind === 'confirm-all'
+            ? `Confirm matches for ${confirmAction.matches.length} items?`
+            : `Clear all ${unmatchedFiles.length} unmatched item records from the inbox? Local files on disk will not be deleted.`
+        }
+        confirmLabel={confirmAction?.kind === 'confirm-all' ? 'Confirm All' : 'Clear Inbox'}
+        destructive={confirmAction?.kind === 'clear-all'}
+        onConfirm={() => {
+          if (confirmAction?.kind === 'confirm-all') {
+            void executeConfirmAllProposedMatches(confirmAction.matches);
+          } else if (confirmAction?.kind === 'clear-all') {
+            void executeClearUnmatchedFiles();
+          }
+        }}
+        onCancel={() => setConfirmAction(null)}
+      />
     </div>
   );
 };

@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Media } from '../types/media';
 import { dbService } from '../services/DatabaseService';
 import { AlertTriangle, Check, X, Film, Tv, Gamepad2, FileText, History, HardDrive } from 'lucide-react';
+import { useTvBackHandler } from '../tv/useTvNavigation';
+import { popFocusSnapshot, pushFocusSnapshot } from '../tv/spatialNavigation';
 
 interface MergeDuplicateModalProps {
   mediaA: Media;
@@ -26,6 +28,19 @@ export const MergeDuplicateModal: React.FC<MergeDuplicateModalProps> = ({
   const [filesB, setFilesB] = useState<Awaited<ReturnType<typeof dbService.getLocalFilesForMedia>>>([]);
   const [historyA, setHistoryA] = useState<Awaited<ReturnType<typeof dbService.getHistoryForMedia>>>([]);
   const [historyB, setHistoryB] = useState<Awaited<ReturnType<typeof dbService.getHistoryForMedia>>>([]);
+
+  useTvBackHandler(isOpen, () => {
+    onClose();
+    return true;
+  });
+
+  useEffect(() => {
+    if (!isOpen) return;
+    pushFocusSnapshot();
+    return () => {
+      requestAnimationFrame(() => popFocusSnapshot());
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (isOpen) {
@@ -111,7 +126,12 @@ export const MergeDuplicateModal: React.FC<MergeDuplicateModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      data-focus-zone="modal"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+    >
       <div className="bg-[#14161f] border border-[#2d3145] rounded-2xl w-full max-w-4xl flex flex-col max-h-[90vh] shadow-2xl overflow-hidden animate-fadeIn">
         {/* Header */}
         <div className="p-5 border-b border-[#232736] flex items-center justify-between bg-amber-950/20">

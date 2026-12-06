@@ -15,6 +15,9 @@ import {
 } from '../services/MediaTextFilter';
 import { HighlightedFilterInput } from './HighlightedFilterInput';
 import { getModalSurfaceStyle } from '../helper/mediaDetailTheme';
+import { useTvMode } from '../tv/TvModeContext';
+import { useTvBackHandler } from '../tv/useTvNavigation';
+import { moveFocus } from '../tv/spatialNavigation';
 
 type SearchResult =
   | { kind: 'media'; media: Media; score: number; file?: LocalFile; matchedKeyword?: string; matchedPublisher?: string }
@@ -184,7 +187,12 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
   onClose,
   onOpenMedia
 }) => {
+  const { isTvMode } = useTvMode();
   const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+  useTvBackHandler(isOpen, () => {
+    onClose();
+    return true;
+  });
   const [query, setQuery] = useState('');
   const [media, setMedia] = useState<Media[]>([]);
   const [files, setFiles] = useState<LocalFile[]>([]);
@@ -895,7 +903,7 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      {floatingFilterVisuals.map(item => (
+      {!isTvMode && floatingFilterVisuals.map(item => (
         <button
           key={item.key}
           ref={el => {
@@ -957,8 +965,19 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
         ref={modalRef}
         role="dialog"
         aria-modal="true"
+        data-focus-zone="modal"
         aria-label="Universal search"
-        onKeyDown={handleKeyDown}
+        onKeyDown={e => {
+          if (isTvMode && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+            const active = document.activeElement;
+            if (!(active instanceof HTMLInputElement)) {
+              e.preventDefault();
+              moveFocus(e.key === 'ArrowLeft' ? 'left' : 'right', modalRef.current ?? undefined);
+              return;
+            }
+          }
+          handleKeyDown(e);
+        }}
         className="relative w-full max-w-2xl overflow-visible rounded-2xl border border-white/10 shadow-2xl shadow-black/60"
         style={getModalSurfaceStyle()}
       >
@@ -980,7 +999,7 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
             onAcceptGhost={handleAcceptGhost}
           />
           {(isLoadingLibrary || isSearchingApi) && <Loader2 className="h-4 w-4 animate-spin text-white/45" />}
-          {isAndroid && (
+          {(isAndroid || isTvMode) && (
             <button
               onClick={() => void runExternalSearch(query)}
               aria-label="Search online"
@@ -995,6 +1014,25 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
             <X className="h-4 w-4" />
           </button>
         </div>
+        {isTvMode && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-white/10 px-5 py-2.5">
+            {[
+              { label: 'Movies', token: 'type:movie ' },
+              { label: 'TV Shows', token: 'type:show ' },
+              { label: 'Games', token: 'type:game ' },
+              { label: 'Available Locally', token: 'local:available ' },
+            ].map(chip => (
+              <button
+                key={chip.label}
+                type="button"
+                onClick={() => setQuery(prev => (prev.includes(chip.token.trim()) ? prev : `${prev ? `${prev.trim()} ` : ''}${chip.token}`))}
+                className="rounded-full border border-white/15 bg-white/5 px-3 py-1 text-xs font-semibold text-gray-200 hover:border-[#E27D12]/60 hover:bg-[#E27D12]/15 hover:text-white cursor-pointer"
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+        )}
         <div ref={resultsContainerRef} className="max-h-[60vh] overflow-y-auto p-2">
           {errorMessage && <p role="alert" className="px-4 py-3 text-sm text-rose-300">{errorMessage}</p>}
           {(!query.trim() || (!parsedQuery.query.trim() && !parsedQuery.filters.length)) && (
@@ -1109,7 +1147,11 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
           })()}
         </div>
         <div className="flex items-center gap-4 border-t border-white/10 px-5 py-3 text-[11px] text-white/35 rounded-b-2xl">
-          {!isAndroid && (
+          {isTvMode ? (
+            <>
+              <span>D-Pad Navigate</span><span>OK Open</span><span>Back Close</span>
+            </>
+          ) : !isAndroid && (
             <>
               <span>↑↓ Navigate</span><span>↵ Open</span><span>Ctrl+↵ Search online</span><span>Esc Close</span>
             </>

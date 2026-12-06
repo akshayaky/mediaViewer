@@ -13,6 +13,10 @@ import { syncEngine } from './sync/syncEngine';
 import { extensionBridgeService } from './services/ExtensionBridgeService';
 import { LocalFile, Media, MediaHistory, SelectMediaOptions } from './types/media';
 import { animateAccentTransition, getAccentRgb } from './helper/mediaDetailTheme';
+import { useTvMode } from './tv/TvModeContext';
+import { useTvKeyboardNavigation } from './tv/useTvNavigation';
+import { GamepadAction, useGamepadNavigation } from './tv/useGamepadNavigation';
+import { focusElementSafely, getActiveModalRoot, popFocusSnapshot, pushFocusSnapshot } from './tv/spatialNavigation';
 
 const NOOP_PREVIEW_START = () => {};
 const NOOP_PREVIEW_END = () => {};
@@ -51,8 +55,12 @@ interface ItemSnapshot {
 }
 
 export function App() {
+  const { isTvMode, setInputModality } = useTvMode();
   const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+  const [tvExitToast, setTvExitToast] = useState(false);
+  const tvExitTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'general' | 'integrations' | 'advanced'>('general');
   const [selectedMedia, setSelectedMedia] = useState<Media | null>(null);
   const [isDetailTransitioning, setIsDetailTransitioning] = useState(false);
   const [selectedAccentColor, setSelectedAccentColor] = useState<string>();
@@ -188,6 +196,7 @@ export function App() {
             parsed_title: req.title || media.title,
             season: req.season,
             episode: req.episode,
+            remote_subtitles: req.subtitles,
           });
         } else {
           setAutoPlayRemoteFile(null);
@@ -250,12 +259,21 @@ export function App() {
       });
     }
 
+    if (tab !== 'settings') {
+      setSettingsInitialTab('general');
+    }
     setActiveTab(tab);
     setSelectedMedia(null);
     setSelectedAccentColor(undefined);
     selectedInitialBackdropRef.current = undefined;
     selectedInitialHistoryRef.current = undefined;
   };
+
+  const handleOpenIntegrations = useCallback(() => {
+    setSettingsInitialTab('integrations');
+    setSelectedMedia(null);
+    setActiveTab('settings');
+  }, []);
 
   const handleSelectMedia = useCallback((
     media: Media,
@@ -370,6 +388,11 @@ export function App() {
 
     if (activeTabRef.current === 'home' && !selectedMediaRef.current && homeScrollRef.current) {
       homeScrollTop.current = homeScrollRef.current.scrollTop;
+    }
+
+    if (!selectedMediaRef.current) {
+      const cardId = options?.cardElement?.getAttribute('data-card-media-id') || media.id;
+      pushFocusSnapshot(`[data-card-media-id="${CSS.escape(cardId)}"]`);
     }
 
     setSelectedMedia(media);
@@ -731,6 +754,9 @@ export function App() {
           if (window.history.state?.isMediaDetail) {
             window.history.back();
           }
+          requestAnimationFrame(() => {
+            popFocusSnapshot();
+          });
         });
       };
 
@@ -949,6 +975,9 @@ export function App() {
     if (window.history.state?.isMediaDetail) {
       window.history.back();
     }
+    requestAnimationFrame(() => {
+      popFocusSnapshot();
+    });
   };
 
   // Android / Browser Back Button & Popstate Handling
@@ -1007,6 +1036,118 @@ export function App() {
     };
   }, [selectedMedia, activeTab]);
 
+  const handleTvBack = useCallback(() => {
+    if (isUniversalSearchOpen) {
+      setIsUniversalSearchOpen(false);
+      setUniversalSearchQuery('');
+      requestAnimationFrame(() => popFocusSnapshot());
+      return;
+    }
+    if (selectedMedia && !isClosingRef.current) {
+      handleBackToTab();
+      return;
+    }
+    if (activeTab !== 'home') {
+      handleSelectTab('home');
+      return;
+    }
+    if (isTvMode) {
+      if (tvExitToast) {
+        if (tvExitTimeoutRef.current) clearTimeout(tvExitTimeoutRef.current);
+        setTvExitToast(false);
+        import('@tauri-apps/api/core')
+          .then(({ invoke }) => invoke('tv_exit_app'))
+          .catch(() => {});
+      } else {
+        setTvExitToast(true);
+        if (tvExitTimeoutRef.current) clearTimeout(tvExitTimeoutRef.current);
+        tvExitTimeoutRef.current = setTimeout(() => setTvExitToast(false), 2500);
+      }
+    }
+  }, [activeTab, isTvMode, isUniversalSearchOpen, selectedMedia, tvExitToast]);
+
+  const handleGamepadAction = useCallback((action: GamepadAction) => {
+    if (action === 'search') {
+      if (!isUniversalSearchOpen && !getActiveModalRoot()) {
+        pushFocusSnapshot();
+        setIsUniversalSearchOpen(true);
+      }
+      return;
+    }
+    if (action === 'quick-play') {
+      const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const playBtn = activeEl?.querySelector<HTMLButtonElement>('[data-tv-quick-play="true"]');
+      playBtn?.click();
+      return;
+    }
+    if (action === 'prev-section' || action === 'next-section') {
+      if (selectedMedia || isUniversalSearchOpen || getActiveModalRoot()) return;
+      const tabs: NavTab[] = ['home', 'movies', 'tv', 'games', 'history', 'inbox', 'settings'];
+      const idx = tabs.indexOf(activeTab);
+      const nextIdx = action === 'next-section'
+        ? (idx + 1) % tabs.length
+        : (idx - 1 + tabs.length) % tabs.length;
+      handleSelectTab(tabs[nextIdx]);
+    }
+  }, [activeTab, isUniversalSearchOpen, selectedMedia]);
+
+  useTvKeyboardNavigation({
+    enabled: isTvMode,
+    onModalityChange: setInputModality,
+    onBack: handleTvBack,
+  });
+
+  useGamepadNavigation({
+    enabled: isTvMode,
+    onModalityChange: setInputModality,
+    onBack: handleTvBack,
+    onAction: handleGamepadAction,
+  });
+
+  const focusTabPrimaryElement = useCallback((tab: NavTab) => {
+    if (!isTvMode || selectedMediaRef.current || getActiveModalRoot()) return;
+    requestAnimationFrame(() => {
+      if (selectedMediaRef.current || getActiveModalRoot()) return;
+      let target: HTMLElement | null = null;
+      if (tab === 'home') {
+        target =
+          document.querySelector<HTMLElement>('[data-focus-zone="hero"] [data-tv-autofocus="true"]') ||
+          document.querySelector<HTMLElement>('[data-focus-zone="rail"] [data-card-media-id]');
+      } else if (tab === 'movies' || tab === 'tv' || tab === 'games') {
+        target =
+          document.querySelector<HTMLElement>('[data-focus-zone="grid"] [data-card-media-id]') ||
+          document.querySelector<HTMLElement>('[data-focus-zone="grid"] button:not([disabled]), [data-focus-zone="grid"] input:not([disabled])');
+      } else if (tab === 'history') {
+        target =
+          document.querySelector<HTMLElement>('[data-focus-zone="history"] [data-tv-focusable="true"]') ||
+          document.querySelector<HTMLElement>('[data-focus-zone="history"] button:not([disabled])');
+      } else if (tab === 'inbox') {
+        target = document.querySelector<HTMLElement>('[data-focus-zone="inbox"] button:not([disabled]), [data-focus-zone="inbox"] input:not([disabled])');
+      } else if (tab === 'settings') {
+        target = document.querySelector<HTMLElement>('[data-focus-zone="settings"] button:not([disabled])');
+      }
+      if (target) {
+        focusElementSafely(target, 'auto');
+      }
+    });
+  }, [isTvMode]);
+
+  useEffect(() => {
+    if (!isTvMode || isLoading || selectedMedia || isUniversalSearchOpen) return;
+    const timer = setTimeout(() => {
+      if (getActiveModalRoot()) return;
+      const activeEl = document.activeElement;
+      if (!activeEl || activeEl === document.body) {
+        focusTabPrimaryElement(activeTab);
+      }
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [activeTab, isLoading, isTvMode, isUniversalSearchOpen, selectedMedia, focusTabPrimaryElement]);
+
+  useEffect(() => () => {
+    if (tvExitTimeoutRef.current) clearTimeout(tvExitTimeoutRef.current);
+  }, []);
+
   if (isLoading) {
     return (
       <div className="min-h-screen bg-[#0c0d10] flex items-center justify-center text-white font-sans">
@@ -1035,6 +1176,7 @@ export function App() {
             isCollapsed={isCollapsed}
             isDetailsOpen={selectedMedia!=null}
             scrollContainerRef={gridScrollRef}
+            onOpenIntegrations={handleOpenIntegrations}
           />
         );
       case 'tv':
@@ -1049,6 +1191,7 @@ export function App() {
             isCollapsed={isCollapsed}
             isDetailsOpen={selectedMedia!=null}
             scrollContainerRef={gridScrollRef}
+            onOpenIntegrations={handleOpenIntegrations}
           />
         );
       case 'games':
@@ -1063,6 +1206,7 @@ export function App() {
             isCollapsed={isCollapsed}
             isDetailsOpen={selectedMedia!=null}
             scrollContainerRef={gridScrollRef}
+            onOpenIntegrations={handleOpenIntegrations}
           />
         );
       default:
@@ -1075,6 +1219,7 @@ export function App() {
       onSelectMedia={handleSelectMedia}
       onPlayMedia={handlePlayMedia}
       onAccentColorChange={handleHomeAccentChange}
+      onOpenIntegrations={handleOpenIntegrations}
       isCollapsed={isCollapsed}
       isDetailsOpen={selectedMedia !== null}
     />
@@ -1097,13 +1242,15 @@ export function App() {
       case 'inbox':
         return <UnmatchedInboxView onMediaMatched={() => {}} isCollapsed={isCollapsed} />;
       case 'settings':
-        return <SettingsView isCollapsed={isCollapsed} />;
+        return <SettingsView isCollapsed={isCollapsed} initialTab={settingsInitialTab} />;
       default:
         return (
           <HomeView
             onSelectMedia={handleSelectMedia}
             onPlayMedia={handlePlayMedia}
             onAccentColorChange={handleHomeAccentChange}
+            onOpenIntegrations={handleOpenIntegrations}
+            isCollapsed={isCollapsed}
             isDetailsOpen={selectedMedia !== null}
           />
         );
@@ -1163,15 +1310,23 @@ export function App() {
       <TitleBarDragRegion />
 
       {/* Sidebar trigger zone for Detail View */}
-      <div className="mdv-sidebar-trigger-zone" />
+      {!isTvMode && <div className="mdv-sidebar-trigger-zone" />}
       {/* Navigation Sidebar */}
       <Sidebar
         activeTab={activeTab}
-        onSelectTab={handleSelectTab}
+        onSelectTab={tab => {
+          handleSelectTab(tab);
+          if (isTvMode) {
+            setTimeout(() => focusTabPrimaryElement(tab), 40);
+          }
+        }}
         isCollapsed={isCollapsed}
         setIsCollapsed={setIsCollapsed}
         accentColor={pageAccentColor}
-        onOpenUniversalSearch={() => setIsUniversalSearchOpen(true)}
+        onOpenUniversalSearch={() => {
+          pushFocusSnapshot();
+          setIsUniversalSearchOpen(true);
+        }}
       />
 
       {/* Main View Area */}
@@ -1191,10 +1346,11 @@ export function App() {
         {isGridTab ? (
           <div
             ref={gridScrollRef}
+            aria-hidden={hasUnderlyingGrid || undefined}
             className="absolute inset-0 z-0 overflow-y-auto"
             style={{
               scrollbarGutter: 'stable',
-              pointerEvents: isDetailTransitioning ? 'none' : undefined
+              pointerEvents: isDetailTransitioning || hasUnderlyingGrid ? 'none' : undefined
             }}
           >
             {hasUnderlyingGrid ? renderGridView() : renderActiveView()}
@@ -1202,10 +1358,11 @@ export function App() {
         ) : activeTab === 'home' ? (
           <div
             ref={homeScrollRef}
+            aria-hidden={hasUnderlyingHome || undefined}
             className="absolute inset-0 z-0 overflow-y-auto"
             style={{
               scrollbarGutter: 'stable',
-              pointerEvents: isDetailTransitioning ? 'none' : undefined
+              pointerEvents: isDetailTransitioning || hasUnderlyingHome ? 'none' : undefined
             }}
           >
             {renderHomeView()}
@@ -1294,9 +1451,18 @@ export function App() {
         onClose={() => {
           setIsUniversalSearchOpen(false);
           setUniversalSearchQuery('');
+          requestAnimationFrame(() => popFocusSnapshot());
         }}
         onOpenMedia={handleUniversalSearchOpenMedia}
       />
+      {tvExitToast && (
+        <div
+          role="status"
+          className="fixed bottom-10 left-1/2 -translate-x-1/2 z-[120] rounded-full border border-white/20 bg-[#111319]/90 px-6 py-3 text-sm font-semibold text-white shadow-2xl backdrop-blur-xl"
+        >
+          Press Back again to exit Veyview
+        </div>
+      )}
     </div>
   );
 }

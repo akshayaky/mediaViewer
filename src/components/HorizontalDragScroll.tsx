@@ -5,6 +5,7 @@ interface HorizontalDragScrollProps {
   className?: string;
   style?: React.CSSProperties;
   onScroll?: React.UIEventHandler<HTMLDivElement>;
+  dataFocusZone?: string;
 }
 
 interface DragState {
@@ -17,7 +18,7 @@ interface DragState {
 }
 
 export const HorizontalDragScroll = React.forwardRef<HTMLDivElement, HorizontalDragScrollProps>(
-  ({ children, className = '', style, onScroll }, forwardedRef) => {
+  ({ children, className = '', style, onScroll, dataFocusZone }, forwardedRef) => {
     const dragStateRef = useRef<DragState | null>(null);
     const suppressClickRef = useRef(false);
     const clearSuppressedClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -105,6 +106,7 @@ export const HorizontalDragScroll = React.forwardRef<HTMLDivElement, HorizontalD
     return (
       <div
         ref={forwardedRef}
+        data-focus-zone={dataFocusZone}
         className={`cursor-grab select-none ${className}`}
         style={{ touchAction: 'pan-y', ...style }}
         onPointerDown={handlePointerDown}

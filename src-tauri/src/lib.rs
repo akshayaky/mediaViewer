@@ -49,6 +49,31 @@ fn select_subtitle_file() -> Result<Option<String>, String> {
     Err("Desktop file picker is unavailable on mobile.".to_string())
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tauri::command]
+fn select_local_file(app: AppHandle, media_type: Option<String>) -> Option<String> {
+    let mut dialog = app.dialog().file();
+    if media_type.as_deref() == Some("VideoGame") {
+        dialog = dialog.add_filter("Executables & Shortcuts", &["exe", "lnk", "bat", "cmd", "url"]);
+    } else {
+        dialog = dialog.add_filter(
+            "Video Files",
+            &["mkv", "mp4", "avi", "mov", "wmv", "flv", "webm", "m4v", "ts", "m2ts", "mpg", "mpeg"],
+        );
+    }
+    dialog
+        .add_filter("All Files", &["*"])
+        .blocking_pick_file()
+        .and_then(|file_path| file_path.into_path().ok())
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+fn select_local_file() -> Result<Option<String>, String> {
+    Err("Desktop file picker is unavailable on mobile.".to_string())
+}
+
 #[tauri::command]
 async fn scan_directory(
     folder_path: String,
@@ -279,6 +304,113 @@ fn is_window_maximized(window: tauri::Window) -> Result<bool, String> {
     window.is_maximized().map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn is_tv_device() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let vm_ptr = ndk_context::android_context().vm();
+        let ctx_ptr = ndk_context::android_context().context();
+        if !vm_ptr.is_null() && !ctx_ptr.is_null() {
+            unsafe {
+                if let Ok(vm) = jni::JavaVM::from_raw(vm_ptr as *mut _) {
+                    if let Ok(mut env) = vm.attach_current_thread() {
+                        let ctx = jni::objects::JObject::from_raw(ctx_ptr as jni::sys::jobject);
+                        let is_tv = (|| -> Result<bool, jni::errors::Error> {
+                            let ui_mode_service = env.new_string("uimode")?;
+                            let ui_mode_mgr = env
+                                .call_method(
+                                    &ctx,
+                                    "getSystemService",
+                                    "(Ljava/lang/String;)Ljava/lang/Object;",
+                                    &[(&ui_mode_service).into()],
+                                )?
+                                .l()?;
+                            if !ui_mode_mgr.is_null() {
+                                let mode_type = env
+                                    .call_method(&ui_mode_mgr, "getCurrentModeType", "()I", &[])?
+                                    .i()?;
+                                // Configuration.UI_MODE_TYPE_TELEVISION == 4
+                                if mode_type == 4 {
+                                    return Ok(true);
+                                }
+                            }
+                            let pm = env
+                                .call_method(
+                                    &ctx,
+                                    "getPackageManager",
+                                    "()Landroid/content/pm/PackageManager;",
+                                    &[],
+                                )?
+                                .l()?;
+                            if !pm.is_null() {
+                                let leanback = env.new_string("android.software.leanback")?;
+                                if env
+                                    .call_method(
+                                        &pm,
+                                        "hasSystemFeature",
+                                        "(Ljava/lang/String;)Z",
+                                        &[(&leanback).into()],
+                                    )?
+                                    .z()?
+                                {
+                                    return Ok(true);
+                                }
+                                let leanback_only = env.new_string("android.software.leanback_only")?;
+                                if env
+                                    .call_method(
+                                        &pm,
+                                        "hasSystemFeature",
+                                        "(Ljava/lang/String;)Z",
+                                        &[(&leanback_only).into()],
+                                    )?
+                                    .z()?
+                                {
+                                    return Ok(true);
+                                }
+                            }
+                            Ok(false)
+                        })();
+                        std::mem::forget(ctx);
+                        if let Ok(val) = is_tv {
+                            return val;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
+#[tauri::command]
+fn tv_exit_app(window: tauri::Window) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = window;
+        let vm_ptr = ndk_context::android_context().vm();
+        if !vm_ptr.is_null() {
+            unsafe {
+                let vm = jni::JavaVM::from_raw(vm_ptr as *mut _).map_err(|e| e.to_string())?;
+                let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+                let class = env
+                    .find_class("com/akymaster/veyview/MainActivity")
+                    .map_err(|e| e.to_string())?;
+                env.call_static_method(class, "exitTvApp", "()V", &[])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        window.close().map_err(|e| e.to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -295,6 +427,7 @@ pub fn run() {
             greet,
             select_folder,
             select_subtitle_file,
+            select_local_file,
             scan_directory,
             get_video_stream_url,
             register_stream_token,
@@ -324,6 +457,8 @@ pub fn run() {
             toggle_maximize_window,
             close_window,
             is_window_maximized,
+            is_tv_device,
+            tv_exit_app,
             sync_server::sync_server_get_local_ips,
             sync_server::sync_server_start,
             sync_server::sync_server_stop,

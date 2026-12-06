@@ -3,6 +3,7 @@ import { Media } from '../types/media';
 import { dbService } from '../services/DatabaseService';
 import { Play, ChevronLeft, ChevronRight } from 'lucide-react';
 import { calculateResumeTarget, MediaResumeTarget } from '../helper/episodeProgress';
+import { useTvMode } from '../tv/TvModeContext';
 
 interface HeroShowcaseProps {
   media: Media;
@@ -55,6 +56,7 @@ export const HeroShowcase: React.FC<HeroShowcaseProps> = ({
   contentPaddingLeft,
   isDetailsOpen
 }) => {
+  const { isTvMode } = useTvMode();
   const [displayedMedia, setDisplayedMedia] = useState(media);
   const [outgoingMedia, setOutgoingMedia] = useState<Media | null>(null);
   const [skipArtworkEnterId, setSkipArtworkEnterId] = useState<string | null>(null);
@@ -105,7 +107,12 @@ export const HeroShowcase: React.FC<HeroShowcaseProps> = ({
   };
 
   useEffect(() => {
-    if (displayedMedia.id === media.id) return;
+    if (displayedMedia.id === media.id) {
+      if (displayedMedia !== media) {
+        setDisplayedMedia(media);
+      }
+      return;
+    }
 
     clearSwipeSettleTimeout();
     updateSwipe(null);
@@ -220,6 +227,7 @@ export const HeroShowcase: React.FC<HeroShowcaseProps> = ({
 
   const handleSwipePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (
+      isTvMode ||
       !canNavigate ||
       event.pointerType === 'mouse' ||
       !window.matchMedia('(max-width: 639px)').matches ||
@@ -350,6 +358,7 @@ export const HeroShowcase: React.FC<HeroShowcaseProps> = ({
       aria-roledescription="carousel"
       role="region"
       aria-label="Featured media"
+      data-focus-zone="hero"
     >
       {outgoingMedia && renderArtwork(outgoingMedia, true)}
       {swipe?.targetMedia && renderArtwork(swipe.targetMedia, false, {
@@ -378,7 +387,7 @@ export const HeroShowcase: React.FC<HeroShowcaseProps> = ({
         key={displayedMedia.id}
         className="relative z-30 h-full flex flex-col justify-end p-4 sm:p-6 md:py-8 md:pr-8 max-w-4xl space-y-3 sm:space-y-4 hero-content-enter"
         style={{
-          paddingLeft: typeof window !== 'undefined' && window.innerWidth >= 768
+          paddingLeft: isTvMode || (typeof window !== 'undefined' && window.innerWidth >= 768)
             ? contentPaddingLeft
             : undefined
         }}
@@ -459,26 +468,32 @@ export const HeroShowcase: React.FC<HeroShowcaseProps> = ({
         <div className="flex items-center space-x-3 pt-2">
           {resumeTarget ? (
             <button
+              data-tv-autofocus="true"
               onClick={handlePlayFeaturedMedia}
-              className="flex items-center space-x-2 text-white font-semibold text-sm px-5 py-2.5 rounded-xl transition-transform transform hover:-translate-y-0.5 cursor-pointer shadow-lg"
+              className={`flex items-center space-x-2 text-white font-semibold rounded-xl transition-transform transform hover:-translate-y-0.5 cursor-pointer shadow-lg ${
+                isTvMode ? 'text-base px-7 py-3.5' : 'text-sm px-5 py-2.5'
+              }`}
               style={{
                 backgroundColor: 'var(--hero-accent)',
                 boxShadow: '0 12px 28px rgba(var(--hero-accent-rgb), 0.24)'
               }}
             >
-              <Play className="w-4 h-4 fill-current" />
+              <Play className={`${isTvMode ? 'w-5 h-5' : 'w-4 h-4'} fill-current`} />
               <span>{resumeTarget.label.toUpperCase()}</span>
             </button>
           ) : (
             <button
+              data-tv-autofocus="true"
               onClick={handleSelectFeaturedMedia}
-              className="flex items-center space-x-2 text-white font-semibold text-sm px-5 py-2.5 rounded-xl transition-transform transform hover:-translate-y-0.5 cursor-pointer"
+              className={`flex items-center space-x-2 text-white font-semibold rounded-xl transition-transform transform hover:-translate-y-0.5 cursor-pointer ${
+                isTvMode ? 'text-base px-7 py-3.5' : 'text-sm px-5 py-2.5'
+              }`}
               style={{
                 backgroundColor: 'var(--hero-accent)',
                 boxShadow: '0 12px 28px rgba(var(--hero-accent-rgb), 0.24)'
               }}
             >
-              <Play className="w-4 h-4 fill-current" />
+              <Play className={`${isTvMode ? 'w-5 h-5' : 'w-4 h-4'} fill-current`} />
               <span>View Details</span>
             </button>
           )}
@@ -486,7 +501,10 @@ export const HeroShowcase: React.FC<HeroShowcaseProps> = ({
       </div>
 
       {canNavigate && (
-        <div className="absolute z-40 right-4 sm:right-8 bottom-5 flex items-center gap-2">
+        <div
+          className="absolute z-40 right-4 sm:right-8 bottom-5 flex items-center gap-2"
+          style={isTvMode ? { right: 'var(--tv-safe-x, 40px)' } : undefined}
+        >
           <button
             type="button"
             onClick={() => navigate(-1)}

@@ -233,6 +233,15 @@ export interface SqliteExecutor {
   ): Promise<{ rowsAffected: number; lastInsertId?: number }>;
 }
 
+export interface RemoteSubtitleInfo {
+  filename: string;
+  extension: string;
+  label: string;
+  streamToken: string;
+  streamUrl?: string;
+  custom?: boolean;
+}
+
 export interface RemoteMediaFileInfo {
   id: string;
   media_id: string;
@@ -247,6 +256,7 @@ export interface RemoteMediaFileInfo {
   parsed_year?: number | null;
   streamToken: string;
   streamUrl?: string;
+  subtitles?: RemoteSubtitleInfo[];
 }
 
 export interface MediaFilesQueryRequest {
@@ -281,6 +291,7 @@ export interface RemotePlayRequest {
   size?: number;
   fileType?: string;
   title?: string;
+  subtitles?: RemoteSubtitleInfo[];
 }
 
 export interface RemotePlayResponse {

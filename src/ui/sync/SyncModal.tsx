@@ -11,6 +11,8 @@ import { syncEngine } from '../../sync/syncEngine';
 import { SyncDeviceRecord, SyncStateSnapshot } from '../../sync/types';
 import { QrPairView } from './QrPairView';
 import { SyncStatusBadge } from './SyncStatusBadge';
+import { useTvBackHandler } from '../../tv/useTvNavigation';
+import { focusElementSafely, popFocusSnapshot, pushFocusSnapshot } from '../../tv/spatialNavigation';
 
 interface SyncModalProps {
   isOpen: boolean;
@@ -41,16 +43,30 @@ export const SyncModal: React.FC<SyncModalProps> = ({ isOpen, onClose }) => {
     return unsub;
   }, []);
 
+  useTvBackHandler(isOpen, () => {
+    onClose();
+    return true;
+  });
+
   useEffect(() => {
     if (!isOpen) return;
+    pushFocusSnapshot();
     setActionMessage(null);
     void refreshDevices();
+    const timer = setTimeout(() => {
+      const target = document.querySelector<HTMLElement>('[data-sync-modal="true"] button');
+      focusElementSafely(target, 'auto');
+    }, 30);
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+      requestAnimationFrame(() => popFocusSnapshot());
+    };
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
@@ -118,6 +134,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({ isOpen, onClose }) => {
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
       role="dialog"
       aria-modal="true"
+      data-focus-zone="modal"
+      data-sync-modal="true"
       aria-label="Local Wi-Fi Sync & Device Pairing"
     >
       <div className="w-full max-w-2xl bg-[#141722] border border-[#262b3d] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">

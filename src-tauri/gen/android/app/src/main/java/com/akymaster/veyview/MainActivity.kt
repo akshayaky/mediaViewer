@@ -1,15 +1,20 @@
 package com.akymaster.veyview
 
+import android.app.UiModeManager
+import android.content.Context
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.ColorDrawable
 import android.media.AudioManager
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.Surface
 import android.view.TextureView
 import android.view.ViewGroup
 import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -20,9 +25,12 @@ import java.lang.ref.WeakReference
 class MainActivity : TauriActivity() {
   private var videoTextureView: TextureView? = null
   private var nativeSurface: Surface? = null
+  private var webViewRef: WeakReference<WebView>? = null
 
   companion object {
     private var instanceRef: WeakReference<MainActivity>? = null
+    @Volatile
+    private var cachedIsTvDevice: Boolean = false
 
     init {
       try {
@@ -33,11 +41,37 @@ class MainActivity : TauriActivity() {
     }
 
     @JvmStatic
+    fun detectTvDevice(context: Context): Boolean {
+      val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+      val isTvUiMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+      val pm = context.packageManager
+      val hasLeanback = pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+      val hasLeanbackOnly = pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK_ONLY)
+      return isTvUiMode || hasLeanback || hasLeanbackOnly
+    }
+
+    @JvmStatic
+    fun isTvDevice(): Boolean {
+      instanceRef?.get()?.let { return detectTvDevice(it) }
+      return cachedIsTvDevice
+    }
+
+    @JvmStatic
+    fun exitTvApp() {
+      instanceRef?.get()?.let { activity ->
+        activity.runOnUiThread {
+          activity.moveTaskToBack(true)
+        }
+      }
+    }
+
+    @JvmStatic
     fun setOrientation(orientation: String) {
       instanceRef?.get()?.let { activity ->
         activity.runOnUiThread {
           val windowInsetsController = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-          when (orientation) {
+          val effectiveOrientation = if (cachedIsTvDevice && orientation == "portrait") "landscape" else orientation
+          when (effectiveOrientation) {
             "landscape" -> {
               activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
               windowInsetsController.hide(WindowInsetsCompat.Type.systemBars())
@@ -48,8 +82,14 @@ class MainActivity : TauriActivity() {
               windowInsetsController.show(WindowInsetsCompat.Type.systemBars())
             }
             else -> {
-              activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-              windowInsetsController.show(WindowInsetsCompat.Type.systemBars())
+              if (cachedIsTvDevice) {
+                activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                windowInsetsController.hide(WindowInsetsCompat.Type.systemBars())
+                windowInsetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+              } else {
+                activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                windowInsetsController.show(WindowInsetsCompat.Type.systemBars())
+              }
             }
           }
           activity.updateVideoSurfaceInsets()
@@ -60,9 +100,61 @@ class MainActivity : TauriActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     instanceRef = WeakReference(this)
+    cachedIsTvDevice = detectTvDevice(this)
     volumeControlStream = AudioManager.STREAM_MUSIC
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+
+    if (cachedIsTvDevice) {
+      requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+      val windowInsetsController = WindowCompat.getInsetsController(window, window.decorView)
+      windowInsetsController.hide(WindowInsetsCompat.Type.systemBars())
+      windowInsetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+
+      onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() {
+          dispatchJsEvent("tv-back", "{}")
+        }
+      })
+    }
+  }
+
+  private fun dispatchJsEvent(eventName: String, detailJson: String) {
+    val webView = webViewRef?.get() ?: return
+    val script = "window.dispatchEvent(new CustomEvent('$eventName', { detail: $detailJson }));"
+    webView.post {
+      webView.evaluateJavascript(script, null)
+    }
+  }
+
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    if (cachedIsTvDevice) {
+      val mediaAction = when (event.keyCode) {
+        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "play-pause"
+        KeyEvent.KEYCODE_MEDIA_PLAY -> "play"
+        KeyEvent.KEYCODE_MEDIA_PAUSE -> "pause"
+        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> "fast-forward"
+        KeyEvent.KEYCODE_MEDIA_REWIND -> "rewind"
+        KeyEvent.KEYCODE_MEDIA_NEXT -> "next"
+        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "previous"
+        KeyEvent.KEYCODE_MEDIA_STOP -> "stop"
+        else -> null
+      }
+      if (mediaAction != null) {
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+          dispatchJsEvent("tv-media-key", "{\"action\":\"$mediaAction\"}")
+        }
+        return true
+      }
+
+      if (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+        if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+          dispatchJsEvent("tv-back", "{}")
+        }
+        return true
+      }
+    }
+    return super.dispatchKeyEvent(event)
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {
@@ -87,8 +179,16 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    webViewRef = WeakReference(webView)
     webView.setBackgroundColor(Color.TRANSPARENT)
     window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+
+    if (cachedIsTvDevice) {
+      webView.isFocusable = true
+      webView.isFocusableInTouchMode = true
+      webView.requestFocus()
+      webView.evaluateJavascript("window.__VEYVIEW_IS_TV__ = true;", null)
+    }
 
     webView.post {
       setupVideoSurface(webView)

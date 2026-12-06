@@ -3,7 +3,7 @@ import { dbService } from '../services/DatabaseService';
 import { DEFAULT_EXTENSION_API_PORT, extensionBridgeService } from '../services/ExtensionBridgeService';
 import { localScannerService, isTauri } from '../services/LocalScannerService';
 import { invoke } from '@tauri-apps/api/core';
-import { AppSettings, MediaCardOrientation, MediaType, UiPreferences } from '../types/media';
+import { AppSettings, MediaCardOrientation, MediaType, TvModePreference, UiPreferences } from '../types/media';
 import { useNotionImporter } from '../hooks/useNotionImporter';
 import { useNotionSync } from '../hooks/useNotionSync';
 import { useLibraryScanner } from '../hooks/useLibraryScanner';
@@ -35,17 +35,21 @@ import {
   Copy,
   Eye,
   EyeOff,
-  RefreshCw
+  RefreshCw,
+  Monitor
 } from 'lucide-react';
 
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
 import { SyncModal } from '../ui/sync/SyncModal';
 import { SyncStatusBadge } from '../ui/sync/SyncStatusBadge';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { useTvMode } from '../tv/TvModeContext';
 
 type SettingsTab = 'general' | 'integrations' | 'advanced';
 
 interface SettingsViewProps {
   isCollapsed?: boolean;
+  initialTab?: SettingsTab;
 }
 
 interface SettingsRowProps {
@@ -175,10 +179,27 @@ function SegmentedControl<T extends string>({
   );
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initialTab }) => {
+  const {
+    isTvMode,
+    isNativeAndroidTv,
+    tvPreference,
+    overscanPadding,
+    fullscreenOnDesktop,
+    setTvPreference,
+    setOverscanPadding,
+    setFullscreenOnDesktop,
+  } = useTvMode();
   const { isDesktop, pagePadding } = useSidebarPadding(isCollapsed);
+  const [clearConfirm, setClearConfirm] = useState<{ type: MediaType; label: string } | null>(null);
   const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
-  const [activeTab, setActiveTab] = useState<SettingsTab>('general');
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab || 'general');
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
   const [settings, setSettings] = useState<AppSettings>({});
 
   // Input states
@@ -239,6 +260,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed }) => {
 
   const [tokenInput, setTokenInput] = useState(notionToken);
   const [selectedDbId, setSelectedDbId] = useState(notionDbId);
+  const csvFileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     dbService.getSettings().then(nextSettings => {
@@ -343,11 +365,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed }) => {
     }
   };
 
-  const handleClearMediaType = async (type: MediaType, label: string) => {
-    if (!window.confirm(`Delete all ${label.toLowerCase()} and their related library records? Local files on disk will not be deleted.`)) {
-      return;
-    }
+  const handleClearMediaType = (type: MediaType, label: string) => {
+    setClearConfirm({ type, label });
+  };
 
+  const executeClearMediaType = async (type: MediaType, label: string) => {
+    setClearConfirm(null);
     setDeleteError('');
     try {
       const deletedCount = await dbService.clearMediaByType(type);
@@ -545,10 +568,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed }) => {
 
   return (
     <div
+      data-focus-zone="settings"
       className="p-4 sm:p-6 md:p-8 pb-24 md:pb-8 space-y-8 max-w-[1400px] w-full mx-auto transition-all duration-300"
       style={{
         paddingLeft: pagePadding,
-        paddingTop: isDesktop ? '' : 'calc(env(safe-area-inset-top, 0px) + 12px)'
+        paddingRight: isTvMode ? 'var(--tv-safe-x, 40px)' : undefined,
+        paddingTop: isTvMode ? 'var(--tv-safe-y, 24px)' : (isDesktop ? '' : 'calc(env(safe-area-inset-top, 0px) + 12px)'),
+        paddingBottom: isTvMode ? 'calc(2rem + var(--tv-safe-y, 24px))' : undefined
       }}
     >
       {/* Hidden Folder Directory Inputs */}
@@ -643,6 +669,96 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed }) => {
       {/* 1. GENERAL TAB */}
       {activeTab === 'general' && (
         <div className="space-y-8 animate-fadeIn">
+          {isTvMode && (
+            <SettingsSection
+              title="Pair & Sync from PC or Phone"
+              description="Recommended on TV: sync your library, API keys, and stream files over LAN instead of typing on a TV remote."
+              icon={<Wifi className="w-5 h-5 text-[#E27D12]" />}
+              headerAction={
+                <button
+                  type="button"
+                  onClick={() => setIsSyncModalOpen(true)}
+                  className="bg-[#E27D12] hover:bg-[#c96d0d] text-white font-semibold text-xs px-4 py-2 rounded-lg shadow-sm transition-all cursor-pointer"
+                >
+                  Open QR Pairing & Sync
+                </button>
+              }
+            >
+              <SettingsRow
+                title="LAN Sync & Remote Streaming"
+                description="Pair with your desktop or mobile Veyview instance using a QR code to sync catalog data and stream local files directly to this TV."
+              >
+                <SyncStatusBadge onClick={() => setIsSyncModalOpen(true)} />
+              </SettingsRow>
+            </SettingsSection>
+          )}
+
+          {/* TV & 10-Foot Experience */}
+          <SettingsSection
+            title="TV & 10-Foot Experience"
+            description={
+              isNativeAndroidTv
+                ? 'Android TV detected automatically. Configure overscan safe-area and remote navigation behavior.'
+                : 'Enable 10-foot D-pad, gamepad, and couch-friendly scaling on Desktop or override auto-detection.'
+            }
+            icon={<Monitor className="w-5 h-5 text-[#E27D12]" />}
+          >
+            <SettingsRow
+              title="TV Mode"
+              description="Auto enables 10-foot UI on Android TV devices. Choose Always On to test or use Big Picture mode on Desktop."
+            >
+              <SegmentedControl<TvModePreference>
+                value={tvPreference}
+                onChange={pref => {
+                  void setTvPreference(pref);
+                  setSavedMessage(`TV Mode set to ${pref === 'auto' ? 'Auto' : pref === 'on' ? 'Always On' : 'Off'}.`);
+                  setTimeout(() => setSavedMessage(''), 3000);
+                }}
+                options={[
+                  { value: 'auto', label: 'Auto' },
+                  { value: 'on', label: 'Always On' },
+                  { value: 'off', label: 'Off' },
+                ]}
+              />
+            </SettingsRow>
+
+            <SettingsRow
+              title="TV Overscan Safe Margin"
+              description="Adds outer edge padding so cards and controls stay clear of TV bezel overscan."
+            >
+              <SegmentedControl<'24' | '40' | '64'>
+                value={String(overscanPadding <= 28 ? 24 : overscanPadding >= 56 ? 64 : 40) as '24' | '40' | '64'}
+                onChange={val => {
+                  void setOverscanPadding(Number(val));
+                  setSavedMessage('TV overscan margin updated.');
+                  setTimeout(() => setSavedMessage(''), 3000);
+                }}
+                options={[
+                  { value: '24', label: 'Compact (24px)' },
+                  { value: '40', label: 'Standard (40px)' },
+                  { value: '64', label: 'Wide (64px)' },
+                ]}
+              />
+            </SettingsRow>
+
+            {!isAndroid && (
+              <SettingsRow
+                title="Fullscreen in Desktop TV Mode"
+                description="Automatically switch the desktop window to fullscreen when TV Mode is active."
+              >
+                <SettingsToggle
+                  checked={fullscreenOnDesktop}
+                  ariaLabel="Fullscreen in Desktop TV Mode"
+                  onChange={checked => {
+                    void setFullscreenOnDesktop(checked);
+                    setSavedMessage('Desktop TV fullscreen preference updated.');
+                    setTimeout(() => setSavedMessage(''), 3000);
+                  }}
+                />
+              </SettingsRow>
+            )}
+          </SettingsSection>
+
           {/* Section 1: Local Library */}
           <SettingsSection
             title="Local Library"
@@ -1170,11 +1286,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed }) => {
           >
             <div className="p-5 sm:p-6 space-y-5">
               <div className="flex flex-wrap items-center gap-4">
-                <label className="flex items-center space-x-2 bg-[#E27D12] hover:bg-[#c96d0d] text-white font-semibold text-xs px-4 py-2.5 rounded-xl cursor-pointer transition-all shadow-md">
+                <button
+                  type="button"
+                  onClick={() => csvFileInputRef.current?.click()}
+                  className="flex items-center space-x-2 bg-[#E27D12] hover:bg-[#c96d0d] text-white font-semibold text-xs px-4 py-2.5 rounded-xl cursor-pointer transition-all shadow-md"
+                >
                   <Upload className="w-4 h-4" />
                   <span>Select Notion CSV File</span>
-                  <input type="file" accept=".csv" onChange={handleCsvFileUpload} className="hidden" />
-                </label>
+                </button>
+                <input
+                  ref={csvFileInputRef}
+                  type="file"
+                  accept=".csv"
+                  onChange={handleCsvFileUpload}
+                  className="hidden"
+                />
                 {csvRows.length > 0 && (
                   <span className="text-xs text-emerald-400 font-medium flex items-center space-x-1.5">
                     <CheckCircle2 className="w-4 h-4" />
@@ -1448,6 +1574,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed }) => {
       <SyncModal
         isOpen={isSyncModalOpen}
         onClose={() => setIsSyncModalOpen(false)}
+      />
+
+      <ConfirmModal
+        isOpen={clearConfirm !== null}
+        title={`Delete All ${clearConfirm?.label || 'Media'}`}
+        message={
+          clearConfirm
+            ? `Delete all ${clearConfirm.label.toLowerCase()} and their related library records? Local files on disk will not be deleted.`
+            : ''
+        }
+        confirmLabel="Delete All"
+        destructive
+        onConfirm={() => {
+          if (clearConfirm) {
+            void executeClearMediaType(clearConfirm.type, clearConfirm.label);
+          }
+        }}
+        onCancel={() => setClearConfirm(null)}
       />
     </div>
   );

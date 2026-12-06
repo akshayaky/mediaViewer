@@ -8,7 +8,10 @@ import { localScannerService } from '../services/LocalScannerService';
 import { createMkvAudioTrackExtractor, createMkvSubtitleExtractor, extractMkvAudioTracks, extractMkvSubtitleTracks } from '../services/SubtitleExtraction';
 import { useSkipDetection } from '../hooks/useSkipDetection';
 import { getNextEpisodePromptTime } from '../helper/nextEpisodePrompt';
+import { useLogoLuminance } from '../helper/useDominantColour';
 import { TitleBarDragRegion } from './TitleBarDragRegion';
+import { useTvMode } from '../tv/TvModeContext';
+import { focusElementSafely, moveFocus, popFocusSnapshot, pushFocusSnapshot } from '../tv/spatialNavigation';
 import {
   createVideoFramePreviewSession,
   getCachedVideoFrame,
@@ -473,15 +476,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const isMutedRef = useRef<boolean>(false);
   const [audioSettingsLoaded, setAudioSettingsLoaded] = useState<boolean>(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
+  const { isTvMode } = useTvMode();
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => Boolean(isTauri && !isAndroid));
   const [fillVideoToScreen, setFillVideoToScreen] = useState<boolean>(() => Boolean(initialFillToScreen));
   const [fillSettingsLoaded, setFillSettingsLoaded] = useState<boolean>(false);
 
-  const showPortraitLayout = isMobilePortrait && !isFullscreen;
-  const showWindowControls = !isFullscreen && !isAndroid && !showPortraitLayout;
+  const showPortraitLayout = !isTvMode && isMobilePortrait && !isFullscreen;
+  const showWindowControls = !isTvMode && !isFullscreen && !isAndroid && !showPortraitLayout;
   const showPortraitLayoutRef = useRef(showPortraitLayout);
 
   const effectiveLogoUrl = logoUrl || media.logo;
+  const { isDarkLogo } = useLogoLuminance(effectiveLogoUrl);
   const [logoFailed, setLogoFailed] = useState<boolean>(false);
   useEffect(() => {
     setLogoFailed(false);
@@ -579,6 +584,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const lastNativeAidRef = useRef<string | null>(null);
   const lastNativeSidRef = useRef<string | null>(null);
   const subtitleAutoSelectionDoneRef = useRef(false);
+  const audioAutoSelectionDoneRef = useRef(false);
+  const savedFilePrefsRef = useRef<{
+    subtitleId?: string;
+    audioTrackId?: string;
+    subtitleStyle?: SubtitleStyleSettings;
+  }>({});
+  const subtitleStyleRef = useRef<SubtitleStyleSettings>(subtitleStyle);
+  subtitleStyleRef.current = subtitleStyle;
   const [audioTrackSupport, setAudioTrackSupport] = useState<boolean | null>(null);
   const subtitleTrackElementsRef = useRef(new Map<string, HTMLTrackElement>());
 
@@ -607,6 +620,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const seekbarContainerRef = useRef<HTMLDivElement>(null);
   const seekInputRef = useRef<HTMLInputElement>(null);
   const volumeInputRef = useRef<HTMLInputElement>(null);
+  const playPauseBtnRef = useRef<HTMLButtonElement>(null);
+  const backBtnRef = useRef<HTMLButtonElement>(null);
+  const episodePickerBtnRef = useRef<HTMLButtonElement>(null);
+  const activePanelRef = useRef<HTMLDivElement>(null);
   const isScrubbingRef = useRef(false);
   const isPointerOverSeekbarRef = useRef(false);
   const previewSessionRef = useRef<VideoFramePreviewSession | null>(null);
@@ -623,6 +640,30 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     setShowSubtitleStyleEditor(false);
     setShowAudioPicker(false);
   }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.setAttribute('data-tv-player-active', 'true');
+    return () => {
+      document.documentElement.removeAttribute('data-tv-player-active');
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isTvMode || !isAnyPanelOpen) return;
+    pushFocusSnapshot();
+    const timer = setTimeout(() => {
+      const panelEl = activePanelRef.current;
+      const target =
+        panelEl?.querySelector<HTMLElement>('[data-tv-selected="true"]:not([disabled]), [aria-selected="true"]:not([disabled])') ||
+        panelEl?.querySelector<HTMLElement>('button:not([disabled]), input, select');
+      focusElementSafely(target, 'auto');
+    }, 30);
+    return () => {
+      clearTimeout(timer);
+      requestAnimationFrame(() => popFocusSnapshot());
+    };
+  }, [isTvMode, isAnyPanelOpen]);
 
   // Android back button & mobile sheet popstate handling
   useEffect(() => {
@@ -974,12 +1015,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     const trackId = id.startsWith('sidecar:') ? id.slice('sidecar:'.length) : id;
     const track = [...subtitleTracks, ...embeddedSubtitleTracks].find(item => item.id === trackId);
     showPlaybackNotice(id === 'off' ? 'Subtitles Off' : track?.label || 'Subtitle changed');
+    savedFilePrefsRef.current = { ...savedFilePrefsRef.current, subtitleId: id };
+    void dbService.saveLocalFilePlaybackPreferences(activeFile.id, { subtitleId: id }).catch(err => {
+      console.error('Failed to save subtitle preference:', err);
+    });
     if (useNativePlayer) {
       const nativeId = id === 'off' ? 'no' : trackId;
       lastNativeSidRef.current = nativeId;
       void nativePlayerService.setSubtitleTrack(nativeId);
     }
-  }, [subtitleTracks, embeddedSubtitleTracks, showPlaybackNotice, useNativePlayer]);
+  }, [activeFile.id, subtitleTracks, embeddedSubtitleTracks, showPlaybackNotice, useNativePlayer]);
 
   const handleLoadCustomSubtitle = useCallback(async () => {
     if (!isTauri) {
@@ -1035,6 +1080,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     setSelectedAudioTrackId(trackId);
     const track = audioTracks.find(item => item.id === trackId);
     showPlaybackNotice(track?.label ? `Audio: ${track.label}` : 'Audio track changed');
+    savedFilePrefsRef.current = { ...savedFilePrefsRef.current, audioTrackId: trackId };
+    void dbService.saveLocalFilePlaybackPreferences(activeFile.id, { audioTrackId: trackId }).catch(err => {
+      console.error('Failed to save audio preference:', err);
+    });
     if (useNativePlayer) {
       lastNativeAidRef.current = trackId;
       void nativePlayerService.setAudioTrack(trackId);
@@ -1046,7 +1095,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         }
       }
     }
-  }, [audioTracks, showPlaybackNotice, useNativePlayer]);
+  }, [activeFile.id, audioTracks, showPlaybackNotice, useNativePlayer]);
 
   const cycleAudio = useCallback((reverse: boolean = false) => {
     if (audioTracks.length === 0) return;
@@ -1117,8 +1166,55 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
    }, [selectedSubtitleId, subtitleTracks, embeddedSubtitleTracks, setLastSelectedSubtitleId, selectSubtitle]);
 
   // Load Settings
+  const applyNativeSubtitleStyle = useCallback((style: SubtitleStyleSettings) => {
+    if (!useNativePlayer) return;
+    void nativePlayerService.setProperty('sub-use-margins', 'no');
+    void nativePlayerService.setProperty('sub-scale-by-window', showPortraitLayoutRef.current ? 'no' : 'yes');
+    void nativePlayerService.setProperty('sub-ass-scale-with-window', showPortraitLayoutRef.current ? 'no' : 'yes');
+    const baseFontSize = isTvMode ? 30 : isAndroid ? 26 : DEFAULT_SUBTITLE_STYLE.fontSize * 2;
+    void nativePlayerService.setProperty('sub-font-size', String(baseFontSize));
+    if (style.fontSize) {
+      const subScale = style.fontSize / DEFAULT_SUBTITLE_STYLE.fontSize;
+      void nativePlayerService.setProperty('sub-scale', subScale.toFixed(3));
+    }
+    if (style.textColor) {
+      void nativePlayerService.setProperty('sub-color', style.textColor);
+    }
+    if (style.outline !== undefined) {
+      void nativePlayerService.setProperty('sub-border-size', style.outline ? '3' : '0');
+    }
+    if (style.fontFamily) {
+      const rawFont = style.fontFamily.split(',')[0].replace(/['"]/g, '').trim();
+      const cleanFont = rawFont === 'system-ui' ? 'sans-serif' : rawFont;
+      void nativePlayerService.setProperty('sub-font', cleanFont);
+    }
+    if (style.background === 'none') {
+      void nativePlayerService.setProperty('sub-border-style', 'outline-and-shadow');
+      void nativePlayerService.setProperty('sub-back-color', '0.0/0.0/0.0/0.0');
+      void nativePlayerService.setProperty('sub-shadow-offset', '0');
+    } else {
+      const backColor = style.background === 'solid'
+        ? '0.0/0.0/0.0/1.0'
+        : '0.0/0.0/0.0/0.65';
+      void nativePlayerService.setProperty('sub-border-style', 'background-box');
+      void nativePlayerService.setProperty('sub-back-color', backColor);
+      void nativePlayerService.setProperty('sub-shadow-offset', '4');
+    }
+    // 'scale' respects author-styled subtitles (ASS/SSA), while applying appearance settings to plain text (SRT/VTT)
+    void nativePlayerService.setProperty('sub-ass-override', 'scale');
+    void nativePlayerService.setProperty('sub-pos', getNativeSubPos(style.verticalPosition, showControlsRef.current));
+  }, [useNativePlayer]);
+
   useEffect(() => {
-    dbService.getSettings().then(s => {
+    let active = true;
+    setSubtitleStyleLoaded(false);
+    audioAutoSelectionDoneRef.current = false;
+    Promise.all([
+      dbService.getSettings(),
+      dbService.getLocalFilePlaybackPreferences(activeFile.id)
+    ]).then(([s, filePrefs]) => {
+      if (!active) return;
+      savedFilePrefsRef.current = filePrefs;
       setAutoplayNextSetting(s.autoplay_next_episode !== false);
       const audioSettings = s.player_audio_settings;
       if (audioSettings && Number.isFinite(audioSettings.volume)) {
@@ -1138,13 +1234,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         fillVideoToScreenRef.current = s.player_fill_to_screen;
       }
       setFillSettingsLoaded(true);
-      setSubtitleStyle(normalizeSubtitleStyle(s.player_subtitle_style));
+      setSubtitleStyle(normalizeSubtitleStyle(filePrefs.subtitleStyle ?? s.player_subtitle_style));
       setSubtitleStyleLoaded(true);
       setAudioSettingsLoaded(true);
     }).catch(error => {
       console.error('Failed to load player settings:', error);
     });
-  }, [useNativePlayer]);
+    return () => {
+      active = false;
+    };
+  }, [useNativePlayer, activeFile.id]);
 
   useEffect(() => {
     if (!fillSettingsLoaded) return;
@@ -1158,43 +1257,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     void dbService.saveSetting('player_subtitle_style', subtitleStyle).catch(error => {
       console.error('Failed to save subtitle style:', error);
     });
-    if (useNativePlayer) {
-      void nativePlayerService.setProperty('sub-use-margins', 'no');
-      void nativePlayerService.setProperty('sub-scale-by-window', showPortraitLayout ? 'no' : 'yes');
-      void nativePlayerService.setProperty('sub-ass-scale-with-window', showPortraitLayout ? 'no' : 'yes');
-      const baseFontSize = isAndroid ? 26 : DEFAULT_SUBTITLE_STYLE.fontSize * 2;
-      void nativePlayerService.setProperty('sub-font-size', String(baseFontSize));
-      if (subtitleStyle.fontSize) {
-        const subScale = subtitleStyle.fontSize / DEFAULT_SUBTITLE_STYLE.fontSize;
-        void nativePlayerService.setProperty('sub-scale', subScale.toFixed(3));
-      }
-      if (subtitleStyle.textColor) {
-        void nativePlayerService.setProperty('sub-color', subtitleStyle.textColor);
-      }
-      if (subtitleStyle.outline !== undefined) {
-        void nativePlayerService.setProperty('sub-border-size', subtitleStyle.outline ? '3' : '0');
-      }
-      if (subtitleStyle.fontFamily) {
-        const rawFont = subtitleStyle.fontFamily.split(',')[0].replace(/['"]/g, '').trim();
-        const cleanFont = rawFont === 'system-ui' ? 'sans-serif' : rawFont;
-        void nativePlayerService.setProperty('sub-font', cleanFont);
-      }
-      if (subtitleStyle.background === 'none') {
-        void nativePlayerService.setProperty('sub-border-style', 'outline-and-shadow');
-        void nativePlayerService.setProperty('sub-back-color', '0.0/0.0/0.0/0.0');
-        void nativePlayerService.setProperty('sub-shadow-offset', '0');
-      } else {
-        const backColor = subtitleStyle.background === 'solid'
-          ? '0.0/0.0/0.0/1.0'
-          : '0.0/0.0/0.0/0.65';
-        void nativePlayerService.setProperty('sub-border-style', 'background-box');
-        void nativePlayerService.setProperty('sub-back-color', backColor);
-        void nativePlayerService.setProperty('sub-shadow-offset', '4');
-      }
-      // 'scale' respects author-styled subtitles (ASS/SSA), while applying appearance settings to plain text (SRT/VTT)
-      void nativePlayerService.setProperty('sub-ass-override', 'scale');
-    }
-  }, [subtitleStyleLoaded, subtitleStyle, useNativePlayer, showPortraitLayout]);
+    void dbService.saveLocalFilePlaybackPreferences(activeFile.id, { subtitleStyle }).catch(error => {
+      console.error('Failed to save file subtitle style:', error);
+    });
+    applyNativeSubtitleStyle(subtitleStyle);
+  }, [subtitleStyleLoaded, subtitleStyle, activeFile.id, applyNativeSubtitleStyle, showPortraitLayout]);
 
   // Shift subtitles up when on-screen controls are active so controls don't occlude them;
   // Shift subtitles back down when on-screen controls hide
@@ -1339,7 +1406,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             }));
             extractedAudioTracksRef.current = mappedAudio;
             setAudioTracks(mappedAudio);
-            setSelectedAudioTrackId(extractedAudioTracks[0].id);
+            const savedAudioId = savedFilePrefsRef.current.audioTrackId;
+            const preferredAudio = savedAudioId && mappedAudio.some(t => t.id === savedAudioId)
+              ? savedAudioId
+              : extractedAudioTracks[0].id;
+            setSelectedAudioTrackId(preferredAudio);
             setAudioTrackSupport(true);
           }
         } catch (subtitleParseError) {
@@ -1350,6 +1421,19 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           if (isMounted) setSubtitleError(message);
         } finally {
           if (isMounted) setMkvParsing(false);
+        }
+      }
+
+      if (activeFile.remote_subtitles && activeFile.remote_subtitles.length > 0) {
+        for (const remoteSub of activeFile.remote_subtitles) {
+          if (!remoteSub.streamUrl) continue;
+          if (discoveredTracks.some(track => track.id === remoteSub.streamUrl)) continue;
+          try {
+            const remoteTrack = await subtitleService.loadRemoteSubtitleTrack(remoteSub);
+            discoveredTracks.push(remoteTrack);
+          } catch (remoteSubErr) {
+            console.warn('Failed to load remote subtitle track:', remoteSub.filename, remoteSubErr);
+          }
         }
       }
 
@@ -1402,6 +1486,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   setLoading(false);
                 }
               }, 2500);
+              let externalSubsLoaded = false;
 
               const unlistenState = nativePlayerService.onStateChange((state) => {
                 if (!isMounted) return;
@@ -1422,10 +1507,34 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   setLoading(false);
                   void nativePlayerService.setProperty('video-align-y', showPortraitLayoutRef.current ? '-1.0' : '0.0');
                   void nativePlayerService.setProperty('panscan', (!showPortraitLayoutRef.current && fillVideoToScreenRef.current) ? '1.0' : '0.0');
-                  void nativePlayerService.setProperty('sub-use-margins', 'no');
-                  void nativePlayerService.setProperty('sub-scale-by-window', showPortraitLayoutRef.current ? 'no' : 'yes');
-                  void nativePlayerService.setProperty('sub-ass-scale-with-window', showPortraitLayoutRef.current ? 'no' : 'yes');
-                  void nativePlayerService.setProperty('sub-pos', getNativeSubPos(subtitleVerticalPosRef.current, showControlsRef.current));
+                  applyNativeSubtitleStyle(subtitleStyleRef.current);
+                }
+                if ((state.isReady || state.isFrameReady) && !externalSubsLoaded) {
+                  externalSubsLoaded = true;
+                  void (async () => {
+                    try {
+                      const customSubtitlePaths = await dbService.getCustomSubtitlesForFile(activeFile.id);
+                      for (const customPath of customSubtitlePaths) {
+                        try {
+                          await nativePlayerService.addSubtitleFile(customPath);
+                        } catch (customSubErr) {
+                          console.warn('Failed to load saved custom subtitle into native player:', customPath, customSubErr);
+                        }
+                      }
+                    } catch (customDbErr) {
+                      console.warn('Failed to query saved custom subtitles:', customDbErr);
+                    }
+                    if (activeFile.remote_subtitles && activeFile.remote_subtitles.length > 0) {
+                      for (const remoteSub of activeFile.remote_subtitles) {
+                        if (!remoteSub.streamUrl) continue;
+                        try {
+                          await nativePlayerService.addSubtitleFile(remoteSub.streamUrl);
+                        } catch (remoteSubErr) {
+                          console.warn('Failed to load remote subtitle into native player:', remoteSub.filename, remoteSubErr);
+                        }
+                      }
+                    }
+                  })();
                 }
                 if (state.audioTracks.length > 0) {
                   setAudioTracks(prev => {
@@ -1436,7 +1545,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     return state.audioTracks.map(t => ({ id: t.id, label: t.title }));
                   });
                   setAudioTrackSupport(true);
-                  if (state.selectedAudioTrackId) {
+                  const savedAudioId = savedFilePrefsRef.current.audioTrackId;
+                  if (!audioAutoSelectionDoneRef.current && savedAudioId && state.audioTracks.some(t => t.id === savedAudioId)) {
+                    audioAutoSelectionDoneRef.current = true;
+                    lastNativeAidRef.current = savedAudioId;
+                    setSelectedAudioTrackId(savedAudioId);
+                    if (state.selectedAudioTrackId !== savedAudioId) {
+                      void nativePlayerService.setAudioTrack(savedAudioId);
+                    }
+                  } else if (state.selectedAudioTrackId) {
+                    audioAutoSelectionDoneRef.current = true;
                     lastNativeAidRef.current = state.selectedAudioTrackId;
                     setSelectedAudioTrackId(state.selectedAudioTrackId);
                   }
@@ -1455,7 +1573,26 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     }));
                   });
                   setSubtitleTracksLoaded(true);
-                  if (state.selectedSubtitleTrackId) {
+                  const savedSubId = savedFilePrefsRef.current.subtitleId;
+                  if (!subtitleAutoSelectionDoneRef.current && savedSubId !== undefined) {
+                    subtitleAutoSelectionDoneRef.current = true;
+                    setSubtitleAutoSelectionDone(true);
+                    if (savedSubId === 'off') {
+                      lastNativeSidRef.current = 'no';
+                      setSelectedSubtitleId('off');
+                      void nativePlayerService.setSubtitleTrack('no');
+                    } else {
+                      const normalizedSavedId = savedSubId.replace(/^(sidecar|embedded):/, '');
+                      const matched = state.subtitleTracks.find(t => t.id === normalizedSavedId) || state.subtitleTracks[0];
+                      lastNativeSidRef.current = matched.id;
+                      setSelectedSubtitleId(matched.id);
+                      if (state.selectedSubtitleTrackId !== matched.id) {
+                        void nativePlayerService.setSubtitleTrack(matched.id);
+                      }
+                    }
+                  } else if (state.selectedSubtitleTrackId) {
+                    subtitleAutoSelectionDoneRef.current = true;
+                    setSubtitleAutoSelectionDone(true);
                     lastNativeSidRef.current = state.selectedSubtitleTrackId;
                     setSelectedSubtitleId(state.selectedSubtitleTrackId);
                   } else if (!subtitleAutoSelectionDoneRef.current) {
@@ -1483,18 +1620,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               try {
                 await nativePlayerService.loadFile(activeFile.path, initialPosition);
                 console.info('[VideoPlayerModal] File loaded into native player at position:', initialPosition);
-                try {
-                  const customSubtitlePaths = await dbService.getCustomSubtitlesForFile(activeFile.id);
-                  for (const customPath of customSubtitlePaths) {
-                    try {
-                      await nativePlayerService.addSubtitleFile(customPath);
-                    } catch (customSubErr) {
-                      console.warn('Failed to load saved custom subtitle into native player:', customPath, customSubErr);
-                    }
-                  }
-                } catch (customDbErr) {
-                  console.warn('Failed to query saved custom subtitles:', customDbErr);
-                }
                 void nativePlayerService.setProperty('video-align-y', showPortraitLayoutRef.current ? '-1.0' : '0.0');
                 void nativePlayerService.setProperty('panscan', (!showPortraitLayoutRef.current && fillVideoToScreenRef.current) ? '1.0' : '0.0');
                 void nativePlayerService.setProperty('sub-use-margins', 'no');
@@ -1630,6 +1755,29 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   useEffect(() => {
     if (!subtitleTracksLoaded || !videoMetadataLoaded || subtitleAutoSelectionDone) return;
 
+    const savedSubId = savedFilePrefsRef.current.subtitleId;
+    if (savedSubId === 'off') {
+      setSelectedSubtitleId('off');
+      setSubtitleAutoSelectionDone(true);
+      return;
+    }
+
+    if (savedSubId) {
+      const normalizedSavedId = savedSubId.replace(/^(sidecar|embedded):/, '');
+      const matchingSidecar = subtitleTracks.find(t => `sidecar:${t.id}` === savedSubId || t.id === normalizedSavedId);
+      if (matchingSidecar) {
+        setSelectedSubtitleId(`sidecar:${matchingSidecar.id}`);
+        setSubtitleAutoSelectionDone(true);
+        return;
+      }
+      const matchingEmbedded = embeddedSubtitleTracks.find(t => t.id === savedSubId || t.id === normalizedSavedId);
+      if (matchingEmbedded) {
+        setSelectedSubtitleId(matchingEmbedded.id);
+        setSubtitleAutoSelectionDone(true);
+        return;
+      }
+    }
+
     const preferredTrack = subtitleTracks.find(track => track.custom)
       || subtitleTracks.find(track => track.embedded)
       || embeddedSubtitleTracks[0]
@@ -1740,6 +1888,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     label: tracks[index].label || tracks[index].language || `Audio Track ${index + 1}`
   }));
   setAudioTracks(parsedTracks);
+  const savedAudioId = savedFilePrefsRef.current.audioTrackId;
+  if (savedAudioId && parsedTracks.some(t => t.id === savedAudioId)) {
+    setSelectedAudioTrackId(savedAudioId);
+    return;
+  }
   const enabledTrackIndex = Array.from({ length: tracks.length })
     .findIndex((_, index) => tracks[index].enabled);
   setSelectedAudioTrackId(String(enabledTrackIndex >= 0 ? enabledTrackIndex : 0));
@@ -2096,25 +2249,153 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     await applyFullscreen(nextFs);
   }, [isFullscreen, applyFullscreen]);
 
-  // Keyboard Shortcuts
+  const seekByDelta = useCallback((delta: number) => {
+    const video = videoRef.current;
+    revealControls();
+    setShowSeekLeft(delta < 0);
+    setShowSeekRight(delta > 0);
+    setTimeout(() => {
+      setShowSeekLeft(false);
+      setShowSeekRight(false);
+    }, 800);
+
+    if (useNativePlayer) {
+      const next = Math.max(0, Math.min(durationRef.current || Number.MAX_SAFE_INTEGER, currentTimeRef.current + delta));
+      void nativePlayerService.seek(next);
+      setCurrentTime(next);
+      currentTimeRef.current = next;
+      notifySkipSeek(next);
+    } else if (video) {
+      const maxDur = Number.isFinite(video.duration) ? video.duration : Number.MAX_SAFE_INTEGER;
+      const next = Math.max(0, Math.min(maxDur, video.currentTime + delta));
+      video.currentTime = next;
+      setCurrentTime(video.currentTime);
+      notifySkipSeek(video.currentTime);
+    }
+  }, [notifySkipSeek, revealControls, useNativePlayer]);
+
+  // Keyboard & TV Remote Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Allow player shortcuts even if a player range slider still holds focus; blur it first.
       const target = e.target as HTMLElement | null;
-      if (target) {
-        const isPlayerSlider =
-          target instanceof HTMLInputElement &&
-          target.type === 'range' &&
-          target.dataset.playerSlider === 'true';
+      const isPlayerSlider =
+        target instanceof HTMLInputElement &&
+        target.type === 'range' &&
+        target.dataset.playerSlider === 'true';
+
+      if (!isTvMode && target) {
         if (isPlayerSlider) {
           target.blur();
         } else if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
+          return;
+        }
+      } else if (isTvMode && target && !isPlayerSlider && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
+        if (e.key !== 'Escape' && e.key !== 'Backspace' && e.key !== 'ArrowUp' && e.key !== 'ArrowDown') {
           return;
         }
       }
 
       const video = videoRef.current;
       if (!video && !useNativePlayer) return;
+
+      if (isTvMode) {
+        // 1. Picker / Episodes Panel open: trap D-pad inside active panel
+        if (isAnyPanelOpenRef.current) {
+          if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'BrowserBack') {
+            e.preventDefault();
+            closeAllPanels();
+            revealControls();
+            return;
+          }
+          if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+            e.preventDefault();
+            const dir = e.key === 'ArrowUp' ? 'up' : e.key === 'ArrowDown' ? 'down' : e.key === 'ArrowLeft' ? 'left' : 'right';
+            moveFocus(dir, activePanelRef.current ?? containerRef.current ?? undefined);
+            return;
+          }
+          return;
+        }
+
+        // 2. OSD Hidden (Playback mode)
+        if (!showControlsRef.current) {
+          switch (e.key) {
+            case 'Enter':
+            case ' ':
+            case 'k':
+            case 'K':
+              e.preventDefault();
+              togglePlay();
+              return;
+            case 'ArrowLeft':
+              e.preventDefault();
+              seekByDelta(e.shiftKey ? -5 : -10);
+              return;
+            case 'ArrowRight':
+              e.preventDefault();
+              seekByDelta(e.shiftKey ? 5 : 10);
+              return;
+            case 'ArrowUp':
+              e.preventDefault();
+              revealControls();
+              requestAnimationFrame(() => focusElementSafely(episodePickerBtnRef.current ?? backBtnRef.current, 'auto'));
+              return;
+            case 'ArrowDown':
+              e.preventDefault();
+              revealControls();
+              requestAnimationFrame(() => focusElementSafely(seekInputRef.current ?? playPauseBtnRef.current, 'auto'));
+              return;
+            case 'Escape':
+            case 'Backspace':
+            case 'BrowserBack':
+              e.preventDefault();
+              void handleExitPlayer();
+              return;
+          }
+        } else {
+          // 3. OSD Visible (Control navigation mode)
+          if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'BrowserBack') {
+            e.preventDefault();
+            setShowControls(false);
+            containerRef.current?.focus({ preventScroll: true });
+            return;
+          }
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+            revealControls();
+            if (target === seekInputRef.current) {
+              e.preventDefault();
+              seekByDelta(e.key === 'ArrowLeft' ? -10 : 10);
+              return;
+            }
+            e.preventDefault();
+            moveFocus(e.key === 'ArrowLeft' ? 'left' : 'right', containerRef.current ?? undefined);
+            return;
+          }
+          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (e.key === 'ArrowUp' && target === seekInputRef.current) {
+              setShowControls(false);
+              containerRef.current?.focus({ preventScroll: true });
+              return;
+            }
+            revealControls();
+            moveFocus(e.key === 'ArrowUp' ? 'up' : 'down', containerRef.current ?? undefined);
+            return;
+          }
+          if (
+            e.key === 'Enter' &&
+            (target === seekInputRef.current ||
+              target === containerRef.current ||
+              target === document.body ||
+              target === document.documentElement ||
+              !target)
+          ) {
+            e.preventDefault();
+            revealControls();
+            togglePlay();
+            return;
+          }
+        }
+      }
 
       switch (e.key) {
         case ' ':
@@ -2125,45 +2406,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           break;
         case 'ArrowLeft':
           e.preventDefault();
-          revealControls();
-          setShowSeekLeft(true);
-          setShowSeekRight(false);
-          setTimeout(() => setShowSeekLeft(false), 800);
-          {
-            const delta = e.shiftKey ? -5 : -10;
-            if (useNativePlayer) {
-              const next = Math.max(0, currentTimeRef.current + delta);
-              void nativePlayerService.seek(next);
-              setCurrentTime(next);
-              currentTimeRef.current = next;
-              notifySkipSeek(next);
-            } else if (video) {
-              video.currentTime = Math.max(0, video.currentTime + delta);
-              setCurrentTime(video.currentTime);
-              notifySkipSeek(video.currentTime);
-            }
-          }
+          seekByDelta(e.shiftKey ? -5 : -10);
           break;
         case 'ArrowRight':
           e.preventDefault();
-          revealControls();
-          setShowSeekLeft(false);
-          setShowSeekRight(true);
-          setTimeout(() => setShowSeekRight(false), 800);
-          {
-            const delta = e.shiftKey ? 5 : 10;
-            if (useNativePlayer) {
-              const next = Math.min(durationRef.current, currentTimeRef.current + delta);
-              void nativePlayerService.seek(next);
-              setCurrentTime(next);
-              currentTimeRef.current = next;
-              notifySkipSeek(next);
-            } else if (video) {
-              video.currentTime = Math.min(video.duration, video.currentTime + delta);
-              setCurrentTime(video.currentTime);
-              notifySkipSeek(video.currentTime);
-            }
-          }
+          seekByDelta(e.shiftKey ? 5 : 10);
           break;
         case 'ArrowUp':
           e.preventDefault();
@@ -2260,9 +2507,64 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       }
     };
 
+    const handleTvBack = () => {
+      if (isAnyPanelOpenRef.current) {
+        closeAllPanels();
+        revealControls();
+        return;
+      }
+      if (showControlsRef.current) {
+        setShowControls(false);
+        containerRef.current?.focus({ preventScroll: true });
+        return;
+      }
+      void handleExitPlayer();
+    };
+
+    const handleTvMediaKey = (e: Event) => {
+      const action = (e as CustomEvent<{ action?: string }>).detail?.action;
+      if (!action) return;
+      switch (action) {
+        case 'play-pause':
+          togglePlay();
+          break;
+        case 'play':
+          if (!isPlaying) togglePlay();
+          break;
+        case 'pause':
+          if (isPlaying) togglePlay();
+          break;
+        case 'fast-forward':
+          seekByDelta(10);
+          break;
+        case 'rewind':
+          seekByDelta(-10);
+          break;
+        case 'next':
+          if (nextEpInfo) {
+            void switchEpisode(
+              nextEpInfo.file,
+              nextEpInfo.season,
+              nextEpInfo.episode,
+              getEpisodeTitle(nextEpInfo.file, nextEpInfo.season, nextEpInfo.episode)
+            );
+          }
+          break;
+        case 'stop':
+          void handleExitPlayer();
+          break;
+      }
+    };
+
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [togglePlay, toggleMute, toggleFullscreen, toggleSubtitles, cycleSubtitles, cycleAudio, handleSpeedChange, playbackSpeed]);
+    window.addEventListener('tv-back', handleTvBack);
+    window.addEventListener('tv-media-key', handleTvMediaKey);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('tv-back', handleTvBack);
+      window.removeEventListener('tv-media-key', handleTvMediaKey);
+    };
+  }, [togglePlay, toggleMute, toggleFullscreen, toggleSubtitles, cycleSubtitles, cycleAudio, handleSpeedChange, playbackSpeed, isTvMode, seekByDelta, closeAllPanels, revealControls, isPlaying, nextEpInfo, media.type, pickerSeasons.length, seasonNumber]);
 
   const handleExitPlayer = async () => {
     const exitLogoRect = getExitLogoRect();
@@ -2443,8 +2745,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       : 'transparent';
   
   useEffect(() => {
+    if (isTvMode) {
+      if (showControls && !isAnyPanelOpen && seekInputRef.current) {
+        focusElementSafely(seekInputRef.current, 'auto');
+      } else {
+        containerRef.current?.focus({ preventScroll: true });
+      }
+      return;
+    }
     containerRef.current?.focus({ preventScroll: true });
-  }, [videoFrameReady]);
+  }, [videoFrameReady, isTvMode]);
 
   const modalContent = (
     <div
@@ -2738,6 +3048,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           }`}
         >
           <button
+            ref={episodePickerBtnRef}
             type="button"
             onClick={(e) => {
               e.stopPropagation();
@@ -2757,6 +3068,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
           {isEpisodePickerOpen && (
             <div
+              ref={activePanelRef}
+              data-focus-zone="modal"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Episode selector"
               className={`absolute flex h-[18rem] max-h-[max(0px,calc(100dvh-12rem-var(--sab,0px)))] w-[calc(100vw-2rem)] max-w-2xl flex-col overflow-hidden rounded-xl border border-white/20 bg-[#111319]/55 shadow-[0_24px_60px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] sm:w-[min(42rem,calc(100vw-2rem))] sidebar:h-[min(36rem,max(0px,calc(100dvh-12rem-var(--sab,0px))))] sidebar:max-h-[max(0px,calc(100dvh-12rem-var(--sab,0px)))] sidebar:flex-row sm:rounded-2xl ${
                 showWindowControls ? 'right-[-8rem] top-11' : 'right-0 top-14'
               }`}
@@ -2934,6 +3250,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
       {/* Back Button */}
       <button
+        ref={backBtnRef}
         type="button"
         data-tauri-drag-region="false"
         onMouseDown={(e) => e.stopPropagation()}
@@ -2943,25 +3260,39 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           handleExitPlayer();
         }}
         title="Back to Details"
-        className={`mdv-btn mdv-btn-glass mdv-back-btn absolute z-[60] cursor-pointer group flex items-center transition-[width,opacity] duration-300 ease-in-out overflow-hidden whitespace-nowrap !p-0 !gap-0 hover:backdrop-blur-md ${
+        className={`mdv-btn mdv-btn-glass mdv-back-btn absolute z-[60] cursor-pointer group flex items-center transition-[width,opacity] duration-300 ease-in-out overflow-hidden whitespace-nowrap hover:backdrop-blur-md ${
           showControls ? 'opacity-100' : 'pointer-events-none opacity-0'
         } ${
-          showPortraitLayout
-            ? 'left-2 top-2 h-8 w-8 hover:w-8 justify-center'
-            : showWindowControls
-              ? 'left-4 top-[calc(0.25rem+var(--sat,0px))] h-8 w-8 hover:w-36 hover:px-0 justify-start'
-              : 'left-4 top-[calc(0.75rem+var(--sat,0px))] h-8 w-8 hover:w-36 hover:px-0 justify-start'
+          isTvMode
+            ? 'left-[var(--tv-safe-x,40px)] top-[var(--tv-safe-y,24px)] h-10 w-auto !px-3.5 !gap-2'
+            : showPortraitLayout
+              ? '!p-0 !gap-0 left-2 top-2 h-8 w-8 hover:w-8 justify-center'
+              : showWindowControls
+                ? '!p-0 !gap-0 left-4 top-[calc(0.25rem+var(--sat,0px))] h-8 w-8 hover:w-36 hover:px-0 justify-start'
+                : '!p-0 !gap-0 left-4 top-[calc(0.75rem+var(--sat,0px))] h-8 w-8 hover:w-36 hover:px-0 justify-start'
         }`}
       >
-        <div className="w-8 h-8 flex items-center justify-center shrink-0">
+        <div className={`${isTvMode ? 'w-5 h-5' : 'w-8 h-8'} flex items-center justify-center shrink-0`}>
           <ArrowLeft className="w-4 h-4 text-white" />
         </div>
-        {!showPortraitLayout && (
+        {isTvMode ? (
+          <span className="text-sm font-medium text-white">Back</span>
+        ) : !showPortraitLayout && (
           <span className="opacity-0 transition-opacity duration-200 delay-100 group-hover:opacity-100 text-xs font-medium text-white pr-2.5">
             Back to Details
           </span>
         )}
       </button>
+
+      {/* Full-width bottom dark scrim for logo and controls legibility */}
+      {!showPortraitLayout && (
+        <div
+          className={`pointer-events-none absolute inset-x-0 bottom-0 h-56 transition-opacity duration-300 z-[9] ${
+            showControls ? 'opacity-100' : 'opacity-0'
+          }`}
+          style={{ background: 'linear-gradient(to top, rgba(0, 0, 0, 0.85), transparent)' }}
+        />
+      )}
 
       {/* Bottom Header Overlay */}
       {!showPortraitLayout && (
@@ -2970,10 +3301,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             p-6 flex items-center justify-between transition-opacity duration-300 z-10 
             ${showControls ? 'opacity-100' : 'opacity-0'}`}
         >
-          <div className="relative isolate flex flex-col space-y-1 text-white truncate max-w-2xl px-4 py-3 -ml-3
-            before:content-[''] before:absolute before:inset-0 before:-z-10
-            before:rounded-2xl before:bg-white/[0.08] before:backdrop-blur-xl
-            before:[mask-image:linear-gradient(to_right,black_0%,black_55%,transparent_100%)]">
+          <div className="flex flex-col space-y-1 text-white truncate max-w-2xl">
             <div className="flex items-center gap-3">
               {effectiveLogoUrl && !logoFailed ? (
                 <img
@@ -2982,7 +3310,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   alt={media.title}
                   onLoad={startLogoMorph}
                   onError={() => setLogoFailed(true)}
-                  className={`max-h-14 lg:max-h-16 xl:max-h-20 w-auto h-auto max-w-[260px] lg:max-w-[340px] xl:max-w-[420px] object-contain object-left drop-shadow-[0_4px_12px_rgba(0,0,0,0.85)] ${
+                  style={{
+                    filter: isDarkLogo
+                      ? 'drop-shadow(0 0 8px rgba(255, 255, 255, 0.5))'
+                      : 'drop-shadow(0 2px 10px rgba(0, 0, 0, 0.8))'
+                  }}
+                  className={`max-h-14 lg:max-h-16 xl:max-h-20 w-auto h-auto max-w-[260px] lg:max-w-[340px] xl:max-w-[420px] object-contain object-left ${
                     isLogoMorphing ? 'opacity-0' : 'opacity-100'
                   }`}
                 />
@@ -3069,6 +3402,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           } z-30 transition-all duration-300 animate-fadeIn opacity-85 hover:opacity-100`}
         >
           <button
+            ref={episodePickerBtnRef}
             type="button"
             onClick={() => {
               closeAllPanels();
@@ -3094,7 +3428,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         onTouchStart={() => {
           if (isPlaying && !isAnyPanelOpenRef.current) scheduleControlsHide();
         }}
-        className={`absolute left-0 right-0 bottom-0 bg-gradient-to-t from-black/95 via-black/70 to-transparent transition-opacity duration-300 z-10 ${
+        style={{
+          background: showPortraitLayout
+            ? 'linear-gradient(to top, rgba(0, 0, 0, 0.85), transparent)'
+            : undefined,
+          paddingLeft: isTvMode ? 'var(--tv-safe-x, 40px)' : undefined,
+          paddingRight: isTvMode ? 'var(--tv-safe-x, 40px)' : undefined,
+          paddingBottom: isTvMode ? 'var(--tv-safe-y, 24px)' : undefined,
+        }}
+        className={`absolute left-0 right-0 bottom-0 transition-opacity duration-300 z-10 ${
           showControls ? 'opacity-100' : 'opacity-0 pointer-events-none'
         } ${
           showPortraitLayout
@@ -3120,7 +3462,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             updateHoverSeekPreview(e.clientX, e.currentTarget.getBoundingClientRect());
           }}
         >
-          {!showPortraitLayout && hoverSeekState && duration > 0 && (
+          {!showPortraitLayout && !isTvMode && hoverSeekState && duration > 0 && (
             <div
               className="pointer-events-none absolute bottom-full mb-3 z-40 w-72 overflow-hidden rounded-xl bg-black/80 shadow-[0_20px_50px_rgba(0,0,0,0.7)]"
               style={{
@@ -3153,7 +3495,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           <input
             ref={seekInputRef}
             data-player-slider="true"
+            data-tv-no-horizontal="true"
             type="range"
+            onClick={(e) => {
+              if (isTvMode && e.detail === 0) {
+                e.stopPropagation();
+                revealControls();
+                togglePlay();
+              }
+            }}
             min={0}
             max={duration || 100}
             value={currentTime}
@@ -3191,12 +3541,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           <div className={`flex items-center ${showPortraitLayout ? 'space-x-1' : 'space-x-4'}`}>
             {/* Play/Pause */}
             <button
+              ref={playPauseBtnRef}
               onClick={(e) => {
                 e.stopPropagation();
                 closeAllPanels();
                 togglePlay();
               }}
-              className={`group text-white cursor-pointer ${showPortraitLayout ? 'p-1' : 'p-2'}`}
+              className={`group text-white cursor-pointer ${showPortraitLayout ? 'p-1' : isTvMode ? 'p-3' : 'p-2'}`}
               title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
             >
               {isPlaying
@@ -3356,12 +3707,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               
               {!showPortraitLayout && showSpeedPicker && (
                 <div 
+                  ref={activePanelRef}
+                  data-focus-zone="modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Playback speed"
                   className="absolute bottom-full right-0 z-[60] mb-3 w-40 rounded-xl border border-white/20 bg-[#111319]/55 p-1.5 text-white shadow-[0_20px_50px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)]"
                   onClick={e => e.stopPropagation()}
                 >
                   {PLAYBACK_SPEEDS.map(speed => (
                     <button
                       key={speed}
+                      data-tv-selected={playbackSpeed === speed ? 'true' : undefined}
                       onClick={() => {
                         handleSpeedChange(speed);
                         setShowSpeedPicker(false);
@@ -3400,11 +3757,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
               {!showPortraitLayout && showSubtitlePicker && (
                 <div 
+                  ref={activePanelRef}
+                  data-focus-zone="modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Subtitles"
                   className="absolute bottom-full right-0 z-[60] mb-3 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-white/20 bg-[#111319]/55 p-1.5 text-white shadow-[0_20px_50px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] overflow-hidden"
                   onClick={e => e.stopPropagation()}
                 >
                   <div className="max-h-60 overflow-y-auto overscroll-contain p-1 space-y-0.5">
                     <button
+                      data-tv-selected={selectedSubtitleId === 'off' ? 'true' : undefined}
                       onClick={() => {
                         selectSubtitle('off');
                         setShowSubtitlePicker(false);
@@ -3428,6 +3791,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                           return (
                             <button
                               key={sub.id}
+                              data-tv-selected={isSelected ? 'true' : undefined}
                               onClick={() => {
                                 selectSubtitle(useNativePlayer ? sub.id : `sidecar:${sub.id}`);
                                 setShowSubtitlePicker(false);
@@ -3444,6 +3808,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                         {embeddedSubtitleTracks.map(track => (
                           <button
                             key={track.id}
+                            data-tv-selected={selectedSubtitleId === track.id ? 'true' : undefined}
                             onClick={() => {
                               selectSubtitle(track.id);
                               setShowSubtitlePicker(false);
@@ -3490,6 +3855,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               </button>
               {!showPortraitLayout && showSubtitleStyleEditor && (
                 <div
+                  ref={activePanelRef}
+                  data-focus-zone="modal"
+                  role="dialog"
+                  aria-modal="true"
                   className="absolute bottom-full right-0 z-50 mb-3 w-64 sm:w-72 max-w-[calc(100vw-1.5rem)] max-h-[min(19rem,calc(100dvh-9rem))] overflow-y-auto overscroll-contain space-y-2 rounded-xl border border-white/20 bg-[#111319]/55 p-3 text-white shadow-[0_20px_50px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)]"
                   aria-label="Subtitle appearance settings"
                   onClick={event => event.stopPropagation()}
@@ -3666,6 +4035,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
               {!showPortraitLayout && showAudioPicker && (
                 <div 
+                  ref={activePanelRef}
+                  data-focus-zone="modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Audio tracks"
                   className="absolute bottom-full right-0 z-[60] mb-3 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-white/20 bg-[#111319]/55 p-1.5 text-white shadow-[0_20px_50px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] overflow-hidden"
                   onClick={e => e.stopPropagation()}
                 >
@@ -3682,6 +4056,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                       audioTracks.map(track => (
                         <button
                           key={track.id}
+                          data-tv-selected={selectedAudioTrackId === track.id ? 'true' : undefined}
                           onClick={() => {
                             selectAudioTrack(track.id);
                             setShowAudioPicker(false);
@@ -3719,6 +4094,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             )}
 
             {/* Fullscreen Toggle */}
+            {!isTvMode && (
             <button
               type="button"
               onClick={(e) => {
@@ -3733,6 +4109,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 ? <Minimize className={`${showPortraitLayout ? 'w-4 h-4' : 'w-5 h-5'} transition-transform group-hover:scale-110 group-focus-visible:scale-110`} />
                 : <Maximize className={`${showPortraitLayout ? 'w-4 h-4' : 'w-5 h-5'} transition-transform group-hover:scale-110 group-focus-visible:scale-110`} />}
             </button>
+            )}
           </div>
         </div>
       </div>
@@ -3760,6 +4137,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   {PLAYBACK_SPEEDS.map(speed => (
                     <button
                       key={speed}
+                      data-tv-selected={playbackSpeed === speed ? 'true' : undefined}
                       onClick={() => {
                         handleSpeedChange(speed);
                         setShowSpeedPicker(false);
@@ -4074,6 +4452,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     alt={media.title}
                     onLoad={startLogoMorph}
                     onError={() => setLogoFailed(true)}
+                    style={{
+                      filter: isDarkLogo
+                        ? 'drop-shadow(0 0 8px rgba(255, 255, 255, 0.5))'
+                        : 'drop-shadow(0 2px 10px rgba(0, 0, 0, 0.8))'
+                    }}
                     className={`max-h-10 w-auto h-auto max-w-[220px] object-contain object-left ${
                       isLogoMorphing ? 'opacity-0' : 'opacity-100'
                     }`}

@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Minus, X } from 'lucide-react';
+import { useTvMode } from '../tv/TvModeContext';
 import './TitleBarDragRegion.css';
 
 const isTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
@@ -56,10 +57,11 @@ export const TitleBarDragRegion: React.FC<TitleBarDragRegionProps> = ({
   onMouseEnter,
   children
 }) => {
+  const { isTvMode } = useTvMode();
   const [isMaximized, setIsMaximized] = useState(false);
 
   const checkMaximized = useCallback(async () => {
-    if (!isTauri || isAndroid) return;
+    if (!isTauri || isAndroid || isTvMode) return;
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       const max = await invoke<boolean>('is_window_maximized');
@@ -100,8 +102,8 @@ export const TitleBarDragRegion: React.FC<TitleBarDragRegionProps> = ({
     };
   }, [checkMaximized]);
 
-  // On Android, native mobile navigation handles everything; skip desktop titlebar drag region
-  if (isAndroid) {
+  // On Android or TV mode, skip desktop titlebar drag region
+  if (isAndroid || isTvMode) {
     return null;
   }
 

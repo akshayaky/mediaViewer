@@ -3,6 +3,7 @@ import { Media } from '../types/media';
 import { dbService } from '../services/DatabaseService';
 import { History, Star, Film, Tv, Gamepad2, Bookmark } from 'lucide-react';
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
+import { useTvMode } from '../tv/TvModeContext';
 
 interface HistoryViewProps {
   onSelectMedia: (media: Media) => void;
@@ -10,6 +11,7 @@ interface HistoryViewProps {
 }
 
 export const HistoryView: React.FC<HistoryViewProps> = ({ onSelectMedia, isCollapsed }) => {
+  const { isTvMode } = useTvMode();
   const { isDesktop, pagePadding } = useSidebarPadding(isCollapsed);
   const [entries, setEntries] = useState<Array<{ history: Awaited<ReturnType<typeof dbService.getAllHistory>>[number]; media: Media }>>([]);
 
@@ -44,10 +46,13 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelectMedia, isColla
 
   return (
     <div
+      data-focus-zone="history"
       className="p-4 sm:p-6 md:p-8 pb-24 md:pb-8 space-y-6 max-w-7xl mx-auto transition-all duration-300"
       style={{ 
         paddingLeft: pagePadding,
-        paddingTop: isDesktop?'': 'calc(env(safe-area-inset-top, 0px) + 12px)'
+        paddingRight: isTvMode ? 'var(--tv-safe-x, 40px)' : undefined,
+        paddingTop: isTvMode ? 'var(--tv-safe-y, 24px)' : (isDesktop ? '' : 'calc(env(safe-area-inset-top, 0px) + 12px)'),
+        paddingBottom: isTvMode ? 'calc(2rem + var(--tv-safe-y, 24px))' : undefined
       }}
     >
       {/* Header Bar */}
@@ -73,7 +78,16 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelectMedia, isColla
             return (
               <div
                 key={h.id}
+                role="button"
+                tabIndex={0}
+                data-tv-focusable="true"
                 onClick={() => onSelectMedia(media)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectMedia(media);
+                  }
+                }}
                 className="group cursor-pointer bg-[#14161f] hover:bg-[#1a1d29] p-5 rounded-2xl border border-[#232736] hover:border-[#E27D12]/50 transition-all flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm"
               >
                 <div className="flex items-center space-x-4">
