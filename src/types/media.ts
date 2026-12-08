@@ -181,6 +181,7 @@ export interface MediaGridPreferences {
   sortDescending: boolean;
   groupBy: MediaGridGroupField;
   groupDescending: boolean;
+  groupLayout?: 'grid' | 'scroll';
 }
 
 export interface MediaEngagementEntry {

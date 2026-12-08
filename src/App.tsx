@@ -74,8 +74,6 @@ export function App() {
   const [fullScreenSearchQuery, setFullScreenSearchQuery] = useState('');
   const fullScreenSearchQueryRef = useRef(fullScreenSearchQuery);
   fullScreenSearchQueryRef.current = fullScreenSearchQuery;
-  const [searchExpandOriginRect, setSearchExpandOriginRect] = useState<DOMRect | null>(null);
-  const [searchShrinkOriginRect, setSearchShrinkOriginRect] = useState<DOMRect | null>(null);
   const [contextualSearch, setContextualSearch] = useState<{ open: boolean; query: string }>({
     open: false,
     query: '',
@@ -243,17 +241,11 @@ export function App() {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  const handleShrinkSearchToModal = useCallback((originRect?: DOMRect | null) => {
-    const resolvedOrigin =
-      originRect ??
-      document.querySelector<HTMLElement>('[data-focus-zone="search"]')?.getBoundingClientRect() ??
-      mainViewRef.current?.getBoundingClientRect() ??
-      null;
+  const handleShrinkSearchToModal = useCallback(() => {
     const prevTab =
       previousTabBeforeSearchRef.current && previousTabBeforeSearchRef.current !== 'search'
         ? previousTabBeforeSearchRef.current
         : 'home';
-    setSearchShrinkOriginRect(resolvedOrigin);
     setUniversalSearchQuery(fullScreenSearchQueryRef.current);
     setSelectedMedia(null);
     setActiveTab(prevTab);
@@ -267,7 +259,7 @@ export function App() {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         if (event.shiftKey) {
-          if (isUniversalSearchOpen) return; // handled inside UniversalSearchOverlay for rect capture
+          if (isUniversalSearchOpen) return; // handled inside UniversalSearchOverlay
           if (activeTabRef.current !== 'search') {
             previousTabBeforeSearchRef.current = activeTabRef.current;
           }
@@ -277,7 +269,6 @@ export function App() {
           if (activeTabRef.current === 'search') {
             handleShrinkSearchToModal();
           } else {
-            setSearchShrinkOriginRect(null);
             setIsUniversalSearchOpen(prev => !prev);
           }
         }
@@ -1424,8 +1415,6 @@ export function App() {
       onShrinkToModal={handleShrinkSearchToModal}
       onOpenIntegrations={handleOpenIntegrations}
       isCollapsed={isCollapsed}
-      expandOriginRect={searchExpandOriginRect}
-      onExpandAnimationDone={() => setSearchExpandOriginRect(null)}
       scrollContainerRef={searchScrollRef}
     />
   );
@@ -1642,20 +1631,15 @@ export function App() {
       <UniversalSearchOverlay
         isOpen={isUniversalSearchOpen}
         initialQuery={universalSearchQuery}
-        shrinkOriginRect={searchShrinkOriginRect}
-        onShrinkAnimationDone={() => setSearchShrinkOriginRect(null)}
         onClose={() => {
           setIsUniversalSearchOpen(false);
           setUniversalSearchQuery('');
-          setSearchShrinkOriginRect(null);
           requestAnimationFrame(() => popFocusSnapshot());
         }}
-        onExpandToFullScreen={(currentQuery, originRect) => {
+        onExpandToFullScreen={(currentQuery) => {
           setIsUniversalSearchOpen(false);
           setUniversalSearchQuery('');
-          setSearchShrinkOriginRect(null);
           setFullScreenSearchQuery(currentQuery);
-          setSearchExpandOriginRect(originRect);
           handleSelectTab('search');
         }}
         onOpenMedia={handleUniversalSearchOpenMedia}

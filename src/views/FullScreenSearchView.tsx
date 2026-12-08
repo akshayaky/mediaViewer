@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Building,
@@ -37,12 +37,10 @@ interface FullScreenSearchViewProps {
   onQueryChange: (nextQuery: string) => void;
   onSelectMedia: (media: Media, clickedCardRect?: DOMRect, options?: SelectMediaOptions) => void;
   onClose?: () => void;
-  onShrinkToModal?: (originRect: DOMRect | null) => void;
+  onShrinkToModal?: () => void;
   onOpenIntegrations?: () => void;
   isCollapsed?: boolean;
   showBackButton?: boolean;
-  expandOriginRect?: DOMRect | null;
-  onExpandAnimationDone?: () => void;
   scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -90,8 +88,6 @@ export const FullScreenSearchView: React.FC<FullScreenSearchViewProps> = ({
   onOpenIntegrations,
   isCollapsed,
   showBackButton = false,
-  expandOriginRect = null,
-  onExpandAnimationDone,
   scrollContainerRef,
 }) => {
   const { isTvMode } = useTvMode();
@@ -167,72 +163,6 @@ export const FullScreenSearchView: React.FC<FullScreenSearchViewProps> = ({
     }, 30);
     return () => window.clearTimeout(timer);
   }, [isTvMode]);
-
-  // Smooth clip-path FLIP reveal when expanded from Ctrl+K modal
-  useLayoutEffect(() => {
-    const el = rootRef.current;
-    if (!expandOriginRect || !el) return;
-
-    const prefersReduced =
-      typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReduced || typeof el.animate !== 'function') {
-      onExpandAnimationDone?.();
-      return;
-    }
-
-    const targetRect = el.getBoundingClientRect();
-    if (targetRect.width <= 0 || targetRect.height <= 0) {
-      onExpandAnimationDone?.();
-      return;
-    }
-
-    const topInset = Math.max(0, expandOriginRect.top - targetRect.top);
-    const leftInset = Math.max(0, expandOriginRect.left - targetRect.left);
-    const rightInset = Math.max(0, targetRect.right - expandOriginRect.right);
-    const bottomInset = Math.max(0, targetRect.bottom - expandOriginRect.bottom);
-
-    el.style.willChange = 'clip-path, opacity';
-    const anim = el.animate(
-      [
-        {
-          clipPath: `inset(${topInset}px ${rightInset}px ${bottomInset}px ${leftInset}px round 16px)`,
-          opacity: 0.72,
-        },
-        {
-          clipPath: 'inset(0px 0px 0px 0px round 0px)',
-          opacity: 1,
-        },
-      ],
-      {
-        duration: 320,
-        easing: 'cubic-bezier(0.05, 0.7, 0.1, 1.0)',
-        fill: 'forwards',
-      }
-    );
-
-    const cleanup = () => {
-      el.style.clipPath = '';
-      el.style.opacity = '';
-      el.style.willChange = '';
-      try {
-        anim.cancel();
-      } catch {
-        // ignore
-      }
-      onExpandAnimationDone?.();
-    };
-
-    anim.onfinish = cleanup;
-    anim.oncancel = cleanup;
-
-    return () => {
-      try {
-        anim.cancel();
-      } catch {
-        // ignore
-      }
-    };
-  }, [expandOriginRect, onExpandAnimationDone]);
 
   // Incremental pagination observer for active query results
   useEffect(() => {
@@ -345,11 +275,6 @@ export const FullScreenSearchView: React.FC<FullScreenSearchViewProps> = ({
       style={{
         paddingLeft: pagePadding,
         paddingRight: isTvMode ? 'var(--tv-safe-x, 40px)' : '1rem',
-        paddingTop: isTvMode
-          ? 'var(--tv-safe-y, 24px)'
-          : isDesktop
-            ? '1.5rem'
-            : 'calc(env(safe-area-inset-top, 0px) + 0.75rem)',
       }}
       onKeyDown={e => {
         if (e.key === 'Enter' && e.ctrlKey) {
@@ -362,7 +287,16 @@ export const FullScreenSearchView: React.FC<FullScreenSearchViewProps> = ({
       }}
     >
       {/* Sticky Search Header */}
-      <div className="sticky top-0 z-20 -mx-2 px-2 pt-1 pb-3 bg-[#0c0d10]/85 backdrop-blur-xl border-b border-white/5 space-y-3">
+      <div
+        className="sticky top-0 z-20 -mx-2 px-2 pb-3 bg-[#0c0d10]/85 backdrop-blur-xl border-b border-white/5 space-y-3"
+        style={{
+          paddingTop: isTvMode
+            ? 'var(--tv-safe-y, 24px)'
+            : isDesktop
+              ? '1.5rem'
+              : 'calc(var(--sat, env(safe-area-inset-top, 0px)) + 0.75rem)',
+        }}
+      >
         <div className="flex items-center gap-2.5">
           {showBackButton && onClose && (
             <button
@@ -427,7 +361,7 @@ export const FullScreenSearchView: React.FC<FullScreenSearchViewProps> = ({
             {onShrinkToModal && !isTvMode && (
               <button
                 type="button"
-                onClick={() => onShrinkToModal(rootRef.current?.getBoundingClientRect() ?? null)}
+                onClick={() => onShrinkToModal()}
                 aria-label="Shrink to quick search modal"
                 title="Quick search modal (Ctrl+K)"
                 className="hidden sidebar:inline-flex rounded-lg p-1.5 text-white/50 hover:bg-white/10 hover:text-white cursor-pointer"

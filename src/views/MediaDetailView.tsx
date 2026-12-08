@@ -990,6 +990,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
       if (!isPhone) {
         backdropEl.style.height = '';
+        backdropEl.style.marginBottom = '';
         backdropEl.style.transition = '';
         getBackdropImages().forEach(img => {
           img.style.transform = '';
@@ -1006,6 +1007,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       const uncroppedHeight = viewportWidth / PHONE_BACKDROP_CONFIG.TARGET_ASPECT_RATIO;
 
       // When scrolling down, reduce height smoothly with scroll until uncropped
+      // Keep marginBottom equal to -height so net layout height stays 0 (no scrollTop feedback jitter)
       if (scrollTop > 0) {
         currentPullDistance = 0;
         const heightReduction = scrollTop * PHONE_BACKDROP_CONFIG.SCROLL_SHRINK_RATE;
@@ -1015,6 +1017,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         );
         backdropEl.style.transition = 'none';
         backdropEl.style.height = `${targetHeight}px`;
+        backdropEl.style.marginBottom = `${-targetHeight}px`;
 
         getBackdropImages().forEach(img => {
           img.style.transform = '';
@@ -1029,6 +1032,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         const effectivePull = pullDistance > 0 ? pullDistance : Math.max(0, -scrollTop);
         backdropEl.style.transition = 'none';
         backdropEl.style.height = `${PHONE_BACKDROP_CONFIG.INITIAL_HEIGHT}px`;
+        backdropEl.style.marginBottom = `${-PHONE_BACKDROP_CONFIG.INITIAL_HEIGHT}px`;
         if (effectivePull > 0) {
           const pullOffset = Math.min(isAndroid ? 80 : 120, effectivePull * 0.45);
           const zoom = 1 + Math.min(
@@ -1059,8 +1063,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     const resetPullSmoothly = () => {
       currentPullDistance = 0;
       const ease = `260ms cubic-bezier(0.22, 1, 0.36, 1)`;
-      backdropEl.style.transition = `height ${ease}`;
+      backdropEl.style.transition = `height ${ease}, margin-bottom ${ease}`;
       backdropEl.style.height = `${PHONE_BACKDROP_CONFIG.INITIAL_HEIGHT}px`;
+      backdropEl.style.marginBottom = `${-PHONE_BACKDROP_CONFIG.INITIAL_HEIGHT}px`;
       getBackdropImages().forEach(img => {
         img.style.transition = `transform ${ease}`;
         img.style.transform = 'scale(1)';
@@ -1072,8 +1077,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     };
 
     const handleScroll = () => {
-      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (rafId !== null) return;
       rafId = requestAnimationFrame(() => {
+        rafId = null;
         applyBackdropState(scrollContainer.scrollTop, isTouchingAtTop ? currentPullDistance : 0);
       });
     };

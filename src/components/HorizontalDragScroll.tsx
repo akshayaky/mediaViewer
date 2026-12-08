@@ -1,5 +1,19 @@
 import React, { PointerEvent, ReactNode, useRef } from 'react';
 
+/**
+ * Easily tunable momentum / inertia settings for horizontal drag scrolling.
+ */
+export const HORIZONTAL_SCROLL_VELOCITY_CONFIG = {
+  /** Multiplier applied to release velocity (higher = further fling). */
+  VELOCITY_MULTIPLIER: 1.15,
+  /** Per-frame deceleration factor normalized to 60fps (0.88 = snappy, 0.96 = long glide). */
+  FRICTION: 0.93,
+  /** Minimum speed (px/ms) below which inertia stops. */
+  STOP_THRESHOLD: 0.04,
+  /** Maximum release speed (px/ms) to prevent extreme jumps. */
+  MAX_VELOCITY: 3.5,
+};
+
 interface HorizontalDragScrollProps {
   children: ReactNode;
   className?: string;
@@ -12,6 +26,9 @@ interface DragState {
   pointerId: number;
   startX: number;
   startScrollLeft: number;
+  lastX: number;
+  lastTime: number;
+  velocity: number; // px/ms (positive = dragging right = scrolling left)
   moved: boolean;
   cursor: string;
   userSelect: string;
@@ -22,8 +39,17 @@ export const HorizontalDragScroll = React.forwardRef<HTMLDivElement, HorizontalD
     const dragStateRef = useRef<DragState | null>(null);
     const suppressClickRef = useRef(false);
     const clearSuppressedClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const momentumRafRef = useRef<number | null>(null);
+
+    const stopMomentum = () => {
+      if (momentumRafRef.current !== null) {
+        cancelAnimationFrame(momentumRafRef.current);
+        momentumRafRef.current = null;
+      }
+    };
 
     React.useEffect(() => () => {
+      stopMomentum();
       if (clearSuppressedClickTimerRef.current) clearTimeout(clearSuppressedClickTimerRef.current);
     }, []);
 
@@ -31,11 +57,16 @@ export const HorizontalDragScroll = React.forwardRef<HTMLDivElement, HorizontalD
       // For mouse, only allow main button (left click)
       if (event.pointerType === 'mouse' && event.button !== 0) return;
 
+      stopMomentum();
       const container = event.currentTarget;
+      const now = performance.now();
       dragStateRef.current = {
         pointerId: event.pointerId,
         startX: event.clientX,
         startScrollLeft: container.scrollLeft,
+        lastX: event.clientX,
+        lastTime: now,
+        velocity: 0,
         moved: false,
         cursor: container.style.cursor,
         userSelect: container.style.userSelect
@@ -67,6 +98,13 @@ export const HorizontalDragScroll = React.forwardRef<HTMLDivElement, HorizontalD
         }
       }
 
+      const now = performance.now();
+      const dt = Math.max(1, now - drag.lastTime);
+      const instantVelocity = (event.clientX - drag.lastX) / dt;
+      drag.velocity = drag.velocity * 0.3 + instantVelocity * 0.7;
+      drag.lastX = event.clientX;
+      drag.lastTime = now;
+
       drag.moved = true;
       event.currentTarget.style.cursor = 'grabbing';
       event.currentTarget.style.userSelect = 'none';
@@ -80,17 +118,18 @@ export const HorizontalDragScroll = React.forwardRef<HTMLDivElement, HorizontalD
       const drag = dragStateRef.current;
       if (!drag || drag.pointerId !== event.pointerId) return;
 
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      const container = event.currentTarget;
+      if (container.hasPointerCapture(event.pointerId)) {
         try {
-          event.currentTarget.releasePointerCapture(event.pointerId);
+          container.releasePointerCapture(event.pointerId);
         } catch {
           // ignore
         }
       }
 
       dragStateRef.current = null;
-      event.currentTarget.style.cursor = drag.cursor;
-      event.currentTarget.style.userSelect = drag.userSelect;
+      container.style.cursor = drag.cursor;
+      container.style.userSelect = drag.userSelect;
 
       if (!drag.moved || cancelled) return;
 
@@ -100,6 +139,38 @@ export const HorizontalDragScroll = React.forwardRef<HTMLDivElement, HorizontalD
         suppressClickRef.current = false;
         clearSuppressedClickTimerRef.current = null;
       }, 500);
+
+      // Apply momentum glide if released while moving
+      const timeSinceLastMove = performance.now() - drag.lastTime;
+      const { VELOCITY_MULTIPLIER, FRICTION, STOP_THRESHOLD, MAX_VELOCITY } = HORIZONTAL_SCROLL_VELOCITY_CONFIG;
+      let velocity =
+        timeSinceLastMove < 80
+          ? Math.max(-MAX_VELOCITY, Math.min(MAX_VELOCITY, drag.velocity * VELOCITY_MULTIPLIER))
+          : 0;
+
+      if (Math.abs(velocity) > STOP_THRESHOLD && typeof requestAnimationFrame === 'function') {
+        let lastFrameTime = performance.now();
+        const step = (now: number) => {
+          const dt = Math.min(48, Math.max(1, now - lastFrameTime));
+          lastFrameTime = now;
+
+          const prevScroll = container.scrollLeft;
+          container.scrollLeft = prevScroll - velocity * dt;
+          velocity *= Math.pow(FRICTION, dt / 16.667);
+
+          const maxScroll = container.scrollWidth - container.clientWidth;
+          const hitBoundary =
+            (velocity > 0 && container.scrollLeft <= 0) ||
+            (velocity < 0 && container.scrollLeft >= maxScroll);
+
+          if (Math.abs(velocity) > STOP_THRESHOLD && !hitBoundary) {
+            momentumRafRef.current = requestAnimationFrame(step);
+          } else {
+            momentumRafRef.current = null;
+          }
+        };
+        momentumRafRef.current = requestAnimationFrame(step);
+      }
     };
 
     const handleClickCapture = (event: React.MouseEvent<HTMLDivElement>) => {
@@ -118,7 +189,7 @@ export const HorizontalDragScroll = React.forwardRef<HTMLDivElement, HorizontalD
         ref={forwardedRef}
         data-focus-zone={dataFocusZone}
         data-swipe-boundary="rail"
-        className={`cursor-grab select-none ${className}`}
+        className={`cursor-grab select-none overflow-y-hidden ${className}`}
         style={{ touchAction: 'pan-y', ...style }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}

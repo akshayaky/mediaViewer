@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Building, Film, Gamepad2, Globe, Loader2, Maximize2, RotateCcw, Search, Tv, X } from 'lucide-react';
 import { Media, MediaType } from '../types/media';
 import { dbService } from '../services/DatabaseService';
@@ -70,9 +70,7 @@ interface UniversalSearchOverlayProps {
   initialQuery?: string;
   onClose: () => void;
   onOpenMedia: (media: Media, options?: { autoPlayFileId?: string; play?: boolean }) => void;
-  onExpandToFullScreen?: (query: string, originRect: DOMRect | null) => void;
-  shrinkOriginRect?: DOMRect | null;
-  onShrinkAnimationDone?: () => void;
+  onExpandToFullScreen?: (query: string) => void;
 }
 
 function getTypeIcon(type: MediaType) {
@@ -129,8 +127,6 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
   onClose,
   onOpenMedia,
   onExpandToFullScreen,
-  shrinkOriginRect = null,
-  onShrinkAnimationDone,
 }) => {
   const { isTvMode } = useTvMode();
   const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
@@ -146,7 +142,6 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
   const [activeIndex, setActiveIndex] = useState(0);
   const [actionError, setActionError] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
-  const backdropRef = useRef<HTMLDivElement>(null);
   const modalRef = useRef<HTMLElement>(null);
   const resultsContainerRef = useRef<HTMLDivElement>(null);
   const resultRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -228,95 +223,6 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
     setActionError('');
     setActiveIndex(0);
   }, [isOpen, query]);
-
-  useLayoutEffect(() => {
-    const modal = modalRef.current;
-    if (!isOpen || !shrinkOriginRect || !modal) return;
-
-    const prefersReduced =
-      typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReduced || typeof modal.animate !== 'function') {
-      onShrinkAnimationDone?.();
-      return;
-    }
-
-    const targetRect = modal.getBoundingClientRect();
-    if (targetRect.width <= 0 || targetRect.height <= 0) {
-      onShrinkAnimationDone?.();
-      return;
-    }
-
-    const originCenterX = shrinkOriginRect.left + shrinkOriginRect.width / 2;
-    const originCenterY = shrinkOriginRect.top + shrinkOriginRect.height / 2;
-    const targetCenterX = targetRect.left + targetRect.width / 2;
-    const targetCenterY = targetRect.top + targetRect.height / 2;
-    const dx = originCenterX - targetCenterX;
-    const dy = originCenterY - targetCenterY;
-    const sx = Math.max(1, shrinkOriginRect.width / Math.max(1, targetRect.width));
-    const sy = Math.max(1, shrinkOriginRect.height / Math.max(1, targetRect.height));
-
-    modal.style.willChange = 'transform, opacity';
-    const modalAnim = modal.animate(
-      [
-        {
-          transform: `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`,
-          opacity: 0.78,
-          borderRadius: '0px',
-        },
-        {
-          transform: 'translate3d(0px, 0px, 0) scale(1, 1)',
-          opacity: 1,
-          borderRadius: '16px',
-        },
-      ],
-      {
-        duration: 300,
-        easing: 'cubic-bezier(0.05, 0.7, 0.1, 1.0)',
-        fill: 'forwards',
-      }
-    );
-
-    const backdrop = backdropRef.current;
-    const backdropAnim =
-      backdrop && typeof backdrop.animate === 'function'
-        ? backdrop.animate(
-            [
-              { backgroundColor: 'rgba(12, 13, 16, 0.96)' },
-              { backgroundColor: 'rgba(0, 0, 0, 0.6)' },
-            ],
-            {
-              duration: 280,
-              easing: 'cubic-bezier(0.05, 0.7, 0.1, 1.0)',
-            }
-          )
-        : null;
-
-    const cleanup = () => {
-      modal.style.transform = '';
-      modal.style.opacity = '';
-      modal.style.borderRadius = '';
-      modal.style.willChange = '';
-      try {
-        modalAnim.cancel();
-        backdropAnim?.cancel();
-      } catch {
-        // ignore
-      }
-      onShrinkAnimationDone?.();
-    };
-
-    modalAnim.onfinish = cleanup;
-    modalAnim.oncancel = cleanup;
-
-    return () => {
-      try {
-        modalAnim.cancel();
-        backdropAnim?.cancel();
-      } catch {
-        // ignore
-      }
-    };
-  }, [isOpen, onShrinkAnimationDone, shrinkOriginRect]);
 
   const floatingFilterVisuals = useMemo<FloatingFilterVisual[]>(() => {
     if (!parsedQuery.filters.length) return [];
@@ -480,7 +386,7 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
       if (onExpandToFullScreen) {
         event.preventDefault();
         event.stopPropagation();
-        onExpandToFullScreen(query, modalRef.current?.getBoundingClientRect() ?? null);
+        onExpandToFullScreen(query);
       }
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
@@ -748,7 +654,6 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
 
   return (
     <div
-      ref={backdropRef}
       className="fixed inset-0 z-[100] flex items-start justify-center bg-black/60 px-4 pt-[12vh] backdrop-blur-sm"
       onMouseDown={event => {
         if (event.target === event.currentTarget) onClose();
@@ -891,7 +796,7 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
           {onExpandToFullScreen && (
             <button
               type="button"
-              onClick={() => onExpandToFullScreen(query, modalRef.current?.getBoundingClientRect() ?? null)}
+              onClick={() => onExpandToFullScreen(query)}
               aria-label="Expand to full-screen search"
               title="Expand to full-screen search (Ctrl+Shift+K)"
               className="rounded-lg p-2 text-white/45 hover:bg-white/10 hover:text-white cursor-pointer"

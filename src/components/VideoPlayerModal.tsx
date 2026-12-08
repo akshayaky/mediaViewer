@@ -2621,7 +2621,39 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     isVolumeGesture: boolean;
     hasMoved: boolean;
   } | null>(null);
+  const seasonSwipeRef = useRef<{ startX: number; startY: number } | null>(null);
   const suppressNextVideoClickRef = useRef(false);
+
+  const handleSeasonSwipeTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (pickerSeasons.length <= 1 || e.touches.length !== 1) return;
+    seasonSwipeRef.current = {
+      startX: e.touches[0].clientX,
+      startY: e.touches[0].clientY,
+    };
+  };
+
+  const handleSeasonSwipeTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = seasonSwipeRef.current;
+    seasonSwipeRef.current = null;
+    if (!start || pickerSeasons.length <= 1 || e.changedTouches.length === 0) return;
+
+    const el = e.currentTarget;
+    // Do not hijack horizontal scrolling when the container itself scrolls horizontally
+    if (el.scrollWidth > el.clientWidth + 4) return;
+
+    const dx = e.changedTouches[0].clientX - start.startX;
+    const dy = e.changedTouches[0].clientY - start.startY;
+    if (Math.abs(dx) < 48 || Math.abs(dx) <= Math.abs(dy) * 1.4) return;
+
+    const currentIdx = pickerSeasons.findIndex(s => Number(s) === Number(selectedPickerSeason));
+    if (currentIdx === -1) return;
+
+    if (dx < 0 && currentIdx < pickerSeasons.length - 1) {
+      setSelectedPickerSeason(pickerSeasons[currentIdx + 1]);
+    } else if (dx > 0 && currentIdx > 0) {
+      setSelectedPickerSeason(pickerSeasons[currentIdx - 1]);
+    }
+  };
 
   const handleVideoTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (isAnyPanelOpenRef.current) return;
@@ -3170,6 +3202,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
               <div 
                 ref={episodeListRef}
+                onTouchStart={handleSeasonSwipeTouchStart}
+                onTouchEnd={handleSeasonSwipeTouchEnd}
                 className="min-h-0 min-w-0 flex flex-1 flex-row items-stretch gap-1 overflow-x-auto overflow-y-hidden overscroll-contain p-1.5 touch-pan-x min-[380px]:p-2 sidebar:flex-col sidebar:space-y-1 sidebar:overflow-x-hidden sidebar:overflow-y-auto sidebar:touch-pan-y sm:p-3">
                 {(() => {
                   const seasonMeta = media.seasons?.find(s => Number(s.season_number) === Number(selectedPickerSeason));
@@ -4583,8 +4617,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   })}
                 </div>
 
-                {/* Episode List */}
-                <div className="divide-y divide-white/[0.06] px-4 py-2">
+                {/* Episode List (supports horizontal swipe between seasons) */}
+                <div
+                  onTouchStart={handleSeasonSwipeTouchStart}
+                  onTouchEnd={handleSeasonSwipeTouchEnd}
+                  className="divide-y divide-white/[0.06] px-4 py-2"
+                >
                   {(() => {
                     const seasonMeta = media.seasons?.find(s => Number(s.season_number) === Number(selectedPickerSeason));
                     const seasonEpisodes = seasonMeta?.episodes;

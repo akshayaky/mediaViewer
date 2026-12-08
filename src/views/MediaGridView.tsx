@@ -4,7 +4,8 @@ import { AddMediaModal } from '../components/AddMediaModal';
 import { Media, MediaCardOrientation, MediaGridGroupField, MediaGridPreferences, MediaGridSortField, MediaHistory, MediaType, SelectMediaOptions } from '../types/media';
 import { dbService } from '../services/DatabaseService';
 import { syncEngine } from '../sync/syncEngine';
-import { ArrowDownUp, Building, Search, Filter, Plus, X, RotateCcw, ChevronRight, MoreHorizontal, ChevronUp } from 'lucide-react';
+import { ArrowDownUp, Building, Search, Filter, Plus, X, RotateCcw, ChevronRight, ChevronUp, LayoutGrid, GalleryHorizontal, RectangleVertical, RectangleHorizontal } from 'lucide-react';
+import { HorizontalDragScroll } from '../components/HorizontalDragScroll';
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
 import { getLastWatchedEpisodeArtwork } from '../helper/episodeProgress';
 import { classifyMediaSearchMatch, matchesMediaTextFilter, MediaSearchMatch, parseMediaTextFilter, resolveCompanyLogo } from '../services/MediaTextFilter';
@@ -20,7 +21,8 @@ const DEFAULT_GRID_PREFERENCES: MediaGridPreferences = {
   sortBy: 'created_at',
   sortDescending: true,
   groupBy: 'none',
-  groupDescending: false // Add default state
+  groupDescending: false,
+  groupLayout: 'grid'
 };
 
 const SORT_OPTIONS: { value: MediaGridSortField; label: string }[] = [
@@ -55,73 +57,6 @@ const GROUP_OPTIONS: { value: MediaGridGroupField; label: string }[] = [
 
 const SORT_FIELDS = new Set<MediaGridSortField>(SORT_OPTIONS.map(option => option.value));
 const GROUP_FIELDS = new Set<MediaGridGroupField>(GROUP_OPTIONS.map(option => option.value));
-
-interface CardDisplayMenuProps {
-  orientation?: MediaCardOrientation;
-  onOrientationChange?: (orientation: MediaCardOrientation) => void;
-}
-
-const CardDisplayMenu: React.FC<CardDisplayMenuProps> = ({
-  orientation,
-  onOrientationChange
-}) => {
-  const [isOpen, setIsOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      if (!menuRef.current?.contains(event.target as Node)) setIsOpen(false);
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setIsOpen(false);
-    };
-    document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isOpen]);
-
-  return (
-    <div ref={menuRef} className="relative ml-auto">
-      <button
-        type="button"
-        onClick={() => setIsOpen(open => !open)}
-        aria-label="Card display options"
-        aria-expanded={isOpen}
-        aria-haspopup="dialog"
-        title="Card display options"
-        className="flex h-8 w-8 items-center justify-center rounded-md border border-[#30323a] bg-[#191a20] text-gray-300 transition-colors hover:border-[#E27D12]/60 hover:text-white"
-      >
-        <MoreHorizontal className="h-4 w-4" />
-      </button>
-      {isOpen && (
-        <div
-          role="dialog"
-          aria-label="Card display options"
-          className="absolute right-0 top-full z-[60] mt-2 w-64 rounded-lg border border-[#343744] bg-[#191a20] p-4 shadow-2xl shadow-black/50"
-        >
-          {orientation && onOrientationChange && (
-            <label className="block space-y-1.5 text-xs text-gray-400">
-              <span className="block font-medium text-gray-200">Card orientation</span>
-              <select
-                aria-label="Card orientation"
-                value={orientation}
-                onChange={event => onOrientationChange(event.target.value as MediaCardOrientation)}
-                className="w-full rounded-md border border-[#30323a] bg-[#111217] px-2.5 py-2 text-sm text-gray-200 focus:border-[#E27D12] focus:outline-none"
-              >
-                <option value="portrait">Portrait</option>
-                <option value="landscape">Landscape</option>
-              </select>
-            </label>
-          )}
-        </div>
-      )}
-    </div>
-  );
-};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -310,6 +245,7 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
           groupDescending: typeof saved.groupDescending === 'boolean'
             ? saved.groupDescending
             : DEFAULT_GRID_PREFERENCES.groupDescending,
+          groupLayout: saved.groupLayout === 'scroll' ? 'scroll' : 'grid',
         });
       }
       preferencesLoadedRef.current = true;
@@ -864,8 +800,41 @@ useEffect(() => {
     typeof window !== 'undefined' ? window.innerWidth : 0,
     isTvMode
   );
+  const isGroupedScroll = gridPreferences.groupBy !== 'none' && gridPreferences.groupLayout === 'scroll';
   const renderGroupItems = (group: (typeof groupedItems)[number]) => {
     const isUngrouped = !group.label;
+    if (!isUngrouped && isGroupedScroll) {
+      return (
+        <HorizontalDragScroll className="mt-2 flex items-start gap-2.5 sm:gap-4 md:gap-5 overflow-x-auto overflow-y-hidden scrollbar-none pt-1 pb-3 px-1">
+          {group.items.map(media => (
+            <div
+              key={`${group.key}:${media.id}`}
+              className="shrink-0"
+              style={{ width: cardWidth, maxWidth: cardMaxWidth }}
+            >
+              <MediaCard
+                media={media}
+                state={stateByMediaId[media.id]}
+                score={scoreByMediaId[media.id]}
+                landscape={useLandscapeCards}
+                landscapeImage={landscapeImageByMediaId[media.id]}
+                onClick={(clickedMedia, rect, opts) => {
+                  const history = historyByMediaId[clickedMedia.id];
+                  const lastStill = history ? getLastWatchedEpisodeArtwork(clickedMedia, history).still : undefined;
+                  onSelectMedia(clickedMedia, rect, {
+                    ...opts,
+                    initialBackdrop: lastStill || landscapeImageByMediaId[clickedMedia.id] || opts?.initialBackdrop,
+                    initialHistory: history
+                  });
+                }}
+                onPreviewStart={onPreviewStart}
+                onPreviewEnd={onPreviewEnd}
+              />
+            </div>
+          ))}
+        </HorizontalDragScroll>
+      );
+    }
     const useCenteredPortraitFlex = !useLandscapeCards && isUngrouped;
     const portraitFlexWidth = `calc((100% - ${(portraitGridColumnCount - 1) * rowGap}px) / ${portraitGridColumnCount})`;
     const cards = group.items.map(media => (
@@ -1271,16 +1240,37 @@ useEffect(() => {
                 <span>{gridPreferences.groupDescending ? 'Groups ↓' : 'Groups ↑'}</span>
               </button>
             )}
-            {typeFilter && (
-              <button
-                type="button"
-                onClick={() => setOrientationByType(current => ({ ...current, [typeFilter]: cardOrientation === 'landscape' ? 'portrait' : 'landscape' }))}
-                aria-label={`Card orientation: ${cardOrientation}`}
-                className="shrink-0 rounded-full border border-[#30323a] bg-[#191a20] px-3 py-1.5 text-xs font-medium text-gray-200 cursor-pointer"
-              >
-                {cardOrientation === 'landscape' ? 'Landscape' : 'Portrait'}
-              </button>
-            )}
+            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              {gridPreferences.groupBy !== 'none' && (
+                <button
+                  type="button"
+                  onClick={() => updateGridPreferences(current => ({
+                    ...current,
+                    groupLayout: current.groupLayout === 'scroll' ? 'grid' : 'scroll'
+                  }))}
+                  aria-label={`Group layout: ${gridPreferences.groupLayout === 'scroll' ? 'Horizontal scroll' : 'Grid'}`}
+                  className="flex shrink-0 items-center gap-1 rounded-full border border-[#30323a] bg-[#191a20] px-3 py-1.5 text-xs font-medium text-gray-200 cursor-pointer"
+                >
+                  {gridPreferences.groupLayout === 'scroll'
+                    ? <GalleryHorizontal className="h-3.5 w-3.5 text-[#E27D12]" />
+                    : <LayoutGrid className="h-3.5 w-3.5 text-[#E27D12]" />}
+                  <span>{gridPreferences.groupLayout === 'scroll' ? 'Scroll' : 'Grid'}</span>
+                </button>
+              )}
+              {typeFilter && (
+                <button
+                  type="button"
+                  onClick={() => setOrientationByType(current => ({ ...current, [typeFilter]: cardOrientation === 'landscape' ? 'portrait' : 'landscape' }))}
+                  aria-label={`Card orientation: ${cardOrientation}`}
+                  className="flex shrink-0 items-center gap-1 rounded-full border border-[#30323a] bg-[#191a20] px-3 py-1.5 text-xs font-medium text-gray-200 cursor-pointer"
+                >
+                  {cardOrientation === 'landscape'
+                    ? <RectangleHorizontal className="h-3.5 w-3.5 text-[#E27D12]" />
+                    : <RectangleVertical className="h-3.5 w-3.5 text-[#E27D12]" />}
+                  <span>{cardOrientation === 'landscape' ? 'Landscape' : 'Portrait'}</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -1321,14 +1311,33 @@ useEffect(() => {
                   <span>{gridPreferences.groupDescending ? 'Groups ↓' : 'Groups ↑'}</span>
                 </button>
               )}
-              {typeFilter && (
-                <button
-                  type="button"
-                  onClick={() => setTvPickerKind('orientation')}
-                  className="ml-auto rounded-lg border border-[#30323a] bg-[#191a20] px-3 py-1.5 text-sm text-gray-200 hover:border-[#E27D12]/60 hover:text-white cursor-pointer"
-                >
-                  Cards: {cardOrientation === 'landscape' ? 'Landscape' : 'Portrait'}
-                </button>
+              {(gridPreferences.groupBy !== 'none' || typeFilter) && (
+                <div className="ml-auto flex items-center gap-2">
+                  {gridPreferences.groupBy !== 'none' && (
+                    <button
+                      type="button"
+                      onClick={() => updateGridPreferences(current => ({
+                        ...current,
+                        groupLayout: current.groupLayout === 'scroll' ? 'grid' : 'scroll'
+                      }))}
+                      className="flex items-center gap-1.5 rounded-lg border border-[#30323a] bg-[#191a20] px-3 py-1.5 text-sm text-gray-200 hover:border-[#E27D12]/60 hover:text-white cursor-pointer"
+                    >
+                      {gridPreferences.groupLayout === 'scroll'
+                        ? <GalleryHorizontal className="h-4 w-4 text-[#E27D12]" />
+                        : <LayoutGrid className="h-4 w-4 text-[#E27D12]" />}
+                      <span>{gridPreferences.groupLayout === 'scroll' ? 'Scroll' : 'Grid'}</span>
+                    </button>
+                  )}
+                  {typeFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setTvPickerKind('orientation')}
+                      className="rounded-lg border border-[#30323a] bg-[#191a20] px-3 py-1.5 text-sm text-gray-200 hover:border-[#E27D12]/60 hover:text-white cursor-pointer"
+                    >
+                      Cards: {cardOrientation === 'landscape' ? 'Landscape' : 'Portrait'}
+                    </button>
+                  )}
+                </div>
               )}
             </>
           ) : (
@@ -1376,10 +1385,42 @@ useEffect(() => {
                   <span className="hidden sm:inline">{gridPreferences.groupDescending ? 'Groups ↓' : 'Groups ↑'}</span>
                 </button>
               )}
-              <CardDisplayMenu
-                orientation={typeFilter ? cardOrientation : undefined}
-                onOrientationChange={typeFilter ? orientation => setOrientationByType(current => ({ ...current, [typeFilter]: orientation })) : undefined}
-              />
+              <div className="ml-auto flex items-center gap-2">
+                {gridPreferences.groupBy !== 'none' && (
+                  <button
+                    type="button"
+                    onClick={() => updateGridPreferences(current => ({
+                      ...current,
+                      groupLayout: current.groupLayout === 'scroll' ? 'grid' : 'scroll'
+                    }))}
+                    aria-label={`Group layout: ${gridPreferences.groupLayout === 'scroll' ? 'Horizontal scroll' : 'Grid'}`}
+                    title={`Switch grouped layout (currently ${gridPreferences.groupLayout === 'scroll' ? 'Horizontal scroll' : 'Grid'})`}
+                    className="flex items-center gap-1.5 rounded-md border border-[#30323a] bg-[#191a20] px-2.5 py-1.5 text-xs font-medium text-gray-200 transition-colors hover:border-[#E27D12]/60 hover:text-white cursor-pointer"
+                  >
+                    {gridPreferences.groupLayout === 'scroll'
+                      ? <GalleryHorizontal className="h-3.5 w-3.5 text-[#E27D12]" />
+                      : <LayoutGrid className="h-3.5 w-3.5 text-[#E27D12]" />}
+                    <span>{gridPreferences.groupLayout === 'scroll' ? 'Scroll' : 'Grid'}</span>
+                  </button>
+                )}
+                {typeFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setOrientationByType(current => ({
+                      ...current,
+                      [typeFilter]: cardOrientation === 'landscape' ? 'portrait' : 'landscape'
+                    }))}
+                    aria-label={`Card orientation: ${cardOrientation}`}
+                    title={`Switch card orientation (currently ${cardOrientation})`}
+                    className="flex items-center gap-1.5 rounded-md border border-[#30323a] bg-[#191a20] px-2.5 py-1.5 text-xs font-medium text-gray-200 transition-colors hover:border-[#E27D12]/60 hover:text-white cursor-pointer"
+                  >
+                    {cardOrientation === 'landscape'
+                      ? <RectangleHorizontal className="h-3.5 w-3.5 text-[#E27D12]" />
+                      : <RectangleVertical className="h-3.5 w-3.5 text-[#E27D12]" />}
+                    <span>{cardOrientation === 'landscape' ? 'Landscape' : 'Portrait'}</span>
+                  </button>
+                )}
+              </div>
             </>
           )}
         </div>
