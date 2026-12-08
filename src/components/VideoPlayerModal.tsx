@@ -2622,7 +2622,46 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     hasMoved: boolean;
   } | null>(null);
   const seasonSwipeRef = useRef<{ startX: number; startY: number } | null>(null);
+  const portraitSeasonPagerRef = useRef<HTMLDivElement>(null);
+  const seasonPagerScrollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isProgrammaticSeasonScrollRef = useRef(false);
+  const programmaticTargetLeftRef = useRef(0);
   const suppressNextVideoClickRef = useRef(false);
+
+  const finishProgrammaticSeasonScroll = useCallback(() => {
+    isProgrammaticSeasonScrollRef.current = false;
+    if (seasonPagerScrollTimeoutRef.current) {
+      clearTimeout(seasonPagerScrollTimeoutRef.current);
+      seasonPagerScrollTimeoutRef.current = null;
+    }
+    const pager = portraitSeasonPagerRef.current;
+    if (pager) {
+      pager.style.scrollSnapType = '';
+    }
+  }, []);
+
+  const scrollPortraitSeasonPagerTo = useCallback((season: number, behavior: ScrollBehavior = 'smooth') => {
+    const pager = portraitSeasonPagerRef.current;
+    if (!pager || pager.clientWidth <= 0) return;
+    const idx = pickerSeasons.findIndex(s => Number(s) === Number(season));
+    if (idx === -1) return;
+    const targetLeft = idx * pager.clientWidth;
+    programmaticTargetLeftRef.current = targetLeft;
+    isProgrammaticSeasonScrollRef.current = true;
+    if (behavior === 'smooth') {
+      pager.style.scrollSnapType = 'none';
+    }
+    pager.scrollTo({ left: targetLeft, behavior });
+    if (seasonPagerScrollTimeoutRef.current) clearTimeout(seasonPagerScrollTimeoutRef.current);
+    seasonPagerScrollTimeoutRef.current = setTimeout(() => {
+      finishProgrammaticSeasonScroll();
+    }, behavior === 'smooth' ? 900 : 80);
+  }, [finishProgrammaticSeasonScroll, pickerSeasons]);
+
+  useEffect(() => {
+    if (!showPortraitLayout || pickerSeasons.length <= 1) return;
+    scrollPortraitSeasonPagerTo(seasonNumber, 'auto');
+  }, [showPortraitLayout, media.id, pickerSeasons.length, seasonNumber, scrollPortraitSeasonPagerTo]);
 
   const handleSeasonSwipeTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (pickerSeasons.length <= 1 || e.touches.length !== 1) return;
@@ -4604,7 +4643,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                       <button
                         key={season}
                         type="button"
-                        onClick={() => setSelectedPickerSeason(season)}
+                        onClick={() => {
+                          setSelectedPickerSeason(season);
+                          scrollPortraitSeasonPagerTo(season, 'smooth');
+                        }}
                         className={`whitespace-nowrap pb-2.5 text-sm transition-colors cursor-pointer relative ${
                           isSelected
                             ? 'text-white font-bold border-b-2 border-white -mb-[1px]'
@@ -4617,174 +4659,193 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   })}
                 </div>
 
-                {/* Episode List (supports horizontal swipe between seasons) */}
+                {/* Horizontally Scrollable Season Pager */}
                 <div
-                  onTouchStart={handleSeasonSwipeTouchStart}
-                  onTouchEnd={handleSeasonSwipeTouchEnd}
-                  className="divide-y divide-white/[0.06] px-4 py-2"
+                  ref={portraitSeasonPagerRef}
+                  onScroll={e => {
+                    const el = e.currentTarget;
+                    if (isProgrammaticSeasonScrollRef.current) {
+                      if (Math.abs(el.scrollLeft - programmaticTargetLeftRef.current) <= 2) {
+                        finishProgrammaticSeasonScroll();
+                      }
+                      return;
+                    }
+                    if (pickerSeasons.length <= 1 || el.clientWidth <= 0) return;
+                    const pageIdx = Math.max(
+                      0,
+                      Math.min(pickerSeasons.length - 1, Math.round(el.scrollLeft / el.clientWidth))
+                    );
+                    const nextSeason = pickerSeasons[pageIdx];
+                    if (nextSeason !== undefined && Number(nextSeason) !== Number(selectedPickerSeason)) {
+                      setSelectedPickerSeason(nextSeason);
+                    }
+                  }}
+                  className="flex items-start overflow-x-auto snap-x snap-mandatory scrollbar-none overscroll-x-contain"
                 >
-                  {(() => {
-                    const seasonMeta = media.seasons?.find(s => Number(s.season_number) === Number(selectedPickerSeason));
+                  {pickerSeasons.map(season => {
+                    const seasonMeta = media.seasons?.find(s => Number(s.season_number) === Number(season));
                     const seasonEpisodes = seasonMeta?.episodes;
+                    const filesForSeason = (!seasonEpisodes || seasonEpisodes.length === 0)
+                      ? allLocalFiles
+                          .filter(file => file.exists && Number(file.season) === Number(season) && file.episode !== undefined)
+                          .sort((a, b) => (Number(a.episode) ?? 0) - (Number(b.episode) ?? 0))
+                      : [];
 
-                    if (seasonEpisodes && seasonEpisodes.length > 0) {
-                      return seasonEpisodes.map(ep => {
-                        const season = selectedPickerSeason;
-                        const episode = ep.episode_number;
-                        const matchingFile = allLocalFiles.find(lf =>
-                          lf.exists &&
-                          lf.media_id === media.id &&
-                          Number(lf.season) === Number(season) &&
-                          (Number(lf.episode) === Number(episode) ||
-                            (lf.episode !== undefined && lf.end_episode !== undefined && Number(lf.episode) <= Number(episode) && Number(lf.end_episode) >= Number(episode)))
-                        );
-                        const isCurrentEpisode = Number(season) === Number(seasonNumber) && Number(episode) === Number(episodeNumber);
-                        const epProg = allProgress.find(p => Number(p.season) === Number(season) && Number(p.episode) === Number(episode));
-                        const epPct = epProg && epProg.duration_seconds > 0
-                          ? Math.min(100, Math.round((epProg.position_seconds / epProg.duration_seconds) * 100))
-                          : 0;
+                    return (
+                      <div
+                        key={season}
+                        className="w-full shrink-0 snap-start divide-y divide-white/[0.06] px-4 py-2"
+                      >
+                        {seasonEpisodes && seasonEpisodes.length > 0 ? (
+                          seasonEpisodes.map(ep => {
+                            const episode = ep.episode_number;
+                            const matchingFile = allLocalFiles.find(lf =>
+                              lf.exists &&
+                              lf.media_id === media.id &&
+                              Number(lf.season) === Number(season) &&
+                              (Number(lf.episode) === Number(episode) ||
+                                (lf.episode !== undefined && lf.end_episode !== undefined && Number(lf.episode) <= Number(episode) && Number(lf.end_episode) >= Number(episode)))
+                            );
+                            const isCurrentEpisode = Number(season) === Number(seasonNumber) && Number(episode) === Number(episodeNumber);
+                            const epProg = allProgress.find(p => Number(p.season) === Number(season) && Number(p.episode) === Number(episode));
+                            const epPct = epProg && epProg.duration_seconds > 0
+                              ? Math.min(100, Math.round((epProg.position_seconds / epProg.duration_seconds) * 100))
+                              : 0;
 
-                        return (
-                          <div
-                            key={ep.episode_number}
-                            onClick={() => {
-                              if (matchingFile) {
-                                void switchEpisode(matchingFile, season, episode, ep.name || getEpisodeTitle(matchingFile, season, episode));
-                              }
-                            }}
-                            className={`flex items-center gap-3 py-3 transition-colors rounded-xl px-2 -mx-2 ${
-                              matchingFile ? 'cursor-pointer group hover:bg-white/[0.04]' : 'opacity-50 cursor-not-allowed'
-                            } ${isCurrentEpisode ? 'bg-white/[0.08]' : ''}`}
-                          >
-                            {/* Thumbnail with Play Icon & Progress */}
-                            <div className="relative aspect-video w-28 min-[380px]:w-32 shrink-0 overflow-hidden rounded-lg bg-black/40">
-                              {(ep.still_path || media.backdrop || media.poster) && (
-                                <img
-                                  src={ep.still_path || media.backdrop || media.poster}
-                                  alt=""
-                                  className={`h-full w-full object-cover transition-transform duration-200 ${matchingFile ? 'group-hover:scale-105' : ''}`}
-                                />
-                              )}
-                              {matchingFile && (
-                                <div className="absolute inset-0 flex items-center justify-center bg-black/0 group-active:bg-black/40 group-hover:bg-black/40 transition-colors">
-                                  <Play className="h-4 w-4 fill-current text-white opacity-0 group-active:opacity-100 group-hover:opacity-100 transition-opacity drop-shadow" />
+                            return (
+                              <div
+                                key={ep.episode_number}
+                                onClick={() => {
+                                  if (matchingFile) {
+                                    void switchEpisode(matchingFile, season, episode, ep.name || getEpisodeTitle(matchingFile, season, episode));
+                                  }
+                                }}
+                                className={`flex items-center gap-3 py-3 transition-colors rounded-xl px-2 -mx-2 ${
+                                  matchingFile ? 'cursor-pointer group hover:bg-white/[0.04]' : 'opacity-50 cursor-not-allowed'
+                                } ${isCurrentEpisode ? 'bg-white/[0.08]' : ''}`}
+                              >
+                                <div className="relative aspect-video w-28 min-[380px]:w-32 shrink-0 overflow-hidden rounded-lg bg-black/40">
+                                  {(ep.still_path || media.backdrop || media.poster) && (
+                                    <img
+                                      src={ep.still_path || media.backdrop || media.poster}
+                                      alt=""
+                                      loading="lazy"
+                                      decoding="async"
+                                      className={`h-full w-full object-cover transition-transform duration-200 ${matchingFile ? 'group-hover:scale-105' : ''}`}
+                                    />
+                                  )}
+                                  {matchingFile && (
+                                    <div className="absolute inset-0 flex items-center justify-center bg-black/0 group-active:bg-black/40 group-hover:bg-black/40 transition-colors">
+                                      <Play className="h-4 w-4 fill-current text-white opacity-0 group-active:opacity-100 group-hover:opacity-100 transition-opacity drop-shadow" />
+                                    </div>
+                                  )}
+                                  {epProg && !epProg.is_completed && epPct > 0 && (
+                                    <div className="absolute bottom-0 inset-x-0 h-1 bg-black/60 z-10">
+                                      <div className="bg-[#E27D12] h-full" style={{ width: `${epPct}%` }} />
+                                    </div>
+                                  )}
                                 </div>
-                              )}
-                              {epProg && !epProg.is_completed && epPct > 0 && (
-                                <div className="absolute bottom-0 inset-x-0 h-1 bg-black/60 z-10">
-                                  <div className="bg-[#E27D12] h-full" style={{ width: `${epPct}%` }} />
+
+                                <div className="min-w-0 flex-1">
+                                  <h3 className={`text-xs min-[380px]:text-sm font-semibold truncate ${
+                                    isCurrentEpisode ? 'text-[#E27D12]' : 'text-white'
+                                  }`}>
+                                    {ep.name || `Episode ${episode}`}
+                                  </h3>
+                                  <div className="flex items-center space-x-1.5 text-[11px] text-gray-400 mt-1 truncate">
+                                    <span>S{season} E{episode}</span>
+                                    {ep.air_date && (
+                                      <>
+                                        <span>•</span>
+                                        <span>{formatAirDate(ep.air_date)}</span>
+                                      </>
+                                    )}
+                                    {media.runtime && (
+                                      <>
+                                        <span>•</span>
+                                        <span>{media.runtime}m</span>
+                                      </>
+                                    )}
+                                  </div>
                                 </div>
-                              )}
-                            </div>
-
-                            {/* Title & Metadata */}
-                            <div className="min-w-0 flex-1">
-                              <h3 className={`text-xs min-[380px]:text-sm font-semibold truncate ${
-                                isCurrentEpisode ? 'text-[#E27D12]' : 'text-white'
-                              }`}>
-                                {ep.name || `Episode ${episode}`}
-                              </h3>
-                              <div className="flex items-center space-x-1.5 text-[11px] text-gray-400 mt-1 truncate">
-                                <span>S{season} E{episode}</span>
-                                {ep.air_date && (
-                                  <>
-                                    <span>•</span>
-                                    <span>{formatAirDate(ep.air_date)}</span>
-                                  </>
-                                )}
-                                {media.runtime && (
-                                  <>
-                                    <span>•</span>
-                                    <span>{media.runtime}m</span>
-                                  </>
-                                )}
                               </div>
-                            </div>
-                          </div>
-                        );
-                      });
-                    }
+                            );
+                          })
+                        ) : filesForSeason.length === 0 ? (
+                          <p className="p-6 text-center text-xs text-gray-400">
+                            No available episodes in this season.
+                          </p>
+                        ) : (
+                          filesForSeason.map(file => {
+                            const fileSeason = file.season ?? 0;
+                            const episode = file.episode ?? 0;
+                            const details = getEpisodeDetails(fileSeason, episode);
+                            const isCurrentEpisode = Number(fileSeason) === Number(seasonNumber) && Number(episode) === Number(episodeNumber);
+                            const title = details?.name || getEpisodeTitle(file, fileSeason, episode);
+                            const epProg = allProgress.find(p => Number(p.season) === Number(fileSeason) && Number(p.episode) === Number(episode));
+                            const epPct = epProg && epProg.duration_seconds > 0
+                              ? Math.min(100, Math.round((epProg.position_seconds / epProg.duration_seconds) * 100))
+                              : 0;
 
-                    // Fallback to local files if no season episode metadata
-                    const filesForSeason = allLocalFiles
-                      .filter(file => file.exists && Number(file.season) === Number(selectedPickerSeason) && file.episode !== undefined)
-                      .sort((a, b) => (Number(a.episode) ?? 0) - (Number(b.episode) ?? 0));
+                            return (
+                              <div
+                                key={file.id}
+                                onClick={() => {
+                                  void switchEpisode(file, fileSeason, episode, title);
+                                }}
+                                className={`flex items-center gap-3 py-3 cursor-pointer group transition-colors rounded-xl px-2 -mx-2 hover:bg-white/[0.04] ${
+                                  isCurrentEpisode ? 'bg-white/[0.08]' : ''
+                                }`}
+                              >
+                                <div className="relative aspect-video w-28 min-[380px]:w-32 shrink-0 overflow-hidden rounded-lg bg-black/40">
+                                  {(details?.still_path || media.backdrop || media.poster) && (
+                                    <img
+                                      src={details?.still_path || media.backdrop || media.poster}
+                                      alt=""
+                                      loading="lazy"
+                                      decoding="async"
+                                      className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                                    />
+                                  )}
+                                  <div className="absolute inset-0 flex items-center justify-center bg-black/0 group-active:bg-black/40 group-hover:bg-black/40 transition-colors">
+                                    <Play className="h-4 w-4 fill-current text-white opacity-0 group-active:opacity-100 group-hover:opacity-100 transition-opacity drop-shadow" />
+                                  </div>
+                                  {epProg && !epProg.is_completed && epPct > 0 && (
+                                    <div className="absolute bottom-0 inset-x-0 h-1 bg-black/60 z-10">
+                                      <div className="bg-[#E27D12] h-full" style={{ width: `${epPct}%` }} />
+                                    </div>
+                                  )}
+                                </div>
 
-                    if (filesForSeason.length === 0) {
-                      return (
-                        <p className="p-6 text-center text-xs text-gray-400">
-                          No available episodes in this season.
-                        </p>
-                      );
-                    }
-
-                    return filesForSeason.map(file => {
-                      const season = file.season ?? 0;
-                      const episode = file.episode ?? 0;
-                      const details = getEpisodeDetails(season, episode);
-                      const isCurrentEpisode = Number(season) === Number(seasonNumber) && Number(episode) === Number(episodeNumber);
-                      const title = details?.name || getEpisodeTitle(file, season, episode);
-                      const epProg = allProgress.find(p => Number(p.season) === Number(season) && Number(p.episode) === Number(episode));
-                      const epPct = epProg && epProg.duration_seconds > 0
-                        ? Math.min(100, Math.round((epProg.position_seconds / epProg.duration_seconds) * 100))
-                        : 0;
-
-                      return (
-                        <div
-                          key={file.id}
-                          onClick={() => {
-                            void switchEpisode(file, season, episode, title);
-                          }}
-                          className={`flex items-center gap-3 py-3 cursor-pointer group transition-colors rounded-xl px-2 -mx-2 hover:bg-white/[0.04] ${
-                            isCurrentEpisode ? 'bg-white/[0.08]' : ''
-                          }`}
-                        >
-                          {/* Thumbnail with Play Icon & Progress */}
-                          <div className="relative aspect-video w-28 min-[380px]:w-32 shrink-0 overflow-hidden rounded-lg bg-black/40">
-                            {(details?.still_path || media.backdrop || media.poster) && (
-                              <img
-                                src={details?.still_path || media.backdrop || media.poster}
-                                alt=""
-                                className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
-                              />
-                            )}
-                            <div className="absolute inset-0 flex items-center justify-center bg-black/0 group-active:bg-black/40 group-hover:bg-black/40 transition-colors">
-                              <Play className="h-4 w-4 fill-current text-white opacity-0 group-active:opacity-100 group-hover:opacity-100 transition-opacity drop-shadow" />
-                            </div>
-                            {epProg && !epProg.is_completed && epPct > 0 && (
-                              <div className="absolute bottom-0 inset-x-0 h-1 bg-black/60 z-10">
-                                <div className="bg-[#E27D12] h-full" style={{ width: `${epPct}%` }} />
+                                <div className="min-w-0 flex-1">
+                                  <h3 className={`text-xs min-[380px]:text-sm font-semibold truncate ${
+                                    isCurrentEpisode ? 'text-[#E27D12]' : 'text-white'
+                                  }`}>
+                                    {title}
+                                  </h3>
+                                  <div className="flex items-center space-x-1.5 text-[11px] text-gray-400 mt-1 truncate">
+                                    <span>S{fileSeason} E{episode}</span>
+                                    {details?.air_date && (
+                                      <>
+                                        <span>•</span>
+                                        <span>{formatAirDate(details.air_date)}</span>
+                                      </>
+                                    )}
+                                    {media.runtime && (
+                                      <>
+                                        <span>•</span>
+                                        <span>{media.runtime}m</span>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
                               </div>
-                            )}
-                          </div>
-
-                          {/* Title & Metadata */}
-                          <div className="min-w-0 flex-1">
-                            <h3 className={`text-xs min-[380px]:text-sm font-semibold truncate ${
-                              isCurrentEpisode ? 'text-[#E27D12]' : 'text-white'
-                            }`}>
-                              {title}
-                            </h3>
-                            <div className="flex items-center space-x-1.5 text-[11px] text-gray-400 mt-1 truncate">
-                              <span>S{season} E{episode}</span>
-                              {details?.air_date && (
-                                <>
-                                  <span>•</span>
-                                  <span>{formatAirDate(details.air_date)}</span>
-                                </>
-                              )}
-                              {media.runtime && (
-                                <>
-                                  <span>•</span>
-                                  <span>{media.runtime}m</span>
-                                </>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    });
-                  })()}
+                            );
+                          })
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}

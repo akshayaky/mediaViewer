@@ -325,10 +325,14 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
     });
   }, [parsedQuery.filters, media, companyLogos]);
 
+  const isShowingSuggestions =
+    !parsedQuery.query.trim() && !parsedQuery.filters.length && compactSuggestions.length > 0;
+  const navigableCount = isShowingSuggestions ? compactSuggestions.length : results.length;
+
   useEffect(() => {
-    setActiveIndex(index => Math.min(index, Math.max(0, results.length - 1)));
-    resultRefs.current.length = results.length;
-  }, [results.length]);
+    setActiveIndex(index => Math.min(index, Math.max(0, navigableCount - 1)));
+    resultRefs.current.length = navigableCount;
+  }, [navigableCount]);
 
   useEffect(() => {
     if (!isOpen || !shouldScrollActiveRef.current) return;
@@ -391,13 +395,22 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
       shouldScrollActiveRef.current = true;
-      setActiveIndex(index => results.length ? (index + 1) % results.length : 0);
+      setActiveIndex(index => navigableCount ? (index + 1) % navigableCount : 0);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       shouldScrollActiveRef.current = true;
-      setActiveIndex(index => results.length ? (index - 1 + results.length) % results.length : 0);
+      setActiveIndex(index => navigableCount ? (index - 1 + navigableCount) % navigableCount : 0);
     } else if (event.key === 'Enter') {
       event.preventDefault();
+      if (isShowingSuggestions) {
+        const selectedSuggestion = compactSuggestions[activeIndex];
+        if (selectedSuggestion) {
+          void dbService.recordMediaEngagement(selectedSuggestion.id, 'search_hit');
+          onOpenMedia(selectedSuggestion, { play: true });
+          onClose();
+        }
+        return;
+      }
       const selected = results[activeIndex];
       if (selected) void executeResult(selected);
     } else if (event.key === 'Escape') {
@@ -835,16 +848,23 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
                 <div className="px-4 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-white/40">
                   Suggested from Your Library
                 </div>
-                {compactSuggestions.map(item => (
+                {compactSuggestions.map((item, index) => (
                   <button
                     key={`suggest-${item.id}`}
+                    ref={el => {
+                      resultRefs.current[index] = el;
+                    }}
                     type="button"
+                    onMouseEnter={() => setActiveIndex(index)}
+                    onFocus={() => setActiveIndex(index)}
                     onClick={() => {
                       void dbService.recordMediaEngagement(item.id, 'search_hit');
                       onOpenMedia(item, { play: true });
                       onClose();
                     }}
-                    className="flex w-full items-center gap-3 rounded-xl px-4 py-2.5 text-left text-white/80 hover:bg-white/5 hover:text-white transition-colors cursor-pointer"
+                    className={`flex w-full items-center gap-3 rounded-xl px-4 py-2.5 text-left transition-colors cursor-pointer ${
+                      activeIndex === index ? 'bg-white/10 text-white' : 'text-white/80 hover:bg-white/5 hover:text-white'
+                    }`}
                   >
                     {item.poster ? (
                       <img

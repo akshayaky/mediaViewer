@@ -71,13 +71,33 @@ export interface UseLibrarySearchResult {
   refresh: () => Promise<void>;
 }
 
+interface LibrarySearchSnapshotCache {
+  media: Media[];
+  files: LocalFile[];
+  history: MediaHistory[];
+  progress: PlaybackProgress[];
+  companyLogos: Record<string, string>;
+  engagement: Record<string, MediaEngagementEntry>;
+}
+
+let librarySnapshotCache: LibrarySearchSnapshotCache | null = null;
+
+function isTestEnv(): boolean {
+  return typeof process !== 'undefined' && process.env?.NODE_ENV === 'test';
+}
+
 export function useLibrarySearch({ enabled, query }: UseLibrarySearchOptions): UseLibrarySearchResult {
-  const [media, setMedia] = useState<Media[]>([]);
-  const [files, setFiles] = useState<LocalFile[]>([]);
-  const [history, setHistory] = useState<MediaHistory[]>([]);
-  const [progress, setProgress] = useState<PlaybackProgress[]>([]);
-  const [companyLogos, setCompanyLogos] = useState<Record<string, string>>({});
-  const [engagement, setEngagement] = useState<Record<string, MediaEngagementEntry>>({});
+  const initialCache = !isTestEnv() ? librarySnapshotCache : null;
+  const [media, setMedia] = useState<Media[]>(() => initialCache?.media ?? []);
+  const [files, setFiles] = useState<LocalFile[]>(() => initialCache?.files ?? []);
+  const [history, setHistory] = useState<MediaHistory[]>(() => initialCache?.history ?? []);
+  const [progress, setProgress] = useState<PlaybackProgress[]>(() => initialCache?.progress ?? []);
+  const [companyLogos, setCompanyLogos] = useState<Record<string, string>>(
+    () => initialCache?.companyLogos ?? {}
+  );
+  const [engagement, setEngagement] = useState<Record<string, MediaEngagementEntry>>(
+    () => initialCache?.engagement ?? {}
+  );
   const [remoteAvailableIds, setRemoteAvailableIds] = useState<Set<string>>(() =>
     syncEngine.getCachedPeerAvailableMediaIds()
   );
@@ -85,7 +105,10 @@ export function useLibrarySearch({ enabled, query }: UseLibrarySearchOptions): U
   const [errorMessage, setErrorMessage] = useState('');
 
   const refresh = useCallback(async () => {
-    setIsLoading(true);
+    // Only show loading spinner if we don't already have cached media to display
+    if (!librarySnapshotCache || isTestEnv()) {
+      setIsLoading(true);
+    }
     setErrorMessage('');
     try {
       void syncEngine
@@ -93,9 +116,16 @@ export function useLibrarySearch({ enabled, query }: UseLibrarySearchOptions): U
         .then(ids => setRemoteAvailableIds(ids))
         .catch(() => {});
 
+      // Fetch media first/independently so title/cast matches appear immediately
+      // without waiting on heavier local_files / history / playback_progress queries on Android.
+      const mediaPromise = dbService.getAllMedia().then(loadedMedia => {
+        setMedia(loadedMedia);
+        return loadedMedia;
+      });
+
       const [loadedMedia, loadedFiles, loadedHistory, loadedProgress, loadedCompanyLogos, settings] =
         await Promise.all([
-          dbService.getAllMedia(),
+          mediaPromise,
           dbService.getAllLocalFiles(),
           dbService.getAllHistory(),
           dbService.getAllPlaybackProgress(),
@@ -103,12 +133,23 @@ export function useLibrarySearch({ enabled, query }: UseLibrarySearchOptions): U
           dbService.getSettings(),
         ]);
 
-      setMedia(loadedMedia);
       setFiles(loadedFiles);
       setHistory(loadedHistory);
       setProgress(loadedProgress);
       setCompanyLogos(loadedCompanyLogos);
-      setEngagement(settings.search_engagement || {});
+      const nextEngagement = settings.search_engagement || {};
+      setEngagement(nextEngagement);
+
+      if (!isTestEnv()) {
+        librarySnapshotCache = {
+          media: loadedMedia,
+          files: loadedFiles,
+          history: loadedHistory,
+          progress: loadedProgress,
+          companyLogos: loadedCompanyLogos,
+          engagement: nextEngagement,
+        };
+      }
     } catch (err) {
       console.error('Failed to load local search data:', err);
       setErrorMessage('Could not search the local library.');

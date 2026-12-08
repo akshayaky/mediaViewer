@@ -972,7 +972,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     let currentPullDistance = 0;
     let wheelPullDistance = 0;
     let wheelSpringTimeout: ReturnType<typeof setTimeout> | null = null;
-    let rafId: number | null = null;
+    let lastAppliedScrollTop = -1;
+    let lastAppliedPull = -1;
 
     const getBackdropImages = () =>
       backdropEl.querySelectorAll<HTMLElement>('.mdv-backdrop-img');
@@ -1077,11 +1078,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     };
 
     const handleScroll = () => {
-      if (rafId !== null) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        applyBackdropState(scrollContainer.scrollTop, isTouchingAtTop ? currentPullDistance : 0);
-      });
+      const st = scrollContainer.scrollTop;
+      const pull = isTouchingAtTop ? currentPullDistance : 0;
+      if (st === lastAppliedScrollTop && pull === lastAppliedPull) return;
+      lastAppliedScrollTop = st;
+      lastAppliedPull = pull;
+      applyBackdropState(st, pull);
     };
 
     const handleTouchStart = (e: TouchEvent) => {
@@ -1152,7 +1154,6 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     applyBackdropState(scrollContainer.scrollTop);
 
     return () => {
-      if (rafId !== null) cancelAnimationFrame(rafId);
       if (wheelSpringTimeout) clearTimeout(wheelSpringTimeout);
       scrollContainer.removeEventListener('scroll', handleScroll);
       scrollContainer.removeEventListener('touchstart', handleTouchStart);
@@ -1162,7 +1163,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       scrollContainer.removeEventListener('wheel', handleWheel);
       window.removeEventListener('resize', handleResize);
     };
-  }, [isTransitioning, currentMedia.id, artworkSource, isTvMode]);
+  }, [isTransitioning, currentMedia.id, isTvMode]);
 
   const hasAutoFocusedPlayForIdRef = useRef<string | null>(null);
   const hasPlayButton = Boolean(
@@ -1337,6 +1338,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           <img
             src={artworkSource}
             alt={currentMedia.title}
+            decoding="async"
             className="mdv-backdrop-img"
             onError={() => {
               setFailedBackdropSources(failedSources =>
@@ -1355,6 +1357,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
             ref={resumeBackdropImgRef}
             src={previewFrameToShow}
             alt="Resume frame preview"
+            decoding="async"
             className={`mdv-backdrop-img transition-opacity duration-300 ease-in-out ${
               isShowingResumePreview ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}

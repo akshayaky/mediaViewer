@@ -806,9 +806,6 @@ export function App() {
           selectedInitialHistoryRef.current = undefined;
           setItemSnapshot(null);
           cardOriginRef.current = null;
-          if (window.history.state?.isMediaDetail) {
-            window.history.back();
-          }
           requestAnimationFrame(() => {
             popFocusSnapshot();
           });
@@ -1027,9 +1024,6 @@ export function App() {
     setItemSnapshot(null);
     cardOriginRef.current = null;
     isClosingRef.current = false;
-    if (window.history.state?.isMediaDetail) {
-      window.history.back();
-    }
     requestAnimationFrame(() => {
       popFocusSnapshot();
     });
@@ -1061,25 +1055,28 @@ export function App() {
     }
   }, [activeTab, selectedAccentColor, selectedMedia?.accent_color, selectedMedia?.id]);
 
-  useEffect(() => {
-    // Push dummy history entry when opening detail or sheet/modal view
-    if (selectedMedia) {
-      window.history.pushState({ isMediaDetail: true }, '');
-    }
-  }, [selectedMedia]);
-
-  useMobileBackHandler(contextualSearch.open && !isTvMode, () => {
-    setContextualSearch(prev => ({ ...prev, open: false }));
-    return true;
-  });
-
   useMobileBackHandler(
-    activeTab === 'search' && !selectedMedia && !isTvMode && isAndroid && !contextualSearch.open,
+    activeTab === 'search' && !isTvMode && isAndroid,
     () => {
       handleSelectTab(previousTabBeforeSearchRef.current || 'home');
       return true;
     }
   );
+
+  useMobileBackHandler(
+    Boolean(selectedMedia) && !isTvMode,
+    () => {
+      if (!isClosingRef.current) {
+        handleBackToTab();
+      }
+      return true;
+    }
+  );
+
+  useMobileBackHandler(contextualSearch.open && !isTvMode, () => {
+    setContextualSearch(prev => ({ ...prev, open: false }));
+    return true;
+  });
 
   useEffect(() => {
     const handlePopState = (_event: PopStateEvent) => {
@@ -1093,18 +1090,13 @@ export function App() {
       if (wasSheetClosed) {
         return;
       }
-
-      // If selectedMedia is open and not already closing, close detail page
-      if (selectedMedia && !isClosingRef.current) {
-        handleBackToTab();
-      }
     };
 
     window.addEventListener('popstate', handlePopState);
     return () => {
       window.removeEventListener('popstate', handlePopState);
     };
-  }, [selectedMedia, activeTab]);
+  }, []);
 
   const handleTvBack = useCallback(() => {
     if (contextualSearch.open) {
