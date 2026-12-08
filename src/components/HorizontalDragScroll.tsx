@@ -49,6 +49,16 @@ export const HorizontalDragScroll = React.forwardRef<HTMLDivElement, HorizontalD
       const delta = event.clientX - drag.startX;
       if (!drag.moved && Math.abs(delta) < 5) return;
 
+      if (!drag.moved && event.pointerType === 'touch') {
+        const maxScroll = event.currentTarget.scrollWidth - event.currentTarget.clientWidth;
+        const atLeftBoundary = delta > 0 && drag.startScrollLeft <= 1;
+        const atRightBoundary = delta < 0 && drag.startScrollLeft >= maxScroll - 1;
+        if (atLeftBoundary || atRightBoundary || maxScroll <= 1) {
+          dragStateRef.current = null;
+          return;
+        }
+      }
+
       if (!drag.moved && !event.currentTarget.hasPointerCapture(event.pointerId)) {
         try {
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -107,6 +117,7 @@ export const HorizontalDragScroll = React.forwardRef<HTMLDivElement, HorizontalD
       <div
         ref={forwardedRef}
         data-focus-zone={dataFocusZone}
+        data-swipe-boundary="rail"
         className={`cursor-grab select-none ${className}`}
         style={{ touchAction: 'pan-y', ...style }}
         onPointerDown={handlePointerDown}

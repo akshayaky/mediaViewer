@@ -1,28 +1,21 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Building, Film, Gamepad2, Globe, Loader2, Search, Tv, X } from 'lucide-react';
-import { Media, LocalFile, MediaType, MediaHistory } from '../types/media';
-import { MetadataSearchResult } from '../providers/interfaces';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Building, Film, Gamepad2, Globe, Loader2, Maximize2, RotateCcw, Search, Tv, X } from 'lucide-react';
+import { Media, MediaType } from '../types/media';
 import { dbService } from '../services/DatabaseService';
-import { syncEngine } from '../sync/syncEngine';
-import { searchMediaMetadata, addMetadataResultToLibrary } from '../services/MediaSearchService';
 import { localLauncherService } from '../services/LocalLauncherService';
-import {
-  classifyMediaSearchMatch,
-  getMatchScore,
-  matchesMediaTextFilter,
-  parseMediaTextFilter,
-  resolveCompanyLogo
-} from '../services/MediaTextFilter';
+import { parseMediaTextFilter, resolveCompanyLogo } from '../services/MediaTextFilter';
+export type { SingleFilterGhostCompletion } from '../services/MediaTextFilter';
+export { computeSingleFilterGhostCompletion } from '../services/MediaTextFilter';
+import { LibrarySearchResult, useLibrarySearch } from '../hooks/useLibrarySearch';
+import { ExternalSearchEntry, useExternalMetadataSearch } from '../hooks/useExternalMetadataSearch';
 import { HighlightedFilterInput } from './HighlightedFilterInput';
 import { getModalSurfaceStyle } from '../helper/mediaDetailTheme';
+import { useMobileBackHandler } from '../helper/mobileBackStack';
 import { useTvMode } from '../tv/TvModeContext';
 import { useTvBackHandler } from '../tv/useTvNavigation';
 import { focusElementSafely, moveFocus } from '../tv/spatialNavigation';
 
-type SearchResult =
-  | { kind: 'media'; media: Media; score: number; file?: LocalFile; matchedKeyword?: string; matchedPublisher?: string }
-  | { kind: 'file'; file: LocalFile; media?: Media; score: number }
-  | { kind: 'external'; candidate: MetadataSearchResult; score: number };
+type SearchResult = LibrarySearchResult | ExternalSearchEntry;
 
 interface FloatingFilterVisual {
   key: string;
@@ -72,65 +65,14 @@ function normalizeFilterToken(value: string): string {
   return value.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
 }
 
-export interface SingleFilterGhostCompletion {
-  kind: 'cast' | 'publisher' | 'developer';
-  partial: string;
-  remainingText: string;
-  completedToken: string;
-  tokenStartIndex: number;
-}
-
-export function computeSingleFilterGhostCompletion(
-  query: string,
-  candidatesByKind: {
-    cast: string[];
-    publisher: string[];
-    developer: string[];
-  }
-): SingleFilterGhostCompletion | null {
-  const match = /(?:^|\s)(cast|publisher|developer):([^\s"]*)$/i.exec(query);
-  if (!match) return null;
-
-  const kind = match[1].toLowerCase() as 'cast' | 'publisher' | 'developer';
-  const partial = match[2];
-  if (!partial) return null;
-
-  const lowerPartial = partial.toLocaleLowerCase();
-  const seen = new Set<string>();
-  const prefixMatches: string[] = [];
-
-  for (const rawName of candidatesByKind[kind]) {
-    const formatted = rawName.trim().replace(/\s+/g, '-');
-    if (!formatted) continue;
-    const lowerFormatted = formatted.toLocaleLowerCase();
-    if (seen.has(lowerFormatted)) continue;
-    seen.add(lowerFormatted);
-
-    if (lowerFormatted.startsWith(lowerPartial)) {
-      prefixMatches.push(formatted);
-      if (prefixMatches.length > 1) return null;
-    }
-  }
-
-  if (prefixMatches.length !== 1) return null;
-  const matchedFormatted = prefixMatches[0];
-  if (matchedFormatted.length <= partial.length) return null;
-
-  const tokenStartIndex = query.length - match[1].length - 1 - partial.length;
-  return {
-    kind,
-    partial,
-    remainingText: matchedFormatted.slice(partial.length),
-    completedToken: `${kind}:${matchedFormatted}`,
-    tokenStartIndex
-  };
-}
-
 interface UniversalSearchOverlayProps {
   isOpen: boolean;
   initialQuery?: string;
   onClose: () => void;
   onOpenMedia: (media: Media, options?: { autoPlayFileId?: string; play?: boolean }) => void;
+  onExpandToFullScreen?: (query: string, originRect: DOMRect | null) => void;
+  shrinkOriginRect?: DOMRect | null;
+  onShrinkAnimationDone?: () => void;
 }
 
 function getTypeIcon(type: MediaType) {
@@ -185,7 +127,10 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
   isOpen,
   initialQuery = '',
   onClose,
-  onOpenMedia
+  onOpenMedia,
+  onExpandToFullScreen,
+  shrinkOriginRect = null,
+  onShrinkAnimationDone,
 }) => {
   const { isTvMode } = useTvMode();
   const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
@@ -193,20 +138,15 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
     onClose();
     return true;
   });
+  useMobileBackHandler(isOpen && !isTvMode, () => {
+    onClose();
+    return true;
+  });
   const [query, setQuery] = useState('');
-  const [media, setMedia] = useState<Media[]>([]);
-  const [files, setFiles] = useState<LocalFile[]>([]);
-  const [companyLogos, setCompanyLogos] = useState<Record<string, string>>({});
-  const [historyByMediaId, setHistoryByMediaId] = useState<Map<string, MediaHistory>>(new Map());
-  const [remoteAvailableIds, setRemoteAvailableIds] = useState<Set<string>>(() =>
-    syncEngine.getCachedPeerAvailableMediaIds()
-  );
-  const [externalResults, setExternalResults] = useState<MetadataSearchResult[]>([]);
-  const [isLoadingLibrary, setIsLoadingLibrary] = useState(false);
-  const [isSearchingApi, setIsSearchingApi] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [errorMessage, setErrorMessage] = useState('');
+  const [actionError, setActionError] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
   const modalRef = useRef<HTMLElement>(null);
   const resultsContainerRef = useRef<HTMLDivElement>(null);
   const resultRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -228,258 +168,155 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
   } | null>(null);
   const suppressedClickKeyRef = useRef<string | null>(null);
   const shouldScrollActiveRef = useRef(false);
-  const requestId = useRef(0);
-  const externalSearchQueries = useRef(new Set<string>());
-  const externalResultsCache = useRef(new Map<string, MetadataSearchResult[]>());
-  const parsedQuery = useMemo(() => parseMediaTextFilter(query), [query]);
 
-  const filterCandidatesByKind = useMemo(() => {
-    const castSet = new Set<string>();
-    const publisherSet = new Set<string>();
-    const developerSet = new Set<string>();
+  const {
+    media,
+    companyLogos,
+    isLoading: isLoadingLibrary,
+    errorMessage: loadErrorMessage,
+    parsedQuery,
+    ghostCompletion,
+    combinedResults: localResults,
+    compactSuggestions,
+  } = useLibrarySearch({ enabled: isOpen, query });
 
-    for (const item of media) {
-      if (item.cast) {
-        for (const c of item.cast) {
-          if (c.name) castSet.add(c.name.trim());
-        }
-      }
-      if (item.publisher) publisherSet.add(item.publisher.trim());
-      if (item.developer) developerSet.add(item.developer.trim());
-    }
+  const {
+    externalEntries,
+    isSearchingApi,
+    externalError,
+    runExternalSearch,
+    addExternalResult,
+  } = useExternalMetadataSearch({
+    enabled: isOpen,
+    query,
+    parsedQuery,
+    isLoadingLibrary,
+    localResultCount: localResults.length,
+    media,
+    autoFallback: true,
+  });
 
-    return {
-      cast: Array.from(castSet),
-      publisher: Array.from(publisherSet),
-      developer: Array.from(developerSet)
-    };
-  }, [media]);
-
-  const ghostCompletion = useMemo(
-    () => computeSingleFilterGhostCompletion(query, filterCandidatesByKind),
-    [query, filterCandidatesByKind]
+  const results: SearchResult[] = useMemo(
+    () => [...localResults, ...externalEntries],
+    [localResults, externalEntries]
   );
+
+  const errorMessage = actionError || loadErrorMessage || externalError;
 
   const handleAcceptGhost = useCallback(() => {
     if (!ghostCompletion) return;
     setQuery(prev => {
-      const current = computeSingleFilterGhostCompletion(prev, filterCandidatesByKind);
-      if (!current) return prev;
-      return `${prev.slice(0, current.tokenStartIndex)}${current.completedToken} `;
+      if (!ghostCompletion) return prev;
+      return `${prev.slice(0, ghostCompletion.tokenStartIndex)}${ghostCompletion.completedToken} `;
     });
     requestAnimationFrame(() => inputRef.current?.focus());
-  }, [ghostCompletion, filterCandidatesByKind]);
+  }, [ghostCompletion]);
 
   useEffect(() => {
     if (!isOpen) return;
-    externalSearchQueries.current.clear();
-    externalResultsCache.current.clear();
     setQuery(initialQuery);
-    setExternalResults([]);
-    setErrorMessage('');
+    setActionError('');
     setActiveIndex(0);
     if (isTvMode) {
       requestAnimationFrame(() => focusElementSafely(inputRef.current, 'auto'));
     } else {
       inputRef.current?.focus();
     }
-    let isMounted = true;
-    setIsLoadingLibrary(true);
-    void syncEngine.queryAllPeersAvailableMediaIds().then(ids => {
-      if (isMounted) setRemoteAvailableIds(ids);
-    }).catch(() => {});
-    Promise.all([
-      dbService.getAllMedia(),
-      dbService.getAllLocalFiles(),
-      dbService.getAllHistory(),
-      dbService.getCompanyLogos()
-    ])
-      .then(([loadedMedia, loadedFiles, loadedHistory, loadedCompanyLogos]) => {
-        if (!isMounted) return;
-        setMedia(loadedMedia);
-        setFiles(loadedFiles);
-        setCompanyLogos(loadedCompanyLogos);
-        const histMap = new Map<string, MediaHistory>();
-        for (const h of loadedHistory) {
-          if (!histMap.has(h.media_id)) {
-            histMap.set(h.media_id, h);
-          }
-        }
-        setHistoryByMediaId(histMap);
-      })
-      .catch(error => {
-        console.error('Failed to load local search data:', error);
-        if (isMounted) setErrorMessage('Could not search the local library.');
-      })
-      .finally(() => {
-        if (isMounted) setIsLoadingLibrary(false);
-      });
-    return () => {
-      isMounted = false;
-    };
-  }, [initialQuery, isOpen]);
-
-  const localResults = useMemo(() => {
-    const normalizedQuery = parsedQuery.query.trim().toLocaleLowerCase();
-    if (!normalizedQuery && !parsedQuery.filters.length) return [];
-
-    const mediaById = new Map(media.map(item => [item.id, item]));
-    const filesByMedia = new Map<string, LocalFile[]>();
-    for (const file of files) {
-      if (!file.media_id) continue;
-      const associatedFiles = filesByMedia.get(file.media_id) || [];
-      associatedFiles.push(file);
-      filesByMedia.set(file.media_id, associatedFiles);
-    }
-
-    const matchingMedia: SearchResult[] = [];
-    for (const item of media) {
-      const hist = historyByMediaId.get(item.id);
-      const itemFiles = filesByMedia.get(item.id) || [];
-      const availableFile = itemFiles.find(file => file.exists);
-      const local_status: 'available' | 'missing' | 'none' = availableFile
-        ? 'available'
-        : itemFiles.length > 0
-          ? 'missing'
-          : 'none';
-      const enriched = {
-        ...item,
-        status: hist?.status,
-        score: hist?.score,
-        rating: hist?.score,
-        last_watched: hist?.completed_at || hist?.created_at,
-        local_files: itemFiles,
-        local_status,
-        remote_available: remoteAvailableIds.has(item.id)
-      };
-      if (!matchesMediaTextFilter(enriched, parsedQuery.filters)) continue;
-      if (!normalizedQuery) {
-        matchingMedia.push({ kind: 'media', media: item, score: 0, file: availableFile });
-      } else {
-        const match = classifyMediaSearchMatch(item, normalizedQuery);
-        if (match) {
-          matchingMedia.push({
-            kind: 'media',
-            media: item,
-            score: match.score,
-            file: availableFile,
-            matchedKeyword: match.matchedKeyword,
-            matchedPublisher: match.matchedPublisher
-          });
-        }
-      }
-    }
-
-    const matchingFiles: SearchResult[] = [];
-    for (const file of files) {
-      const fileType: MediaType = file.file_type === 'game_executable'
-        ? 'VideoGame'
-        : file.file_type === 'tv_episode'
-          ? 'TV Series'
-          : 'Film';
-      const associatedMedia = file.media_id ? mediaById.get(file.media_id) : undefined;
-      const fileLocalStatus: 'available' | 'missing' = file.exists ? 'available' : 'missing';
-      const fileFilterTarget = associatedMedia
-        ? {
-            ...associatedMedia,
-            local_files: [file],
-            local_status: fileLocalStatus
-          }
-        : {
-            type: fileType,
-            release_year: file.parsed_year,
-            local_files: [file],
-            local_status: fileLocalStatus
-          };
-      if (!matchesMediaTextFilter(
-        fileFilterTarget,
-        parsedQuery.filters
-      )) continue;
-      const score = normalizedQuery ? Math.min(...[
-        getMatchScore(file.filename, normalizedQuery),
-        file.parsed_title ? getMatchScore(file.parsed_title, normalizedQuery) : -1
-      ].filter(value => value >= 0)) : 0;
-      if (!Number.isFinite(score)) continue;
-      matchingFiles.push({
-        kind: 'file',
-        file,
-        media: associatedMedia,
-        score
-      });
-    }
-
-    matchingMedia.sort((a, b) => {
-      if (a.score !== b.score) return a.score - b.score;
-      if (a.kind === 'media' && b.kind === 'media' && a.matchedPublisher && b.matchedPublisher) {
-        return a.matchedPublisher.localeCompare(b.matchedPublisher);
-      }
-      return 0;
-    });
-    matchingFiles.sort((a, b) => a.score - b.score);
-    return [...matchingMedia, ...matchingFiles].slice(0, 30);
-  }, [files, media, historyByMediaId, parsedQuery, remoteAvailableIds]);
-
-  const runExternalSearch = useCallback(async (searchQuery: string) => {
-    const normalizedQuery = parseMediaTextFilter(searchQuery).query.trim();
-    const queryKey = normalizedQuery.toLocaleLowerCase();
-    if (!queryKey || externalSearchQueries.current.has(queryKey)) return;
-    externalSearchQueries.current.add(queryKey);
-    const currentRequest = ++requestId.current;
-    setIsSearchingApi(true);
-    setErrorMessage('');
-    try {
-      const types: MediaType[] = ['Film', 'TV Series', 'VideoGame'];
-      const providerResults = await Promise.all(types.map(type => searchMediaMetadata(normalizedQuery, type)));
-      const candidates = providerResults.flat()
-        .map(candidate => ({
-          candidate,
-          score: getMatchScore(candidate.title, queryKey)
-        }))
-        .sort((a, b) => a.score - b.score)
-        .slice(0, 20)
-        .map(result => result.candidate);
-      externalResultsCache.current.set(queryKey, candidates);
-      if (requestId.current === currentRequest) setExternalResults(candidates);
-    } catch (error) {
-      console.error('Failed to search metadata providers:', error);
-      if (requestId.current === currentRequest) setErrorMessage('External search failed. Check your provider settings.');
-    } finally {
-      if (requestId.current === currentRequest) setIsSearchingApi(false);
-    }
-  }, []);
+  }, [initialQuery, isOpen, isTvMode]);
 
   useEffect(() => {
-    requestId.current += 1;
-    setExternalResults(externalResultsCache.current.get(parsedQuery.query.trim().toLocaleLowerCase()) || []);
-    setErrorMessage('');
+    setActionError('');
     setActiveIndex(0);
-    setIsSearchingApi(false);
-  }, [isOpen, query, parsedQuery.query]);
+  }, [isOpen, query]);
 
-  useEffect(() => {
-    const normalizedQuery = parsedQuery.query.trim();
-    if (!isOpen || !normalizedQuery || isLoadingLibrary || localResults.length > 0) return;
-    const timer = window.setTimeout(() => {
-      void runExternalSearch(normalizedQuery);
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [isOpen, isLoadingLibrary, localResults.length, parsedQuery.query, query, runExternalSearch]);
+  useLayoutEffect(() => {
+    const modal = modalRef.current;
+    if (!isOpen || !shrinkOriginRect || !modal) return;
 
-  const externalEntries = externalResults
-    .filter(candidate => matchesMediaTextFilter(candidate, parsedQuery.filters))
-    .filter(candidate => !media.some(item =>
-      (candidate.external_id && item.external_ids?.some(ext => ext.external_id === candidate.external_id))
-      || (
-        item.type === candidate.type
-        && item.title.localeCompare(candidate.title, undefined, { sensitivity: 'base' }) === 0
-      )
-    ))
-    .map(candidate => ({
-        kind: 'external',
-        candidate,
-        score: getMatchScore(candidate.title, parsedQuery.query.trim().toLocaleLowerCase())
-      } as const));
-  const results: SearchResult[] = [...localResults, ...externalEntries];
+    const prefersReduced =
+      typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced || typeof modal.animate !== 'function') {
+      onShrinkAnimationDone?.();
+      return;
+    }
+
+    const targetRect = modal.getBoundingClientRect();
+    if (targetRect.width <= 0 || targetRect.height <= 0) {
+      onShrinkAnimationDone?.();
+      return;
+    }
+
+    const originCenterX = shrinkOriginRect.left + shrinkOriginRect.width / 2;
+    const originCenterY = shrinkOriginRect.top + shrinkOriginRect.height / 2;
+    const targetCenterX = targetRect.left + targetRect.width / 2;
+    const targetCenterY = targetRect.top + targetRect.height / 2;
+    const dx = originCenterX - targetCenterX;
+    const dy = originCenterY - targetCenterY;
+    const sx = Math.max(1, shrinkOriginRect.width / Math.max(1, targetRect.width));
+    const sy = Math.max(1, shrinkOriginRect.height / Math.max(1, targetRect.height));
+
+    modal.style.willChange = 'transform, opacity';
+    const modalAnim = modal.animate(
+      [
+        {
+          transform: `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`,
+          opacity: 0.78,
+          borderRadius: '0px',
+        },
+        {
+          transform: 'translate3d(0px, 0px, 0) scale(1, 1)',
+          opacity: 1,
+          borderRadius: '16px',
+        },
+      ],
+      {
+        duration: 300,
+        easing: 'cubic-bezier(0.05, 0.7, 0.1, 1.0)',
+        fill: 'forwards',
+      }
+    );
+
+    const backdrop = backdropRef.current;
+    const backdropAnim =
+      backdrop && typeof backdrop.animate === 'function'
+        ? backdrop.animate(
+            [
+              { backgroundColor: 'rgba(12, 13, 16, 0.96)' },
+              { backgroundColor: 'rgba(0, 0, 0, 0.6)' },
+            ],
+            {
+              duration: 280,
+              easing: 'cubic-bezier(0.05, 0.7, 0.1, 1.0)',
+            }
+          )
+        : null;
+
+    const cleanup = () => {
+      modal.style.transform = '';
+      modal.style.opacity = '';
+      modal.style.borderRadius = '';
+      modal.style.willChange = '';
+      try {
+        modalAnim.cancel();
+        backdropAnim?.cancel();
+      } catch {
+        // ignore
+      }
+      onShrinkAnimationDone?.();
+    };
+
+    modalAnim.onfinish = cleanup;
+    modalAnim.oncancel = cleanup;
+
+    return () => {
+      try {
+        modalAnim.cancel();
+        backdropAnim?.cancel();
+      } catch {
+        // ignore
+      }
+    };
+  }, [isOpen, onShrinkAnimationDone, shrinkOriginRect]);
 
   const floatingFilterVisuals = useMemo<FloatingFilterVisual[]>(() => {
     if (!parsedQuery.filters.length) return [];
@@ -602,18 +439,20 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
 
   const executeResult = async (result: SearchResult) => {
     try {
-      setErrorMessage('');
+      setActionError('');
       if (result.kind === 'media') {
+        void dbService.recordMediaEngagement(result.media.id, 'search_hit');
         onOpenMedia(result.media, { play: true });
         onClose();
         return;
       }
       if (result.kind === 'file') {
         if (result.media) {
+          void dbService.recordMediaEngagement(result.media.id, 'search_hit');
           onOpenMedia(result.media, { autoPlayFileId: result.file.id });
         } else {
           if (!result.file.exists) {
-            setErrorMessage('This local file is unavailable.');
+            setActionError('This local file is unavailable.');
             return;
           }
           const launchResult = await localLauncherService.launchFile(result.file);
@@ -623,12 +462,13 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
         return;
       }
 
-      const addedMedia = await addMetadataResultToLibrary(result.candidate);
+      const addedMedia = await addExternalResult(result.candidate);
+      void dbService.recordMediaEngagement(addedMedia.id, 'search_hit');
       onOpenMedia(addedMedia);
       onClose();
     } catch (error) {
       console.error('Failed to execute universal search result:', error);
-      setErrorMessage(error instanceof Error ? error.message : 'Could not open this result.');
+      setActionError(error instanceof Error ? error.message : 'Could not open this result.');
     }
   };
 
@@ -636,6 +476,12 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
     if (!isAndroid && event.key === 'Enter' && event.ctrlKey) {
       event.preventDefault();
       void runExternalSearch(query);
+    } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'k') {
+      if (onExpandToFullScreen) {
+        event.preventDefault();
+        event.stopPropagation();
+        onExpandToFullScreen(query, modalRef.current?.getBoundingClientRect() ?? null);
+      }
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
       shouldScrollActiveRef.current = true;
@@ -902,6 +748,7 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
 
   return (
     <div
+      ref={backdropRef}
       className="fixed inset-0 z-[100] flex items-start justify-center bg-black/60 px-4 pt-[12vh] backdrop-blur-sm"
       onMouseDown={event => {
         if (event.target === event.currentTarget) onClose();
@@ -1015,18 +862,44 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
             onAcceptGhost={handleAcceptGhost}
           />
           {(isLoadingLibrary || isSearchingApi) && <Loader2 className="h-4 w-4 animate-spin text-white/45" />}
-          {(isAndroid || isTvMode) && (
+          {(parsedQuery.query.trim().length > 0 || isAndroid || isTvMode) && (
             <button
+              type="button"
               onClick={() => void runExternalSearch(query)}
               aria-label="Search online"
-              title="Search online"
+              title="Search online (Ctrl+Enter)"
               disabled={!parsedQuery.query.trim() || isSearchingApi}
-              className="rounded-lg p-2 text-white/45 hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+              className="rounded-lg p-2 text-white/45 hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer"
             >
               <Globe className="h-4 w-4" />
             </button>
           )}
-          <button onClick={onClose} aria-label="Close search" className="rounded-lg p-2 text-white/45 hover:bg-white/10 hover:text-white">
+          {query.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('');
+                inputRef.current?.focus();
+              }}
+              aria-label="Clear search"
+              title="Clear search"
+              className="rounded-lg p-2 text-white/45 hover:bg-white/10 hover:text-white cursor-pointer"
+            >
+              <RotateCcw className="h-4 w-4" />
+            </button>
+          )}
+          {onExpandToFullScreen && (
+            <button
+              type="button"
+              onClick={() => onExpandToFullScreen(query, modalRef.current?.getBoundingClientRect() ?? null)}
+              aria-label="Expand to full-screen search"
+              title="Expand to full-screen search (Ctrl+Shift+K)"
+              className="rounded-lg p-2 text-white/45 hover:bg-white/10 hover:text-white cursor-pointer"
+            >
+              <Maximize2 className="h-4 w-4" />
+            </button>
+          )}
+          <button onClick={onClose} aria-label="Close search" className="rounded-lg p-2 text-white/45 hover:bg-white/10 hover:text-white cursor-pointer">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -1052,10 +925,51 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
         <div ref={resultsContainerRef} className="max-h-[60vh] overflow-y-auto p-2">
           {errorMessage && <p role="alert" className="px-4 py-3 text-sm text-rose-300">{errorMessage}</p>}
           {(!query.trim() || (!parsedQuery.query.trim() && !parsedQuery.filters.length)) && (
-            <p className="px-4 py-6 text-sm text-white/45">Search titles or type / for filters (type:movie, genre:Action, year:2024)...</p>
+            compactSuggestions.length > 0 ? (
+              <div className="space-y-1">
+                <div className="px-4 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-white/40">
+                  Suggested from Your Library
+                </div>
+                {compactSuggestions.map(item => (
+                  <button
+                    key={`suggest-${item.id}`}
+                    type="button"
+                    onClick={() => {
+                      void dbService.recordMediaEngagement(item.id, 'search_hit');
+                      onOpenMedia(item, { play: true });
+                      onClose();
+                    }}
+                    className="flex w-full items-center gap-3 rounded-xl px-4 py-2.5 text-left text-white/80 hover:bg-white/5 hover:text-white transition-colors cursor-pointer"
+                  >
+                    {item.poster ? (
+                      <img
+                        src={item.poster}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        className="h-11 w-8 rounded-md object-cover"
+                      />
+                    ) : (
+                      <span className="flex h-11 w-8 items-center justify-center rounded-md bg-white/5 text-white/55">
+                        {getTypeIcon(item.type)}
+                      </span>
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold">{item.title}</span>
+                      <span className="block truncate text-xs text-white/45">
+                        {item.type}
+                        {item.release_year ? ` · ${item.release_year}` : ''}
+                      </span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="px-4 py-6 text-sm text-white/45">Search titles or type / for filters (type:movie, genre:Action, year:2024)...</p>
+            )
           )}
-          {Boolean(parsedQuery.query.trim() || parsedQuery.filters.length) && !isLoadingLibrary && !localResults.length && !isSearchingApi && !externalEntries.length && !errorMessage && (
-            <p className="px-4 py-6 text-sm text-white/45">No matches found.</p>
+          {Boolean(parsedQuery.query.trim() || parsedQuery.filters.length) && !isLoadingLibrary && !isSearchingApi && !results.length && !errorMessage && (
+            <p className="px-4 py-6 text-sm text-white/45">No matches found in your library or online.</p>
           )}
           {(() => {
             const hasPublisherFilter = parsedQuery.filters.some(f => f.kind === 'publisher');
@@ -1170,7 +1084,7 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
             </>
           ) : !isAndroid && (
             <>
-              <span>↑↓ Navigate</span><span>↵ Open</span><span>Ctrl+↵ Search online</span><span>Esc Close</span>
+              <span>↑↓ Navigate</span><span>↵ Open</span><span>Ctrl+↵ Search online</span><span>Ctrl+Shift+K Expand</span><span>Esc Close</span>
             </>
           )}
           <span className="ml-auto">Local results first · API fallback</span>

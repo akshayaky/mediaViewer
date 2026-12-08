@@ -183,6 +183,13 @@ export interface MediaGridPreferences {
   groupDescending: boolean;
 }
 
+export interface MediaEngagementEntry {
+  openCount: number;
+  lastOpenedAt?: string;
+  searchHitCount: number;
+  lastSearchedAt?: string;
+}
+
 export interface AppSettings {
   movies_folder?: string;
   tv_folder?: string;
@@ -219,6 +226,7 @@ export interface AppSettings {
   tv_mode?: TvModePreference;
   tv_overscan_padding?: number;
   tv_fullscreen_on_desktop?: boolean;
+  search_engagement?: Record<string, MediaEngagementEntry>;
 }
 
 export type TvModePreference = 'auto' | 'on' | 'off';

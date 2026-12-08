@@ -85,7 +85,7 @@ body.video-player-active {
 body.video-player-active #root {
   visibility: hidden !important;
 }
-body.video-player-active nav.fixed.bottom-0 {
+body.video-player-active [data-mobile-nav] {
   display: none !important;
 }
 

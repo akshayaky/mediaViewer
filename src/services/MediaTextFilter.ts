@@ -796,3 +796,57 @@ export function matchesMediaTextFilter(media: MediaFilterTarget, filters: YearFi
     return true;
   });
 }
+
+export interface SingleFilterGhostCompletion {
+  kind: 'cast' | 'publisher' | 'developer';
+  partial: string;
+  remainingText: string;
+  completedToken: string;
+  tokenStartIndex: number;
+}
+
+export function computeSingleFilterGhostCompletion(
+  query: string,
+  candidatesByKind: {
+    cast: string[];
+    publisher: string[];
+    developer: string[];
+  }
+): SingleFilterGhostCompletion | null {
+  const match = /(?:^|\s)(cast|publisher|developer):([^\s"]*)$/i.exec(query);
+  if (!match) return null;
+
+  const kind = match[1].toLowerCase() as 'cast' | 'publisher' | 'developer';
+  const partial = match[2];
+  if (!partial) return null;
+
+  const lowerPartial = partial.toLocaleLowerCase();
+  const seen = new Set<string>();
+  const prefixMatches: string[] = [];
+
+  for (const rawName of candidatesByKind[kind]) {
+    const formatted = rawName.trim().replace(/\s+/g, '-');
+    if (!formatted) continue;
+    const lowerFormatted = formatted.toLocaleLowerCase();
+    if (seen.has(lowerFormatted)) continue;
+    seen.add(lowerFormatted);
+
+    if (lowerFormatted.startsWith(lowerPartial)) {
+      prefixMatches.push(formatted);
+      if (prefixMatches.length > 1) return null;
+    }
+  }
+
+  if (prefixMatches.length !== 1) return null;
+  const matchedFormatted = prefixMatches[0];
+  if (matchedFormatted.length <= partial.length) return null;
+
+  const tokenStartIndex = query.length - match[1].length - 1 - partial.length;
+  return {
+    kind,
+    partial,
+    remainingText: matchedFormatted.slice(partial.length),
+    completedToken: `${kind}:${matchedFormatted}`,
+    tokenStartIndex
+  };
+}

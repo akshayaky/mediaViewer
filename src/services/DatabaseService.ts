@@ -10,7 +10,8 @@ import {
   AppSettings,
   ExternalID,
   PlaybackProgress,
-  MediaSkipSegments
+  MediaSkipSegments,
+  MediaEngagementEntry
 } from '../types/media';
 import { isEpisodeCompletionStatus } from '../helper/episodeProgress';
 import type { SqliteExecutor } from '../sync/types';
@@ -811,6 +812,9 @@ export class DatabaseService {
         'UPDATE media SET deleted_at = ?, updated_at = ?, device_id = ? WHERE id = ? AND deleted_at IS NULL',
         [now, now, deviceId, duplicateId]
       );
+
+      // 8. Merge search_engagement stats in settings
+      await this.mergeSearchEngagement(survivingId, duplicateId);
     } catch (err) {
       console.error('Failed to merge media entities:', err);
       throw err;
@@ -900,6 +904,7 @@ export class DatabaseService {
          WHERE id IN (${placeholders}) AND deleted_at IS NULL`,
         [now, now, deviceId, ...ids]
       );
+      await this.pruneSearchEngagement(ids);
       return result.rowsAffected;
     } catch (err) {
       console.error('Failed to delete media and related records:', err);
@@ -1105,7 +1110,7 @@ export class DatabaseService {
     return this.deriveMediaState(media_id, histories);
   }
 
-  private deriveMediaState(media_id: string, histories: MediaHistory[]): MediaState {
+  public deriveMediaState(media_id: string, histories: MediaHistory[]): MediaState {
     if (!histories.length) {
       return {
         media_id,
@@ -1549,6 +1554,100 @@ export class DatabaseService {
       `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
       [key, strVal]
     );
+  }
+
+  public async recordMediaEngagement(mediaId: string, kind: 'open' | 'search_hit'): Promise<void> {
+    if (!mediaId) return;
+    try {
+      const settings = await this.getSettings();
+      const map: Record<string, MediaEngagementEntry> = { ...(settings.search_engagement || {}) };
+      const now = new Date().toISOString();
+      const existing = map[mediaId] || { openCount: 0, searchHitCount: 0 };
+
+      map[mediaId] = kind === 'open'
+        ? {
+            ...existing,
+            openCount: (existing.openCount || 0) + 1,
+            lastOpenedAt: now,
+          }
+        : {
+            ...existing,
+            searchHitCount: (existing.searchHitCount || 0) + 1,
+            lastSearchedAt: now,
+          };
+
+      const entries = Object.entries(map);
+      if (entries.length > 100) {
+        entries.sort(([, a], [, b]) => {
+          const timeA = Math.max(
+            a.lastOpenedAt ? Date.parse(a.lastOpenedAt) || 0 : 0,
+            a.lastSearchedAt ? Date.parse(a.lastSearchedAt) || 0 : 0
+          );
+          const timeB = Math.max(
+            b.lastOpenedAt ? Date.parse(b.lastOpenedAt) || 0 : 0,
+            b.lastSearchedAt ? Date.parse(b.lastSearchedAt) || 0 : 0
+          );
+          return timeB - timeA;
+        });
+        await this.saveSetting('search_engagement', Object.fromEntries(entries.slice(0, 100)));
+        return;
+      }
+
+      await this.saveSetting('search_engagement', map);
+    } catch (err) {
+      console.warn('Failed to record media engagement:', err);
+    }
+  }
+
+  private async pruneSearchEngagement(deletedIds: string[]): Promise<void> {
+    if (deletedIds.length === 0) return;
+    try {
+      const settings = await this.getSettings();
+      if (!settings.search_engagement) return;
+      const next = { ...settings.search_engagement };
+      let changed = false;
+      for (const id of deletedIds) {
+        if (id in next) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      if (changed) {
+        await this.saveSetting('search_engagement', next);
+      }
+    } catch (err) {
+      console.warn('Failed to prune search engagement:', err);
+    }
+  }
+
+  private async mergeSearchEngagement(survivingId: string, duplicateId: string): Promise<void> {
+    try {
+      const settings = await this.getSettings();
+      const map = settings.search_engagement;
+      if (!map || !(duplicateId in map)) return;
+
+      const dup = map[duplicateId];
+      const surv = map[survivingId] || { openCount: 0, searchHitCount: 0 };
+      const maxTime = (a?: string, b?: string): string | undefined => {
+        if (!a) return b;
+        if (!b) return a;
+        return Date.parse(a) >= Date.parse(b) ? a : b;
+      };
+
+      const next: Record<string, MediaEngagementEntry> = {
+        ...map,
+        [survivingId]: {
+          openCount: (surv.openCount || 0) + (dup.openCount || 0),
+          searchHitCount: (surv.searchHitCount || 0) + (dup.searchHitCount || 0),
+          lastOpenedAt: maxTime(surv.lastOpenedAt, dup.lastOpenedAt),
+          lastSearchedAt: maxTime(surv.lastSearchedAt, dup.lastSearchedAt),
+        },
+      };
+      delete next[duplicateId];
+      await this.saveSetting('search_engagement', next);
+    } catch (err) {
+      console.warn('Failed to merge search engagement:', err);
+    }
   }
 
   // ==========================================

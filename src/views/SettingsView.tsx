@@ -203,9 +203,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
   const [settings, setSettings] = useState<AppSettings>({});
 
   // Input states
-  const [moviesFolder, setMoviesFolder] = useState(settings.movies_folder || DEFAULT_FOLDERS.MOVIES);
-  const [tvFolder, setTvFolder] = useState(settings.tv_folder || DEFAULT_FOLDERS.TV_SHOWS);
-  const [gamesFolder, setGamesFolder] = useState(settings.games_folder || DEFAULT_FOLDERS.GAMES);
+  const [moviesFolder, setMoviesFolder] = useState(
+    isAndroid ? '' : (settings.movies_folder || DEFAULT_FOLDERS.MOVIES)
+  );
+  const [tvFolder, setTvFolder] = useState(
+    isAndroid ? '' : (settings.tv_folder || DEFAULT_FOLDERS.TV_SHOWS)
+  );
+  const [gamesFolder, setGamesFolder] = useState(
+    isAndroid ? '' : (settings.games_folder || DEFAULT_FOLDERS.GAMES)
+  );
+  const [androidSelectedCounts, setAndroidSelectedCounts] = useState<Partial<Record<MediaType, number>>>({});
   const [region, setRegion] = useState(settings.country_region || 'United States');
   const [tmdbKey, setTmdbKey] = useState(settings.tmdb_api_key || '');
   const [twitchClientId, setTwitchClientId] = useState(settings.twitch_client_id || '');
@@ -265,9 +272,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
   useEffect(() => {
     dbService.getSettings().then(nextSettings => {
       setSettings(nextSettings);
-      setMoviesFolder(nextSettings.movies_folder || DEFAULT_FOLDERS.MOVIES);
-      setTvFolder(nextSettings.tv_folder || DEFAULT_FOLDERS.TV_SHOWS);
-      setGamesFolder(nextSettings.games_folder || DEFAULT_FOLDERS.GAMES);
+      setMoviesFolder(isAndroid ? '' : (nextSettings.movies_folder || DEFAULT_FOLDERS.MOVIES));
+      setTvFolder(isAndroid ? '' : (nextSettings.tv_folder || DEFAULT_FOLDERS.TV_SHOWS));
+      setGamesFolder(isAndroid ? '' : (nextSettings.games_folder || DEFAULT_FOLDERS.GAMES));
       setRegion(nextSettings.country_region || 'United States');
       setTmdbKey(nextSettings.tmdb_api_key || '');
       setTwitchClientId(nextSettings.twitch_client_id || '');
@@ -408,6 +415,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
           const paths = selected.map(uri => uri.uri);
           if (paths.length > 0) {
             localScannerService.setNativeSelectedPaths(mediaType, paths);
+            setAndroidSelectedCounts(prev => ({ ...prev, [mediaType]: paths.length }));
             const selectionLabel = `Android selection (${paths.length} file${paths.length === 1 ? '' : 's'})`;
             if (key === 'movies') setMoviesFolder(selectionLabel);
             if (key === 'tv') setTvFolder(selectionLabel);
@@ -612,7 +620,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
           <div className="flex items-center space-x-2 text-[11px] font-mono uppercase tracking-wider text-[#E27D12] font-bold mb-1.5">
             <span>PREFERENCE SUITE</span>
             <span className="text-gray-600">/</span>
-            <span className="text-gray-400">DESKTOP NODE</span>
+            <span className="text-gray-400">
+              {isAndroid && isTvMode
+                ? 'ANDROID TV NODE'
+                : isAndroid
+                  ? 'ANDROID NODE'
+                  : isTvMode
+                    ? 'TV NODE'
+                    : 'DESKTOP NODE'}
+            </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight flex items-center space-x-3">
             <span>Settings & Notion Hub</span>
@@ -622,7 +638,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
           {savedMessage && (
             <span className="bg-emerald-950/80 text-emerald-400 border border-emerald-500/30 text-xs font-semibold px-3 py-1.5 rounded-lg flex items-center space-x-2 animate-fadeIn shadow-sm">
               <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
@@ -641,7 +657,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
           <SyncStatusBadge compact onClick={() => setIsSyncModalOpen(true)} />
 
           {/* Settings Tabs */}
-          <div className="inline-flex rounded-xl bg-[#12141d] p-1 border border-[#232736] shadow-inner">
+          <div className="inline-flex overflow-x-auto scrollbar-hide rounded-xl bg-[#12141d] p-1 border border-[#232736] shadow-inner max-w-full">
             {(['general', 'integrations', 'advanced'] as const).map(tabKey => {
               const label = tabKey === 'general' ? 'General' : tabKey === 'integrations' ? 'Integrations' : 'Advanced';
               const isActive = activeTab === tabKey;
@@ -762,9 +778,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
           {/* Section 1: Local Library */}
           <SettingsSection
             title="Local Library"
-            description={`Root directories for media indexing and metadata matching across local storage.${isAndroid ? ' Android does not support folder selection here; use Browse to select media files instead.' : ''}`}
+            description={
+              isAndroid
+                ? 'Select media files via Android document picker to index and match them in your library.'
+                : 'Root directories for media indexing and metadata matching across local storage.'
+            }
             icon={<Folder className="w-5 h-5 text-[#E27D12]" />}
-            headerAction={
+            headerAction={!isAndroid ? (
               <div className="flex items-center space-x-3">
                 <span className="hidden sm:inline-block text-[11px] text-gray-400">
                   • Changes auto-save to local config
@@ -777,10 +797,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
                   <span>Save Changes</span>
                 </button>
               </div>
-            }
+            ) : undefined}
           >
             {libraryFolders.map(row => {
               const isCurrentScanning = scanningType === row.type;
+              const androidSelectedCount = androidSelectedCounts[row.type] || 0;
               return (
                 <div
                   key={row.key}
@@ -792,20 +813,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
                       {row.icon}
                     </div>
                     <div>
-                      <div className="text-sm font-semibold text-white tracking-wide">{row.label}</div>
+                      <div className="text-sm font-semibold text-white tracking-wide">
+                        {isAndroid ? row.label.replace(' Folder', ' Files') : row.label}
+                      </div>
                       <div className="text-xs text-gray-400">{row.sublabel}</div>
                     </div>
                   </div>
 
-                  {/* Folder Input + Controls */}
+                  {/* Folder Input / Android Selection + Controls */}
                   <div className="flex-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 min-w-0">
-                    <input
-                      type="text"
-                      value={row.path}
-                      onChange={e => row.setPath(e.target.value)}
-                      placeholder={row.key === 'movies' ? 'D:\\Media\\Movies' : row.key === 'tv' ? 'D:\\Media\\TV Shows' : 'D:\\Games'}
-                      className="flex-1 min-w-0 bg-[#0c0e15] border border-[#232738] rounded-lg px-3.5 py-2 text-xs text-gray-100 font-mono focus:border-[#E27D12] focus:ring-1 focus:ring-[#E27D12]/30 focus:outline-none placeholder-gray-600 transition-all shadow-inner"
-                    />
+                    {isAndroid ? (
+                      <div className="flex-1 min-w-0 flex items-center justify-between gap-2 bg-[#0c0e15] border border-[#232738] rounded-lg px-3.5 py-2 text-xs text-gray-300">
+                        <span className="truncate">
+                          {androidSelectedCount > 0
+                            ? `${androidSelectedCount} file${androidSelectedCount === 1 ? '' : 's'} selected`
+                            : 'No files selected'}
+                        </span>
+                        {androidSelectedCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              localScannerService.setNativeSelectedPaths(row.type, []);
+                              setAndroidSelectedCounts(prev => ({ ...prev, [row.type]: 0 }));
+                              row.setPath('');
+                            }}
+                            className="text-[11px] font-semibold text-gray-400 hover:text-white cursor-pointer shrink-0"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <input
+                        type="text"
+                        value={row.path}
+                        onChange={e => row.setPath(e.target.value)}
+                        placeholder={row.key === 'movies' ? 'D:\\Media\\Movies' : row.key === 'tv' ? 'D:\\Media\\TV Shows' : 'D:\\Games'}
+                        className="flex-1 min-w-0 bg-[#0c0e15] border border-[#232738] rounded-lg px-3.5 py-2 text-xs text-gray-100 font-mono focus:border-[#E27D12] focus:ring-1 focus:ring-[#E27D12]/30 focus:outline-none placeholder-gray-600 transition-all shadow-inner"
+                      />
+                    )}
 
                     <div className="flex items-center gap-2 shrink-0">
                       <button
@@ -813,13 +859,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
                         onClick={(e) => void handleFolderBrowseClick(e, row.key)}
                         className="bg-[#181a26] hover:bg-[#222536] text-gray-200 px-3.5 py-2 rounded-lg text-xs font-semibold border border-[#2b3044] hover:border-gray-500 transition-all whitespace-nowrap cursor-pointer shadow-sm"
                       >
-                        Browse
+                        {isAndroid ? 'Browse Files' : 'Browse'}
                       </button>
 
                       <button
                         type="button"
                         onClick={(e) => void handleScanDirectory(e, row.path, row.type)}
-                        disabled={scanningType !== null}
+                        disabled={scanningType !== null || (isAndroid && androidSelectedCount === 0)}
                         className={`px-3.5 py-2 rounded-lg text-xs font-semibold border transition-all whitespace-nowrap flex items-center space-x-1.5 cursor-pointer shadow-sm disabled:opacity-50 disabled:cursor-not-allowed ${
                           isCurrentScanning
                             ? 'bg-[#E27D12]/20 text-[#E27D12] border-[#E27D12]/50 animate-pulse'
@@ -834,7 +880,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
                         ) : (
                           <>
                             <FolderSearch className="w-3.5 h-3.5 text-gray-400" />
-                            <span>Scan</span>
+                            <span>{isAndroid ? 'Scan Selected' : 'Scan'}</span>
                           </>
                         )}
                       </button>
@@ -886,27 +932,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
             description="Configure library card presentation, viewports, and navigation behavior."
             icon={<Sliders className="w-5 h-5 text-[#E27D12]" />}
           >
-            <SettingsRow
-              title="Hide sidebar in Detail View"
-              description="Collapse navigation rail when viewing movie or game details (reveals on left-edge cursor hover)."
-            >
-              <SettingsToggle
-                checked={sidebarHideEnabled}
-                onChange={async (enabled) => {
-                  setSidebarHideEnabled(enabled);
-                  document.body.classList.toggle('sidebar-hide-enabled', enabled);
-                  try {
-                    await dbService.saveSetting('sidebar_hide_enabled', enabled);
-                    setSavedMessage(`Sidebar auto-hide ${enabled ? 'enabled' : 'disabled'}.`);
-                    setTimeout(() => setSavedMessage(''), 3000);
-                  } catch (error) {
-                    console.error('Failed to save sidebar visibility preference:', error);
-                    setSavedMessage('Could not save UI preferences.');
-                  }
-                }}
-                ariaLabel="Toggle hide sidebar in Detail View"
-              />
-            </SettingsRow>
+            {!isAndroid && !isTvMode && (
+              <SettingsRow
+                title="Hide sidebar in Detail View"
+                description="Collapse navigation rail when viewing movie or game details (reveals on left-edge cursor hover)."
+              >
+                <SettingsToggle
+                  checked={sidebarHideEnabled}
+                  onChange={async (enabled) => {
+                    setSidebarHideEnabled(enabled);
+                    document.body.classList.toggle('sidebar-hide-enabled', enabled);
+                    try {
+                      await dbService.saveSetting('sidebar_hide_enabled', enabled);
+                      setSavedMessage(`Sidebar auto-hide ${enabled ? 'enabled' : 'disabled'}.`);
+                      setTimeout(() => setSavedMessage(''), 3000);
+                    } catch (error) {
+                      console.error('Failed to save sidebar visibility preference:', error);
+                      setSavedMessage('Could not save UI preferences.');
+                    }
+                  }}
+                  ariaLabel="Toggle hide sidebar in Detail View"
+                />
+              </SettingsRow>
+            )}
 
             {([
               {
@@ -1011,7 +1059,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
                       <span>OS System Default App</span>
                     </div>
                     <p className="text-[11px] text-gray-400 mt-0.5 leading-snug">
-                      External binary handlers (VLC, MPC-HC, mpv)
+                      {isAndroid
+                        ? 'External Android video apps (VLC, MX Player, Nova)'
+                        : 'External binary handlers (VLC, MPC-HC, mpv)'}
                     </p>
                   </div>
                 </button>

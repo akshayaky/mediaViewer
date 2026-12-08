@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { LocalFile, Media, MediaType } from '../types/media';
 import { dbService } from '../services/DatabaseService';
 import { localScannerService } from '../services/LocalScannerService';
@@ -17,6 +18,7 @@ import {
   FileQuestion,
   Sparkles,
   Folder,
+  FolderOpen,
   Globe,
   Loader2,
   Film,
@@ -31,6 +33,38 @@ import { useTvMode } from '../tv/TvModeContext';
 interface UnmatchedInboxViewProps {
   onMediaMatched?: () => void;
   isCollapsed?: boolean;
+}
+
+const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+
+function formatDisplayPath(rawPath: string): string {
+  let uri = rawPath;
+  if (rawPath.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawPath) as { uri?: string };
+      if (parsed.uri) uri = parsed.uri;
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+  if (!uri.startsWith('content://')) return rawPath;
+  try {
+    const decoded = decodeURIComponent(uri);
+    const docIdx = decoded.lastIndexOf('/document/');
+    const treeIdx = decoded.lastIndexOf('/tree/');
+    const segment =
+      docIdx !== -1
+        ? decoded.slice(docIdx + '/document/'.length)
+        : treeIdx !== -1
+          ? decoded.slice(treeIdx + '/tree/'.length)
+          : decoded.replace(/^content:\/\//, '');
+    return segment
+      .replace(/^primary:/i, 'Internal Storage/')
+      .replace(/^home:/i, 'Documents/')
+      .replace(/\//g, ' / ');
+  } catch {
+    return rawPath;
+  }
 }
 
 export const UnmatchedInboxView: React.FC<UnmatchedInboxViewProps> = ({ onMediaMatched, isCollapsed }) => {
@@ -381,19 +415,72 @@ export const UnmatchedInboxView: React.FC<UnmatchedInboxViewProps> = ({ onMediaM
                     <h3 className="font-bold text-base text-white font-mono truncate" title={file.filename}>
                       {file.filename}
                     </h3>
-                    <p className="text-xs text-gray-400 font-mono flex items-center space-x-1">
+                    <p className="text-xs text-gray-400 font-mono flex items-center space-x-1" title={file.path}>
                       <Folder className="w-3.5 h-3.5 text-[#E27D12] shrink-0" />
-                      <span className="truncate">{file.path}</span>
+                      <span className="truncate">{formatDisplayPath(file.path)}</span>
                     </p>
                   </div>
 
-                  <button
-                    onClick={() => handleCreateNewMedia(file)}
-                    className="flex items-center space-x-2 bg-[#E27D12] hover:bg-[#E27D12] text-white font-semibold text-xs px-4 py-2 rounded-xl shadow-md transition-all shrink-0 self-start md:self-center cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>Create Basic Entry</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0 self-start md:self-center">
+                    {isAndroid && isTauri() && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            type AndroidFsUri = { uri: string; documentTopTreeUri: string | null };
+                            const picked = await invoke<AndroidFsUri[]>('plugin:android-fs|show_open_file_picker', {
+                              mimeTypes: mediaType === 'VideoGame' ? ['*/*'] : ['video/*'],
+                              multiple: false,
+                              pickerType: 'FilePicker',
+                              needWritePermission: false,
+                              localOnly: true,
+                              initialLocation: null,
+                            });
+                            if (!picked || picked.length === 0) return;
+                            const uriObj = picked[0];
+                            await invoke<void>('plugin:android-fs|persist_picker_uri_permission', { uri: uriObj });
+                            let newName = file.filename;
+                            let newSize = file.size;
+                            try {
+                              newName = await invoke<string>('plugin:android-fs|get_name', { uri: uriObj.uri });
+                            } catch {
+                              // keep existing filename
+                            }
+                            try {
+                              newSize = await invoke<number>('plugin:android-fs|get_file_byte_length', { uri: uriObj.uri });
+                            } catch {
+                              // keep existing size
+                            }
+                            await dbService.saveLocalFile({
+                              ...file,
+                              path: uriObj.uri,
+                              filename: newName,
+                              size: newSize,
+                              exists: true,
+                              last_seen_at: new Date().toISOString(),
+                            });
+                            setSavedMessage(`Relinked "${newName}".`);
+                            setTimeout(() => setSavedMessage(''), 3000);
+                            await refreshFiles();
+                          } catch (err) {
+                            console.error('Failed to relink Android file:', err);
+                            setClearError('Could not relink the selected Android file.');
+                          }
+                        }}
+                        className="flex items-center space-x-1.5 border border-white/15 bg-white/5 hover:bg-white/10 text-gray-200 font-semibold text-xs px-3.5 py-2 rounded-xl transition-all cursor-pointer"
+                      >
+                        <FolderOpen className="w-4 h-4 text-sky-400" />
+                        <span>Relink File</span>
+                      </button>
+                    )}
+                    <button
+                      onClick={() => handleCreateNewMedia(file)}
+                      className="flex items-center space-x-2 bg-[#E27D12] hover:bg-[#E27D12] text-white font-semibold text-xs px-4 py-2 rounded-xl shadow-md transition-all cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Create Basic Entry</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Candidate Proposal from Local Library */}

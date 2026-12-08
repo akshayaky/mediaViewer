@@ -13,6 +13,8 @@ import android.view.KeyEvent
 import android.view.Surface
 import android.view.TextureView
 import android.view.ViewGroup
+import android.view.WindowManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
@@ -192,6 +194,27 @@ class MainActivity : TauriActivity() {
     webViewRef = WeakReference(webView)
     webView.setBackgroundColor(Color.TRANSPARENT)
     window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+
+    webView.addJavascriptInterface(object {
+      @JavascriptInterface
+      fun setBrightness(level: Float) {
+        runOnUiThread {
+          val clamped = level.coerceIn(0.05f, 1.0f)
+          val lp = window.attributes
+          lp.screenBrightness = clamped
+          window.attributes = lp
+        }
+      }
+
+      @JavascriptInterface
+      fun resetBrightness() {
+        runOnUiThread {
+          val lp = window.attributes
+          lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+          window.attributes = lp
+        }
+      }
+    }, "VeyviewAndroid")
 
     if (cachedIsTvDevice) {
       webView.isFocusable = true

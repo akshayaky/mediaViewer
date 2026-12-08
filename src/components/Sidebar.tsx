@@ -6,19 +6,19 @@ import {
   Gamepad2,
   History,
   Settings,
-  Tv2,
   Inbox,
-  MoreHorizontal,
-  X,
+  ChevronUp,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Search
 } from 'lucide-react';
 import { dbService } from '../services/DatabaseService';
 import { getSidebarAccentColors } from '../helper/mediaDetailTheme';
+import { useIsVirtualKeyboardOpen, useMobileBackHandler } from '../helper/mobileBackStack';
 import { useTvMode } from '../tv/TvModeContext';
 
-export type NavTab = 'home' | 'movies' | 'tv' | 'games' | 'history' | 'inbox' | 'settings';
+export type NavTab = 'home' | 'movies' | 'tv' | 'games' | 'search' | 'history' | 'inbox' | 'settings';
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -27,6 +27,7 @@ interface SidebarProps {
   setIsCollapsed: (collapsed: boolean) => void;
   accentColor?: string;
   onOpenUniversalSearch: () => void;
+  onMobileDrawerOpenChange?: (isOpen: boolean) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -35,14 +36,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isCollapsed,
   setIsCollapsed,
   accentColor,
-  onOpenUniversalSearch
+  onOpenUniversalSearch,
+  onMobileDrawerOpenChange,
 }) => {
   const { isTvMode } = useTvMode();
+  const isVirtualKeyboardOpen = useIsVirtualKeyboardOpen();
   const [unmatchedCount, setUnmatchedCount] = useState(0);
   const [isMoreSheetOpen, setIsMoreSheetOpen] = useState(false);
   const [isTvSidebarFocused, setIsTvSidebarFocused] = useState(false);
   const accentColors = accentColor ? getSidebarAccentColors(accentColor) : null;
   const effectiveCollapsed = isTvMode ? !isTvSidebarFocused : isCollapsed;
+
+  useEffect(() => {
+    onMobileDrawerOpenChange?.(isMoreSheetOpen);
+  }, [isMoreSheetOpen, onMobileDrawerOpenChange]);
+
+  useMobileBackHandler(isMoreSheetOpen && !isTvMode, () => {
+    setIsMoreSheetOpen(false);
+    return true;
+  });
 
   useEffect(() => {
     let isMounted = true;
@@ -60,46 +72,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
   }, []);
 
-  // Listen to custom back event to close More sheet if open
-  useEffect(() => {
-    if (isMoreSheetOpen) {
-      window.history.pushState({ isSheetOpen: true }, '');
-    }
-  }, [isMoreSheetOpen]);
-
-  useEffect(() => {
-    const handleCloseSheets = (e: CustomEvent) => {
-      if (isMoreSheetOpen) {
-        setIsMoreSheetOpen(false);
-        e.preventDefault();
-      }
-    };
-    window.addEventListener('close-mobile-sheets' as any, handleCloseSheets);
-    return () => {
-      window.removeEventListener('close-mobile-sheets' as any, handleCloseSheets);
-    };
-  }, [isMoreSheetOpen]);
-
-  const primaryNavItems: Array<{ id: NavTab; label: string; icon: React.ElementType; badge?: number }> = [
-    { id: 'home' as NavTab, label: 'Home', icon: Home },
-    { id: 'movies' as NavTab, label: 'Movies', icon: Film },
-    { id: 'tv' as NavTab, label: 'TV Shows', icon: Tv },
-    { id: 'games' as NavTab, label: 'Games', icon: Gamepad2 }
+  const primaryNavItems: Array<{ id: NavTab; label: string; shortLabel: string; icon: React.ElementType; badge?: number }> = [
+    { id: 'home', label: 'Home', shortLabel: 'Home', icon: Home },
+    { id: 'movies', label: 'Movies', shortLabel: 'Movies', icon: Film },
+    { id: 'tv', label: 'TV Shows', shortLabel: 'TV', icon: Tv },
+    { id: 'games', label: 'Games', shortLabel: 'Games', icon: Gamepad2 }
   ];
 
-  const secondaryNavItems: Array<{ id: NavTab; label: string; icon: React.ElementType; badge?: number }> = [
-    { id: 'history' as NavTab, label: 'History', icon: History },
-    { id: 'inbox' as NavTab, label: 'Unmatched Inbox', icon: Inbox, badge: unmatchedCount },
-    { id: 'settings' as NavTab, label: 'Settings', icon: Settings }
+  const secondaryNavItems: Array<{ id: NavTab; label: string; shortLabel: string; icon: React.ElementType; badge?: number }> = [
+    { id: 'history', label: 'History', shortLabel: 'History', icon: History },
+    { id: 'inbox', label: 'Unmatched Inbox', shortLabel: 'Inbox', icon: Inbox, badge: unmatchedCount },
+    { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings }
   ];
 
-  const allNavItems: Array<{ id: NavTab | 'search'; label: string; icon: React.ElementType; badge?: number }> = isTvMode
-    ? [
-        ...primaryNavItems,
-        { id: 'search', label: 'Search', icon: Search },
-        ...secondaryNavItems
-      ]
-    : [...primaryNavItems, ...secondaryNavItems];
+  const allNavItems: Array<{ id: NavTab; label: string; icon: React.ElementType; badge?: number }> = [
+    ...primaryNavItems,
+    { id: 'search', label: 'Search', icon: Search },
+    ...secondaryNavItems
+  ];
 
   const handleMobileTabSelect = (tab: NavTab) => {
     onSelectTab(tab);
@@ -111,12 +101,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const sidebarSurfaceStyle: React.CSSProperties | undefined = accentColors
     ? {
         backgroundColor: accentColors.background.startsWith('#')
-          ? `${accentColors.background.slice(0, 7)}cc` // Strips existing alpha if present, appends 80%
+          ? `${accentColors.background.slice(0, 7)}cc`
           : accentColors.background,
         backdropFilter: 'blur(40px) saturate(180%)',
         WebkitBackdropFilter: 'blur(40px) saturate(180%)',
       }
     : undefined;
+
+  const mobileGlassStyle: React.CSSProperties = accentColors
+    ? {
+        backgroundColor: accentColors.background.startsWith('#')
+          ? `${accentColors.background.slice(0, 7)}cc`
+          : accentColors.background,
+        backdropFilter: 'blur(28px) saturate(180%)',
+        WebkitBackdropFilter: 'blur(28px) saturate(180%)',
+      }
+    : {
+        backgroundColor: 'rgba(17, 19, 25, 0.72)',
+        backdropFilter: 'blur(28px) saturate(180%)',
+        WebkitBackdropFilter: 'blur(28px) saturate(180%)',
+      };
 
   return (
     <>
@@ -204,22 +208,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
            <nav className="p-3 space-y-1.5 flex-1 overflow-y-auto overflow-x-hidden scrollbar-hide">
             {allNavItems.map(item => {
               const Icon = item.icon;
-              const isActive = item.id !== 'search' && activeTab === item.id;
+              const isActive = activeTab === item.id;
               const hasBadge = item.badge !== undefined && item.badge > 0;
 
               return (
                 <button
                   key={item.id}
                   onClick={event => {
-                    if (item.id === 'search') {
-                      onOpenUniversalSearch();
-                    } else {
-                      if (isTvMode) {
-                        setIsTvSidebarFocused(false);
-                        event.currentTarget.blur();
-                      }
-                      onSelectTab(item.id);
+                    if (isTvMode) {
+                      setIsTvSidebarFocused(false);
+                      event.currentTarget.blur();
                     }
+                    onSelectTab(item.id);
                   }}
                   aria-current={isActive ? 'page' : undefined}
                   title={effectiveCollapsed ? item.label : undefined}
@@ -299,181 +299,176 @@ export const Sidebar: React.FC<SidebarProps> = ({
          </div>
        </aside>
 
-      {/* Mobile Bottom Navigation (< 900px) */}
-      {!isTvMode && (
-      <nav
-        className="flex sidebar:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-white/10 shadow-2xl items-center justify-around px-2 py-2"
-        style={
-            accentColors
-              ? {
-                  // If accentColors.background is already rgba/hsla, use it directly. 
-                  // Otherwise, we ensure a safe fallback color layer with solid contrast.
-                  backgroundColor: accentColors.background.startsWith('#')
-                    ? `${accentColors.background.slice(0, 7)}cc` // Strips existing alpha if present, appends 80%
-                    : accentColors.background,
-                  
-                  // Unified heavy blur to squash background text-checkerboarding completely
-                  backdropFilter: 'blur(40px) saturate(180%)',
-                  WebkitBackdropFilter: 'blur(40px) saturate(180%)',
-                }
-              : {
-                  backgroundColor: 'rgba(17, 19, 25, 0.58)',
-                  backdropFilter: 'blur(24px) saturate(180%)',
-                  WebkitBackdropFilter: 'blur(24px) saturate(180%)',
-                  paddingBottom: 'calc(0.5rem + var(--sab, 0px))'
-                }
-          }
-      >
-        {primaryNavItems.map(item => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          return (
-            <React.Fragment key={item.id}>
-              <button
-                onClick={() => handleMobileTabSelect(item.id)}
-                className={`flex flex-col items-center justify-center flex-1 py-1.5 px-1 rounded-xl transition-all touch-target cursor-pointer ${
-                  isActive ? 'text-[#E27D12] font-semibold' : 'text-gray-400 hover:text-white'
+      {/* Mobile Floating Expanding Glass Pill + Detached Search Circle (< 900px) */}
+      {!isTvMode && !isVirtualKeyboardOpen && (
+        <>
+          {isMoreSheetOpen && (
+            <div
+              className="sidebar:hidden fixed inset-0 z-30"
+              aria-hidden="true"
+              onPointerDown={() => setIsMoreSheetOpen(false)}
+            />
+          )}
+          <nav
+            data-mobile-nav="true"
+            aria-label="Mobile navigation"
+            className="flex sidebar:hidden fixed bottom-[calc(0.75rem+var(--sab,0px))] left-[calc(0.75rem+var(--sal,0px))] right-[calc(0.75rem+var(--sar,0px))] z-40 items-end gap-2.5 pointer-events-none"
+          >
+            {/* Main Expanding Glass Pill */}
+            <div
+              className="pointer-events-auto flex-1 min-w-0 rounded-[26px] border border-white/15 shadow-2xl shadow-black/50 overflow-hidden"
+              style={mobileGlassStyle}
+            >
+              {/* Expandable Secondary Row (History, Inbox, Settings) */}
+              <div
+                className={`grid transition-[grid-template-rows,opacity] duration-250 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+                  isMoreSheetOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'
                 }`}
-                style={isActive ? {
-                      backgroundColor: accentColors ? accentColors.activeBackground : 'rgba(255, 255, 255, 0.08)',
-                    } : {
-                      backgroundColor: 'transparent',
-                      color: accentColors?.inactiveForeground,
-                    }}
               >
-                <Icon className={`w-5 h-5 mb-1 ${isActive ? 'text-[#E27D12] scale-110' : 'text-gray-400'}`}
-                  style={accentColors
-                    ? { color: isActive ? '#FFFFFF' : accentColors.inactiveForeground }
-                    : undefined}
-                />
-                <span
-                  className="text-[10px] tracking-tight truncate max-w-[60px] text-center"
-                  style={accentColors
-                    ? { color: isActive ? '#FFFFFF' : accentColors.inactiveForeground }
-                    : undefined}
-                >
-                  {item.label}
-                </span>
-              </button>
-              {item.id === 'games' && (
+                <div className="overflow-hidden">
+                  <div className="grid grid-cols-3 gap-1 p-1.5 pb-1 border-b border-white/10">
+                    {secondaryNavItems.map(item => {
+                      const Icon = item.icon;
+                      const isActive = activeTab === item.id;
+                      const hasBadge = item.badge !== undefined && item.badge > 0;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => handleMobileTabSelect(item.id)}
+                          className={`relative flex flex-col items-center justify-center min-h-[46px] py-1.5 px-1 rounded-2xl transition-colors cursor-pointer ${
+                            isActive ? 'text-white font-semibold' : 'text-gray-300 hover:text-white'
+                          }`}
+                          style={
+                            isActive
+                              ? { backgroundColor: accentColors ? accentColors.activeBackground : 'rgba(226, 125, 18, 0.25)' }
+                              : { color: accentColors?.inactiveForeground }
+                          }
+                        >
+                          <div className="relative">
+                            <Icon
+                              className="w-4 h-4 mb-0.5"
+                              style={accentColors ? { color: isActive ? '#FFFFFF' : accentColors.inactiveForeground } : undefined}
+                            />
+                            {hasBadge && item.badge !== undefined && (
+                              <span
+                                className={`absolute -top-1.5 -right-2.5 text-white text-[9px] font-extrabold px-1 py-0.2 rounded-full ring-1 ring-[#111319] ${
+                                  accentColors ? '' : 'bg-[#E27D12]'
+                                }`}
+                                style={accentColors ? { backgroundColor: accentColors.activeBackground } : undefined}
+                              >
+                                {item.badge > 99 ? '99+' : item.badge}
+                              </span>
+                            )}
+                          </div>
+                          <span
+                            className="text-[10px] tracking-tight truncate max-w-full"
+                            style={accentColors ? { color: isActive ? '#FFFFFF' : accentColors.inactiveForeground } : undefined}
+                          >
+                            {item.shortLabel}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Primary Bottom Pill Row */}
+              <div className="flex items-center p-1 gap-0.5">
+                {primaryNavItems.map(item => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleMobileTabSelect(item.id)}
+                      className={`flex flex-col items-center justify-center flex-1 min-w-0 min-h-[44px] py-1 px-0.5 rounded-[20px] transition-all cursor-pointer ${
+                        isActive ? 'text-white font-semibold' : 'text-gray-300 hover:text-white'
+                      }`}
+                      style={
+                        isActive
+                          ? { backgroundColor: accentColors ? accentColors.activeBackground : 'rgba(255, 255, 255, 0.12)' }
+                          : { backgroundColor: 'transparent', color: accentColors?.inactiveForeground }
+                      }
+                    >
+                      <Icon
+                        className={`w-[18px] h-[18px] mb-0.5 transition-transform ${
+                          isActive ? 'scale-105 text-[#E27D12]' : ''
+                        }`}
+                        style={accentColors ? { color: isActive ? '#FFFFFF' : accentColors.inactiveForeground } : undefined}
+                      />
+                      <span
+                        className="text-[10px] leading-tight tracking-tight truncate max-w-full"
+                        style={accentColors ? { color: isActive ? '#FFFFFF' : accentColors.inactiveForeground } : undefined}
+                      >
+                        {item.shortLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {/* Expand / Collapse Tray Toggle */}
                 <button
                   type="button"
-                  onClick={onOpenUniversalSearch}
-                  aria-label="Search all media"
-                  title="Search all media"
-                  className="flex flex-col items-center justify-center flex-1 py-1.5 px-1 rounded-xl transition-all touch-target cursor-pointer text-gray-400 hover:text-white"
-                  style={{ backgroundColor: 'transparent', color: accentColors?.inactiveForeground }}
+                  onClick={() => setIsMoreSheetOpen(prev => !prev)}
+                  aria-label={isMoreSheetOpen ? 'Collapse extra navigation' : 'Expand extra navigation'}
+                  aria-expanded={isMoreSheetOpen}
+                  className={`relative flex items-center justify-center w-11 min-h-[44px] shrink-0 rounded-[20px] transition-all cursor-pointer ${
+                    isMoreSheetOpen || isSecondaryActive ? 'text-white' : 'text-gray-300 hover:text-white'
+                  }`}
+                  style={
+                    isMoreSheetOpen || isSecondaryActive
+                      ? { backgroundColor: accentColors ? accentColors.activeBackground : 'rgba(226, 125, 18, 0.28)' }
+                      : { backgroundColor: 'transparent', color: accentColors?.inactiveForeground }
+                  }
                 >
-                  <Search className="w-5 h-5 mb-1" />
-                  <span className="text-[10px] tracking-tight truncate max-w-[60px] text-center">Search</span>
+                  {isMoreSheetOpen ? (
+                    <ChevronDown className="w-4 h-4" />
+                  ) : (
+                    <ChevronUp className="w-4 h-4" />
+                  )}
+                  {!isMoreSheetOpen && unmatchedCount > 0 && (
+                    <span
+                      className={`absolute top-1 right-1 text-white text-[9px] font-extrabold min-w-[15px] h-[15px] px-1 flex items-center justify-center rounded-full ring-1 ring-[#111319] ${
+                        accentColors ? '' : 'bg-[#E27D12]'
+                      }`}
+                      style={accentColors ? { backgroundColor: accentColors.activeBackground } : undefined}
+                    >
+                      {unmatchedCount > 99 ? '99+' : unmatchedCount}
+                    </span>
+                  )}
                 </button>
-              )}
-            </React.Fragment>
-          );
-        })}
-
-        {/* 6th Tab: More */}
-        <button
-          onClick={() => setIsMoreSheetOpen(true)}
-          className={`relative flex flex-col items-center justify-center flex-1 py-1.5 px-1 rounded-xl transition-all touch-target cursor-pointer ${
-            isSecondaryActive || isMoreSheetOpen ? 'text-[#E27D12] font-semibold' : 'text-gray-400 hover:text-white'
-          }`}
-          style={accentColors
-                  ? { color: accentColors.inactiveForeground }
-                  : undefined}
-        >
-          <div className="relative">
-            <MoreHorizontal className={`w-5 h-5 mb-1 ${isSecondaryActive || isMoreSheetOpen ? 'text-[#E27D12] scale-110' : 'text-gray-400'}`} 
-            style={
-                    accentColors
-                    ? { color: accentColors.inactiveForeground }
-                    : undefined}
-              />
-            {unmatchedCount > 0 && (
-              <span className="absolute -top-1 -right-2 bg-[#E27D12] text-white text-[9px] font-extrabold px-1.5 py-0.2 rounded-full ring-2 ring-[#111319]"
-              style={accentColors
-                  ? { 
-                    color: '#ffffff',
-                    backgroundColor: accentColors.activeBackground
-                   }
-                  : undefined}
-              >
-                {unmatchedCount}
-              </span>
-            )}
-          </div>
-          <span className="text-[10px] tracking-tight truncate text-center">More</span>
-        </button>
-      </nav>
-      )}
-
-      {/* Mobile "More" Bottom Sheet Overlay */}
-      {!isTvMode && isMoreSheetOpen && (
-        <div className="sidebar:hidden fixed inset-0 z-50 flex flex-col justify-end">
-          {/* Backdrop */}
-          <div
-            className="fixed inset-0 bg-black/70 backdrop-blur-sm transition-opacity"
-            onClick={() => setIsMoreSheetOpen(false)}
-          />
-
-          {/* Sheet Drawer */}
-          <div 
-            className="relative z-50 border-t border-white/10 rounded-t-2xl p-5 shadow-2xl space-y-4 animate-in slide-in-from-bottom duration-250"
-            style={{ 
-              paddingBottom: 'calc(4.5rem + var(--sab, 0px))',
-              backgroundColor: accentColors 
-                ? (accentColors.background.startsWith('#')
-                    ? `${accentColors.background.slice(0, 7)}cc`
-                    : accentColors.background)
-                : 'rgba(22, 24, 34, 0.8)',
-              backdropFilter: 'blur(40px) saturate(180%)',
-              WebkitBackdropFilter: 'blur(40px) saturate(180%)',
-            }}
-          >
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
-              <div className="flex items-center space-x-2">
-                <Tv2 className={`w-5 h-5 ${accentColors ? 'text-white' : 'text-[#E27D12]'}`} />
-                <h3 className="text-base font-bold text-white tracking-tight">More Destinations</h3>
               </div>
-              <button
-                onClick={() => setIsMoreSheetOpen(false)}
-                className="p-1.5 rounded-full bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
             </div>
 
-            <div className="space-y-2 py-1">
-              {secondaryNavItems.map(item => {
-                const Icon = item.icon;
-                const isActive = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => handleMobileTabSelect(item.id)}
-                    className={`w-full flex items-center justify-between p-3.5 rounded-xl font-medium text-sm transition-all cursor-pointer ${
-                      isActive
-                        ? (accentColors ? 'bg-white/10 border border-white/20 text-white' : 'bg-[#E27D12]/20 border border-[#E27D12]/40 text-[#E27D12]')
-                        : (accentColors ? 'bg-white/5 hover:bg-white/10 text-white/70' : 'bg-[#1f2230] hover:bg-[#282c3f] text-gray-200')
-                    }`}
-                  >
-                    <div className="flex items-center space-x-3.5">
-                      <Icon className={`w-5 h-5 ${isActive ? (accentColors ? 'text-white' : 'text-[#E27D12]') : 'text-gray-400'}`} />
-                      <span>{item.label}</span>
-                    </div>
-
-                    {item.badge !== undefined && item.badge > 0 && (
-                      <span className={`text-white text-xs font-bold px-2 py-0.5 rounded-full ring-1 ring-white/20 ${accentColors ? '' : 'bg-[#E27D12]'}`}
-                            style={accentColors ? { backgroundColor: accentColors.activeBackground } : undefined}>
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
+            {/* Detached Circular Search Glass Button */}
+            <button
+              type="button"
+              onClick={() => {
+                setIsMoreSheetOpen(false);
+                onOpenUniversalSearch();
+              }}
+              aria-label="Search library"
+              title="Search library"
+              aria-current={activeTab === 'search' ? 'page' : undefined}
+              className={`pointer-events-auto flex items-center justify-center w-[52px] h-[52px] shrink-0 rounded-full border border-white/15 shadow-2xl shadow-black/50 transition-all active:scale-95 cursor-pointer ${
+                activeTab === 'search' ? 'text-white ring-1 ring-white/25' : 'text-gray-200 hover:text-white'
+              }`}
+              style={
+                activeTab === 'search'
+                  ? {
+                      ...mobileGlassStyle,
+                      backgroundColor: accentColors ? accentColors.activeBackground : '#E27D12',
+                    }
+                  : mobileGlassStyle
+              }
+            >
+              <Search className="w-5 h-5" />
+            </button>
+          </nav>
+        </>
       )}
     </>
   );

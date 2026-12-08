@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { useTvBackHandler } from '../tv/useTvNavigation';
+import { useMobileBackHandler } from '../helper/mobileBackStack';
 import { focusElementSafely, popFocusSnapshot, pushFocusSnapshot } from '../tv/spatialNavigation';
 
 export interface ConfirmModalProps {
@@ -27,6 +28,10 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onCancel,
 }) => {
   useTvBackHandler(isOpen, () => {
+    onCancel();
+    return true;
+  });
+  useMobileBackHandler(isOpen, () => {
     onCancel();
     return true;
   });

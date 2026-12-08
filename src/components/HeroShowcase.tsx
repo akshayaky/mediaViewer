@@ -3,6 +3,7 @@ import { Media } from '../types/media';
 import { dbService } from '../services/DatabaseService';
 import { Play, ChevronLeft, ChevronRight } from 'lucide-react';
 import { calculateResumeTarget, MediaResumeTarget } from '../helper/episodeProgress';
+import { SIDEBAR_BREAKPOINT } from '../constants/appConstants';
 import { useTvMode } from '../tv/TvModeContext';
 
 interface HeroShowcaseProps {
@@ -225,12 +226,22 @@ export const HeroShowcase: React.FC<HeroShowcaseProps> = ({
     onActiveMediaChange(mediaItems[(activeIndex + direction + mediaItems.length) % mediaItems.length]);
   };
 
+  const [isMobileSwipeViewport, setIsMobileSwipeViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < SIDEBAR_BREAKPOINT : false
+  );
+
+  useEffect(() => {
+    const handleResize = () => setIsMobileSwipeViewport(window.innerWidth < SIDEBAR_BREAKPOINT);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
   const handleSwipePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (
       isTvMode ||
       !canNavigate ||
       event.pointerType === 'mouse' ||
-      !window.matchMedia('(max-width: 639px)').matches ||
+      !isMobileSwipeViewport ||
       (event.target as HTMLElement).closest('button')
     ) return;
 
@@ -359,6 +370,7 @@ export const HeroShowcase: React.FC<HeroShowcaseProps> = ({
       role="region"
       aria-label="Featured media"
       data-focus-zone="hero"
+      data-no-tab-swipe={canNavigate && isMobileSwipeViewport && !isTvMode ? 'true' : undefined}
     >
       {outgoingMedia && renderArtwork(outgoingMedia, true)}
       {swipe?.targetMedia && renderArtwork(swipe.targetMedia, false, {

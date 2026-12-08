@@ -10,6 +10,7 @@ import { getHighQualityBackdropUrl, getLastWatchedEpisodeArtwork, isEpisodeWatch
 import { captureVideoFrameAtTime, getCachedVideoFrame } from '../helper/videoFrameCapture';
 import { dbService } from '../services/DatabaseService';
 import { SIDEBAR_BREAKPOINT } from '../constants/appConstants';
+import { useMobileBackHandler } from '../helper/mobileBackStack';
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
 import './MediaDetailView.css';
 import { MetadataSearchResult } from '../providers/interfaces';
@@ -1024,12 +1025,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           el.style.transition = '';
         });
       } else {
-        // At the top (or pulling past top on non-Android): zoom backdrop image in-place without moving backdrop or header
-        const effectivePull = isAndroid ? 0 : (pullDistance > 0 ? pullDistance : Math.max(0, -scrollTop));
+        // At the top (or pulling past top): zoom backdrop image in-place without moving backdrop or header
+        const effectivePull = pullDistance > 0 ? pullDistance : Math.max(0, -scrollTop);
         backdropEl.style.transition = 'none';
         backdropEl.style.height = `${PHONE_BACKDROP_CONFIG.INITIAL_HEIGHT}px`;
         if (effectivePull > 0) {
-          const pullOffset = Math.min(120, effectivePull * 0.45);
+          const pullOffset = Math.min(isAndroid ? 80 : 120, effectivePull * 0.45);
           const zoom = 1 + Math.min(
             PHONE_BACKDROP_CONFIG.MAX_PULL_ZOOM - 1,
             effectivePull * PHONE_BACKDROP_CONFIG.PULL_ZOOM_SENSITIVITY
@@ -1071,10 +1072,6 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     };
 
     const handleScroll = () => {
-      if (isAndroid) {
-        applyBackdropState(scrollContainer.scrollTop, 0);
-        return;
-      }
       if (rafId !== null) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
         applyBackdropState(scrollContainer.scrollTop, isTouchingAtTop ? currentPullDistance : 0);
@@ -1082,7 +1079,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     };
 
     const handleTouchStart = (e: TouchEvent) => {
-      if (isAndroid || window.innerWidth >= PHONE_BACKDROP_CONFIG.PHONE_BREAKPOINT) return;
+      if (window.innerWidth >= PHONE_BACKDROP_CONFIG.PHONE_BREAKPOINT) return;
       if (scrollContainer.scrollTop <= 1) {
         touchStartY = e.touches[0].clientY;
         isTouchingAtTop = true;
@@ -1094,10 +1091,11 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     };
 
     const handleTouchMove = (e: TouchEvent) => {
-      if (isAndroid || !isTouchingAtTop || window.innerWidth >= PHONE_BACKDROP_CONFIG.PHONE_BREAKPOINT) return;
+      if (!isTouchingAtTop || window.innerWidth >= PHONE_BACKDROP_CONFIG.PHONE_BREAKPOINT) return;
       if (scrollContainer.scrollTop <= 1) {
         const currentY = e.touches[0].clientY;
-        const deltaY = currentY - touchStartY;
+        const rawDeltaY = currentY - touchStartY;
+        const deltaY = isAndroid ? Math.max(0, rawDeltaY - 6) : rawDeltaY;
         if (deltaY > 0) {
           currentPullDistance = deltaY;
           applyBackdropState(0, deltaY);
@@ -1112,7 +1110,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     };
 
     const handleTouchEnd = () => {
-      if (isAndroid || !isTouchingAtTop) return;
+      if (!isTouchingAtTop) return;
       isTouchingAtTop = false;
       if (currentPullDistance > 0) {
         resetPullSmoothly();
@@ -1187,6 +1185,10 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   }, [isTvMode, isTransitioning, currentMedia.id, activePlayerSession, hasPlayButton]);
 
   useTvBackHandler(isTvMode && showMenu, () => {
+    setShowMenu(false);
+    return true;
+  });
+  useMobileBackHandler(!isTvMode && showMenu, () => {
     setShowMenu(false);
     return true;
   });
@@ -1428,7 +1430,77 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
               <MoreVertical className="w-4 h-4 text-white fill-current shrink-0" />
             </button>
 
-            {showMenu && (() => {
+            {showMenu && isAndroid && typeof document !== 'undefined' && createPortal(
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label="Media options"
+                className="fixed inset-0 z-[130] flex items-end justify-center bg-black/60 backdrop-blur-sm animate-fadeIn"
+                onClick={() => setShowMenu(false)}
+              >
+                <div
+                  className="w-full max-w-md rounded-t-3xl border-t border-white/15 bg-[#141722] px-4 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+1rem)] shadow-2xl space-y-1.5"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/20" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMenu(false);
+                      handleManualMetadataRefresh();
+                    }}
+                    disabled={isRefreshingMetadata}
+                    className="w-full min-h-[48px] rounded-xl px-4 py-3 text-left text-sm font-medium text-gray-100 hover:bg-white/10 active:bg-white/15 flex items-center gap-3 disabled:opacity-50"
+                  >
+                    <RefreshCw className="w-5 h-5 text-[#E27D12] shrink-0" />
+                    <span>{isRefreshingMetadata ? 'Re-syncing Provider...' : 'Refresh Metadata'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMenu(false);
+                      setShowFixMatchModal(true);
+                    }}
+                    className="w-full min-h-[48px] rounded-xl px-4 py-3 text-left text-sm font-medium text-gray-100 hover:bg-white/10 active:bg-white/15 flex items-center gap-3"
+                  >
+                    <LinkIcon className="w-5 h-5 text-sky-400 shrink-0" />
+                    <span>Fix Match / Change Metadata</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMenu(false);
+                      setShowBackdropPicker(true);
+                    }}
+                    className="w-full min-h-[48px] rounded-xl px-4 py-3 text-left text-sm font-medium text-gray-100 hover:bg-white/10 active:bg-white/15 flex items-center gap-3"
+                  >
+                    <Wallpaper className="w-5 h-5 text-sky-400 shrink-0" />
+                    <span>Change Background Image</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMenu(false);
+                      void handleDeleteMedia();
+                    }}
+                    disabled={isDeletingMedia}
+                    className="w-full min-h-[48px] rounded-xl px-4 py-3 text-left text-sm font-medium text-[#ff5c38] hover:bg-[#ff3D12]/15 active:bg-[#ff3D12]/25 flex items-center gap-3 disabled:opacity-50"
+                  >
+                    <Trash2 className="w-5 h-5 shrink-0" />
+                    <span>{isDeletingMedia ? 'Deleting...' : 'Delete from Library'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowMenu(false)}
+                    className="mt-2 w-full min-h-[48px] rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-center text-sm font-semibold text-white/80 hover:bg-white/10"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>,
+              document.body
+            )}
+            {showMenu && !isAndroid && (() => {
               const isLightMenu = theme.tone === 'light';
               const menuDivider = isLightMenu ? 'border-t border-black/10' : 'border-t border-white/10';
               const menuItemClass = isLightMenu

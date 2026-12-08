@@ -10,6 +10,7 @@ import { useSkipDetection } from '../hooks/useSkipDetection';
 import { getNextEpisodePromptTime } from '../helper/nextEpisodePrompt';
 import { useLogoLuminance } from '../helper/useDominantColour';
 import { TitleBarDragRegion } from './TitleBarDragRegion';
+import { useMobileBackHandler } from '../helper/mobileBackStack';
 import { useTvMode } from '../tv/TvModeContext';
 import { focusElementSafely, moveFocus, popFocusSnapshot, pushFocusSnapshot } from '../tv/spatialNavigation';
 import {
@@ -474,6 +475,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const volumeRef = useRef<number>(1);
   const isMutedRef = useRef<boolean>(false);
+  const [brightness, setBrightness] = useState<number>(1);
+  const brightnessRef = useRef<number>(1);
   const [audioSettingsLoaded, setAudioSettingsLoaded] = useState<boolean>(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
   const { isTvMode } = useTvMode();
@@ -2570,6 +2573,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   const handleExitPlayer = async () => {
     const exitLogoRect = getExitLogoRect();
+    const androidBridge = (window as unknown as { VeyviewAndroid?: { resetBrightness?: () => void } }).VeyviewAndroid;
+    androidBridge?.resetBrightness?.();
     if (isAndroid && typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
       import('@tauri-apps/api/core').then(({ invoke }) => {
         void invoke('set_screen_orientation', { orientation: 'user' });
@@ -2592,10 +2597,27 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     onClose(exitLogoRect);
   };
 
+  useMobileBackHandler(!isTvMode, () => {
+    if (isAnyPanelOpenRef.current) {
+      closeAllPanels();
+      return true;
+    }
+    void handleExitPlayer();
+    return true;
+  });
+
+  useEffect(() => {
+    return () => {
+      const androidBridge = (window as unknown as { VeyviewAndroid?: { resetBrightness?: () => void } }).VeyviewAndroid;
+      androidBridge?.resetBrightness?.();
+    };
+  }, []);
+
   const touchGestureRef = useRef<{
     startX: number;
     startY: number;
     startVol: number;
+    startBrightness: number;
     isVolumeGesture: boolean;
     hasMoved: boolean;
   } | null>(null);
@@ -2613,6 +2635,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       startX: touch.clientX,
       startY: touch.clientY,
       startVol: volumeRef.current,
+      startBrightness: brightnessRef.current,
       isVolumeGesture: isRightHalf,
       hasMoved: false,
     };
@@ -2631,9 +2654,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     if (Math.abs(deltaY) > 8 && Math.abs(deltaY) > deltaX) {
       gesture.hasMoved = true;
       suppressNextVideoClickRef.current = true;
+      e.preventDefault();
+      const deltaPercent = deltaY / 220;
       if (gesture.isVolumeGesture) {
-        e.preventDefault();
-        const deltaPercent = deltaY / 220;
         const nextVol = Math.min(1, Math.max(0, gesture.startVol + deltaPercent));
         setVolume(nextVol);
         setIsMuted(nextVol === 0);
@@ -2646,6 +2669,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           videoRef.current.muted = nextVol === 0;
         }
         showPlaybackNotice(`Volume: ${Math.round(nextVol * 100)}%`);
+      } else {
+        const nextBrightness = Math.min(1, Math.max(0.1, gesture.startBrightness + deltaPercent));
+        setBrightness(nextBrightness);
+        brightnessRef.current = nextBrightness;
+        const androidBridge = (window as unknown as { VeyviewAndroid?: { setBrightness?: (level: number) => void } }).VeyviewAndroid;
+        androidBridge?.setBrightness?.(nextBrightness);
+        showPlaybackNotice(`Brightness: ${Math.round(nextBrightness * 100)}%`);
       }
     }
   };
@@ -2813,6 +2843,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               }`
         }
       >
+      {/* Fallback Brightness Scrim when native Android window brightness is unavailable */}
+      {brightness < 1 && !(window as unknown as { VeyviewAndroid?: { setBrightness?: unknown } }).VeyviewAndroid?.setBrightness && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-[15] bg-black"
+          style={{ opacity: Math.max(0, (1 - brightness) * 0.85) }}
+        />
+      )}
+
       {/* Centered Play Icon Wrapper */}
       {!isPlaying && !showVolumeChange ? (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-20">

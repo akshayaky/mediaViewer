@@ -6,8 +6,12 @@ import { MediaDetailView } from './views/MediaDetailView';
 import { HistoryView } from './views/HistoryView';
 import { SettingsView } from './views/SettingsView';
 import { UnmatchedInboxView } from './views/UnmatchedInboxView';
+import { FullScreenSearchView } from './views/FullScreenSearchView';
 import { UniversalSearchOverlay } from './components/UniversalSearchOverlay';
 import { TitleBarDragRegion } from './components/TitleBarDragRegion';
+import { SIDEBAR_BREAKPOINT } from './constants/appConstants';
+import { dispatchMobileBack, useMobileBackHandler } from './helper/mobileBackStack';
+import { useSectionSwipe } from './hooks/useSectionSwipe';
 import { dbService } from './services/DatabaseService';
 import { syncEngine } from './sync/syncEngine';
 import { extensionBridgeService } from './services/ExtensionBridgeService';
@@ -67,6 +71,20 @@ export function App() {
   const [homeAccentColor, setHomeAccentColor] = useState<string>();
   const [isUniversalSearchOpen, setIsUniversalSearchOpen] = useState(false);
   const [universalSearchQuery, setUniversalSearchQuery] = useState('');
+  const [fullScreenSearchQuery, setFullScreenSearchQuery] = useState('');
+  const fullScreenSearchQueryRef = useRef(fullScreenSearchQuery);
+  fullScreenSearchQueryRef.current = fullScreenSearchQuery;
+  const [searchExpandOriginRect, setSearchExpandOriginRect] = useState<DOMRect | null>(null);
+  const [searchShrinkOriginRect, setSearchShrinkOriginRect] = useState<DOMRect | null>(null);
+  const [contextualSearch, setContextualSearch] = useState<{ open: boolean; query: string }>({
+    open: false,
+    query: '',
+  });
+  const [isMobilePillExpanded, setIsMobilePillExpanded] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < SIDEBAR_BREAKPOINT : false
+  );
+  const previousTabBeforeSearchRef = useRef<NavTab>('home');
   const [autoPlayFileId, setAutoPlayFileId] = useState<string | null>(null);
   const [autoPlayRemoteFile, setAutoPlayRemoteFile] = useState<LocalFile | null>(null);
   const [autoPlayPosition, setAutoPlayPosition] = useState<number | undefined>(undefined);
@@ -89,6 +107,7 @@ export function App() {
   const appScreenLayerRef = useRef<HTMLDivElement>(null);
   const gridScrollRef = useRef<HTMLDivElement>(null);
   const homeScrollRef = useRef<HTMLDivElement>(null);
+  const searchScrollRef = useRef<HTMLDivElement>(null);
   const homeScrollTop = useRef(0);
   const cardOriginRef = useRef<CardContainerOrigin | null>(null);
   const hiddenCardElRef = useRef<HTMLElement | null>(null);
@@ -219,15 +238,54 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const handleResize = () => setIsMobileViewport(window.innerWidth < SIDEBAR_BREAKPOINT);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  const handleShrinkSearchToModal = useCallback((originRect?: DOMRect | null) => {
+    const resolvedOrigin =
+      originRect ??
+      document.querySelector<HTMLElement>('[data-focus-zone="search"]')?.getBoundingClientRect() ??
+      mainViewRef.current?.getBoundingClientRect() ??
+      null;
+    const prevTab =
+      previousTabBeforeSearchRef.current && previousTabBeforeSearchRef.current !== 'search'
+        ? previousTabBeforeSearchRef.current
+        : 'home';
+    setSearchShrinkOriginRect(resolvedOrigin);
+    setUniversalSearchQuery(fullScreenSearchQueryRef.current);
+    setSelectedMedia(null);
+    setActiveTab(prevTab);
+    pushFocusSnapshot();
+    setIsUniversalSearchOpen(true);
+  }, []);
+
+  useEffect(() => {
     const handleGlobalSearchShortcut = (event: KeyboardEvent) => {
-      if (!isAndroid && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      if (isAndroid || isTvMode) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        setIsUniversalSearchOpen(true);
+        if (event.shiftKey) {
+          if (isUniversalSearchOpen) return; // handled inside UniversalSearchOverlay for rect capture
+          if (activeTabRef.current !== 'search') {
+            previousTabBeforeSearchRef.current = activeTabRef.current;
+          }
+          setSelectedMedia(null);
+          setActiveTab('search');
+        } else {
+          if (activeTabRef.current === 'search') {
+            handleShrinkSearchToModal();
+          } else {
+            setSearchShrinkOriginRect(null);
+            setIsUniversalSearchOpen(prev => !prev);
+          }
+        }
       }
     };
     window.addEventListener('keydown', handleGlobalSearchShortcut);
     return () => window.removeEventListener('keydown', handleGlobalSearchShortcut);
-  }, [isAndroid]);
+  }, [handleShrinkSearchToModal, isAndroid, isTvMode, isUniversalSearchOpen]);
 
   const handleSelectTab = (tab: NavTab) => {
     setAutoPlayFileId(null);
@@ -259,6 +317,11 @@ export function App() {
       });
     }
 
+    if (tab !== 'search' && activeTab !== 'search') {
+      previousTabBeforeSearchRef.current = tab;
+    } else if (tab === 'search' && activeTab !== 'search') {
+      previousTabBeforeSearchRef.current = activeTab;
+    }
     if (tab !== 'settings') {
       setSettingsInitialTab('general');
     }
@@ -397,6 +460,7 @@ export function App() {
 
     setSelectedMedia(media);
     setSelectedAccentColor(media.accent_color);
+    void dbService.recordMediaEngagement(media.id, 'open');
   }, []);
 
   useLayoutEffect(() => {
@@ -701,7 +765,7 @@ export function App() {
     const main = mainViewRef.current;
     const itemLayer = itemLayerRef.current;
     const appScreenLayer = appScreenLayerRef.current;
-    const isEligibleTab = ['home', 'movies', 'tv', 'games'].includes(activeTab);
+    const isEligibleTab = ['home', 'movies', 'tv', 'games', 'search'].includes(activeTab);
 
     if (container && origin && main && isEligibleTab && typeof container.animate === 'function') {
       const mainRect = main.getBoundingClientRect();
@@ -1013,14 +1077,29 @@ export function App() {
     }
   }, [selectedMedia]);
 
+  useMobileBackHandler(contextualSearch.open && !isTvMode, () => {
+    setContextualSearch(prev => ({ ...prev, open: false }));
+    return true;
+  });
+
+  useMobileBackHandler(
+    activeTab === 'search' && !selectedMedia && !isTvMode && isAndroid && !contextualSearch.open,
+    () => {
+      handleSelectTab(previousTabBeforeSearchRef.current || 'home');
+      return true;
+    }
+  );
+
   useEffect(() => {
     const handlePopState = (_event: PopStateEvent) => {
-      // First, check if any mobile sheet or modal is open
+      if (dispatchMobileBack()) {
+        return;
+      }
+
+      // Legacy fallback for any remaining sheets not yet migrated
       const closeSheetEvent = new CustomEvent('close-mobile-sheets', { cancelable: true });
       const wasSheetClosed = !window.dispatchEvent(closeSheetEvent);
-
       if (wasSheetClosed) {
-        // A sheet was open and closed by its event handler
         return;
       }
 
@@ -1037,6 +1116,10 @@ export function App() {
   }, [selectedMedia, activeTab]);
 
   const handleTvBack = useCallback(() => {
+    if (contextualSearch.open) {
+      setContextualSearch(prev => ({ ...prev, open: false }));
+      return;
+    }
     if (isUniversalSearchOpen) {
       setIsUniversalSearchOpen(false);
       setUniversalSearchQuery('');
@@ -1064,13 +1147,16 @@ export function App() {
         tvExitTimeoutRef.current = setTimeout(() => setTvExitToast(false), 2500);
       }
     }
-  }, [activeTab, isTvMode, isUniversalSearchOpen, selectedMedia, tvExitToast]);
+  }, [activeTab, contextualSearch.open, isTvMode, isUniversalSearchOpen, selectedMedia, tvExitToast]);
 
   const handleGamepadAction = useCallback((action: GamepadAction) => {
     if (action === 'search') {
-      if (!isUniversalSearchOpen && !getActiveModalRoot()) {
-        pushFocusSnapshot();
-        setIsUniversalSearchOpen(true);
+      if (!getActiveModalRoot() && !contextualSearch.open) {
+        if (selectedMediaRef.current) {
+          setContextualSearch({ open: true, query: '' });
+        } else {
+          handleSelectTab('search');
+        }
       }
       return;
     }
@@ -1081,15 +1167,15 @@ export function App() {
       return;
     }
     if (action === 'prev-section' || action === 'next-section') {
-      if (selectedMedia || isUniversalSearchOpen || getActiveModalRoot()) return;
-      const tabs: NavTab[] = ['home', 'movies', 'tv', 'games', 'history', 'inbox', 'settings'];
+      if (selectedMedia || isUniversalSearchOpen || contextualSearch.open || getActiveModalRoot()) return;
+      const tabs: NavTab[] = ['home', 'movies', 'tv', 'games', 'search', 'history', 'inbox', 'settings'];
       const idx = tabs.indexOf(activeTab);
       const nextIdx = action === 'next-section'
         ? (idx + 1) % tabs.length
         : (idx - 1 + tabs.length) % tabs.length;
       handleSelectTab(tabs[nextIdx]);
     }
-  }, [activeTab, isUniversalSearchOpen, selectedMedia]);
+  }, [activeTab, contextualSearch.open, isUniversalSearchOpen, selectedMedia]);
 
   useTvKeyboardNavigation({
     enabled: isTvMode,
@@ -1117,6 +1203,10 @@ export function App() {
         target =
           document.querySelector<HTMLElement>('[data-focus-zone="grid"] [data-card-media-id]') ||
           document.querySelector<HTMLElement>('[data-focus-zone="grid"] button:not([disabled]), [data-focus-zone="grid"] input:not([disabled])');
+      } else if (tab === 'search') {
+        target =
+          document.querySelector<HTMLElement>('[data-focus-zone="search"] input:not([disabled])') ||
+          document.querySelector<HTMLElement>('[data-focus-zone="search"] [data-card-media-id]');
       } else if (tab === 'history') {
         target =
           document.querySelector<HTMLElement>('[data-focus-zone="history"] [data-tv-focusable="true"]') ||
@@ -1147,6 +1237,22 @@ export function App() {
   useEffect(() => () => {
     if (tvExitTimeoutRef.current) clearTimeout(tvExitTimeoutRef.current);
   }, []);
+
+  const activeSwipeWrapperRef = activeTab === 'home' ? homeScrollRef : gridScrollRef;
+  const swipeIndicator = useSectionSwipe({
+    enabled:
+      !isLoading &&
+      !isTvMode &&
+      isMobileViewport &&
+      !selectedMedia &&
+      !isUniversalSearchOpen &&
+      !contextualSearch.open &&
+      !isMobilePillExpanded &&
+      ['home', 'movies', 'tv', 'games'].includes(activeTab),
+    activeTab,
+    wrapperRef: activeSwipeWrapperRef,
+    onSelectTab: handleSelectTab,
+  });
 
   if (isLoading) {
     return (
@@ -1237,6 +1343,8 @@ export function App() {
       case 'tv':
       case 'games':
         return renderGridView();
+      case 'search':
+        return renderSearchView();
       case 'history':
         return <HistoryView onSelectMedia={handleSelectMedia} isCollapsed={isCollapsed} />;
       case 'inbox':
@@ -1269,12 +1377,22 @@ export function App() {
         initialBackdrop={selectedInitialBackdropRef.current || (itemSnapshot?.landscape ? itemSnapshot?.activeImageUrl : undefined) || itemSnapshot?.backdrop}
         initialHistory={selectedInitialHistoryRef.current}
         onSearchCast={castName => {
-          setUniversalSearchQuery(`cast:${castName.trim().replace(/\s+/g, '-')} `);
-          setIsUniversalSearchOpen(true);
+          const filterStr = `cast:${castName.trim().replace(/\s+/g, '-')} `;
+          if (isAndroid || isTvMode) {
+            setContextualSearch({ open: true, query: filterStr });
+          } else {
+            setUniversalSearchQuery(filterStr);
+            setIsUniversalSearchOpen(true);
+          }
         }}
         onSearchFilter={filterQuery => {
-          setUniversalSearchQuery(filterQuery.endsWith(' ') ? filterQuery : `${filterQuery} `);
-          setIsUniversalSearchOpen(true);
+          const filterStr = filterQuery.endsWith(' ') ? filterQuery : `${filterQuery} `;
+          if (isAndroid || isTvMode) {
+            setContextualSearch({ open: true, query: filterStr });
+          } else {
+            setUniversalSearchQuery(filterStr);
+            setIsUniversalSearchOpen(true);
+          }
         }}
         onAccentColorChange={setSelectedAccentColor}
         accentColorOverride={selectedAccentColor}
@@ -1298,11 +1416,33 @@ export function App() {
     handleSelectMedia(media);
   };
 
+  const renderSearchView = () => (
+    <FullScreenSearchView
+      query={fullScreenSearchQuery}
+      onQueryChange={setFullScreenSearchQuery}
+      onSelectMedia={handleSelectMedia}
+      onShrinkToModal={handleShrinkSearchToModal}
+      onOpenIntegrations={handleOpenIntegrations}
+      isCollapsed={isCollapsed}
+      expandOriginRect={searchExpandOriginRect}
+      onExpandAnimationDone={() => setSearchExpandOriginRect(null)}
+      scrollContainerRef={searchScrollRef}
+    />
+  );
+
   const hasUnderlyingGrid = Boolean(
     selectedMedia && ['movies', 'tv', 'games'].includes(activeTab)
   );
   const hasUnderlyingHome = Boolean(selectedMedia && activeTab === 'home');
+  const hasUnderlyingSearch = Boolean(selectedMedia && activeTab === 'search');
   const isGridTab = ['movies', 'tv', 'games'].includes(activeTab);
+
+  const swipeLabelMap: Record<string, string> = {
+    home: 'Home',
+    movies: 'Movies',
+    tv: 'TV Shows',
+    games: 'Games',
+  };
 
   return (
     <div className="flex h-screen bg-[#0c0d10] text-gray-100 font-sans overflow-hidden">
@@ -1324,9 +1464,14 @@ export function App() {
         setIsCollapsed={setIsCollapsed}
         accentColor={pageAccentColor}
         onOpenUniversalSearch={() => {
-          pushFocusSnapshot();
-          setIsUniversalSearchOpen(true);
+          if (isAndroid || isTvMode || isMobileViewport) {
+            handleSelectTab('search');
+          } else {
+            pushFocusSnapshot();
+            setIsUniversalSearchOpen(true);
+          }
         }}
+        onMobileDrawerOpenChange={setIsMobilePillExpanded}
       />
 
       {/* Main View Area */}
@@ -1335,7 +1480,7 @@ export function App() {
         className={`relative isolate flex-1 ${
           activeTab === 'home' ? 'transition-none' : 'transition-colors duration-350'
         } ${
-          isGridTab || activeTab === 'home' ? 'overflow-hidden' : 'overflow-y-auto'
+          isGridTab || activeTab === 'home' || activeTab === 'search' ? 'overflow-hidden' : 'overflow-y-auto'
         }`}
         style={{
           backgroundColor: activeTab === 'home'
@@ -1369,10 +1514,34 @@ export function App() {
           >
             {renderHomeView()}
           </div>
+        ) : activeTab === 'search' ? (
+          <div
+            ref={searchScrollRef}
+            aria-hidden={hasUnderlyingSearch || undefined}
+            className="absolute inset-0 z-0 overflow-y-auto"
+            style={{
+              scrollbarGutter: 'stable',
+              pointerEvents: isDetailTransitioning || hasUnderlyingSearch ? 'none' : undefined,
+              visibility: hasUnderlyingSearch && !isDetailTransitioning ? 'hidden' : undefined
+            }}
+          >
+            {renderSearchView()}
+          </div>
         ) : (
           <div className="relative z-0">{renderActiveView()}</div>
         )}
-        {(hasUnderlyingGrid || hasUnderlyingHome) && (
+        {swipeIndicator.targetTab && (
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none fixed top-1/2 -translate-y-1/2 z-30 rounded-full border border-white/15 bg-[#111319]/85 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xl backdrop-blur-xl transition-opacity ${
+              swipeIndicator.direction === 1 ? 'right-3' : 'left-3'
+            }`}
+            style={{ opacity: Math.max(0.35, swipeIndicator.progress) }}
+          >
+            {swipeLabelMap[swipeIndicator.targetTab]}
+          </div>
+        )}
+        {(hasUnderlyingGrid || hasUnderlyingHome || hasUnderlyingSearch) && (
           <div
             ref={detailContainerRef}
             className="absolute inset-0 z-10 overflow-hidden"
@@ -1447,13 +1616,47 @@ export function App() {
           </div>
         )}
       </main>
+      {contextualSearch.open && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Search library"
+          className="fixed inset-0 z-[95] overflow-y-auto bg-[#0c0d10]"
+        >
+          <FullScreenSearchView
+            query={contextualSearch.query}
+            onQueryChange={next => setContextualSearch(prev => ({ ...prev, query: next }))}
+            showBackButton
+            onClose={() => setContextualSearch(prev => ({ ...prev, open: false }))}
+            onOpenIntegrations={() => {
+              setContextualSearch({ open: false, query: '' });
+              handleOpenIntegrations();
+            }}
+            onSelectMedia={(media, rect, opts) => {
+              setContextualSearch(prev => ({ ...prev, open: false }));
+              handleSelectMedia(media, rect, opts);
+            }}
+          />
+        </div>
+      )}
       <UniversalSearchOverlay
         isOpen={isUniversalSearchOpen}
         initialQuery={universalSearchQuery}
+        shrinkOriginRect={searchShrinkOriginRect}
+        onShrinkAnimationDone={() => setSearchShrinkOriginRect(null)}
         onClose={() => {
           setIsUniversalSearchOpen(false);
           setUniversalSearchQuery('');
+          setSearchShrinkOriginRect(null);
           requestAnimationFrame(() => popFocusSnapshot());
+        }}
+        onExpandToFullScreen={(currentQuery, originRect) => {
+          setIsUniversalSearchOpen(false);
+          setUniversalSearchQuery('');
+          setSearchShrinkOriginRect(null);
+          setFullScreenSearchQuery(currentQuery);
+          setSearchExpandOriginRect(originRect);
+          handleSelectTab('search');
         }}
         onOpenMedia={handleUniversalSearchOpenMedia}
       />

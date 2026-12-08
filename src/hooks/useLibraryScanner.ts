@@ -9,7 +9,8 @@ export function useLibraryScanner() {
   const [scanError, setScanError] = useState<string | null>(null);
 
   const scanFolder = async (folderPath: string, mediaType: MediaType) => {
-    if (!folderPath.trim()) {
+    const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+    if (!folderPath.trim() && !isAndroid) {
       setScanError('Enter a folder path before scanning.');
       return;
     }

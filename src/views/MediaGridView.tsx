@@ -10,6 +10,7 @@ import { getLastWatchedEpisodeArtwork } from '../helper/episodeProgress';
 import { classifyMediaSearchMatch, matchesMediaTextFilter, MediaSearchMatch, parseMediaTextFilter, resolveCompanyLogo } from '../services/MediaTextFilter';
 import { HighlightedFilterInput } from '../components/HighlightedFilterInput';
 import { getMediaCardMaxWidth, getMediaCardWidth, getPortraitGridColumnCount } from '../helper/mediaCardSizing';
+import { useIsVirtualKeyboardOpen, useMobileBackHandler } from '../helper/mobileBackStack';
 import { useTvMode } from '../tv/TvModeContext';
 import { useTvBackHandler } from '../tv/useTvNavigation';
 import { TvSelectModal } from '../components/TvSelectModal';
@@ -161,6 +162,7 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
 }) => {
   const { isTvMode } = useTvMode();
   const { isDesktop, pagePadding } = useSidebarPadding(isCollapsed);
+  const isVirtualKeyboardOpen = useIsVirtualKeyboardOpen();
 
   const mediaGridRef = useRef<HTMLDivElement>(null);
   const [mediaGridWidth, setMediaGridWidth] = useState(0);
@@ -226,15 +228,17 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
 
   const refreshList = async () => {
     try {
-      const [media, allLocalFiles, loadedCompanyLogos] = await Promise.all([
+      const [media, allLocalFiles, loadedCompanyLogos, allHistory] = await Promise.all([
         dbService.getAllMedia(),
         dbService.getAllLocalFiles(),
-        dbService.getCompanyLogos()
+        dbService.getCompanyLogos(),
+        dbService.getAllHistory()
       ]);
-      const [states, histories] = await Promise.all([
-        Promise.all(media.map(item => dbService.getMediaState(item.id))),
-        Promise.all(media.map(item => dbService.getHistoryForMedia(item.id)))
-      ]);
+      const historyMap: Record<string, MediaHistory[]> = {};
+      for (const h of allHistory) {
+        if (!historyMap[h.media_id]) historyMap[h.media_id] = [];
+        historyMap[h.media_id].push(h);
+      }
       const localMap: Record<string, Array<{ exists: boolean }>> = {};
       for (const file of allLocalFiles) {
         if (!file.media_id) continue;
@@ -247,15 +251,22 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
         setRemoteAvailableIds(ids);
       }).catch(() => {});
       setCompanyLogos(loadedCompanyLogos);
-      setStateByMediaId(Object.fromEntries(states.map(state => [state.media_id, state])));
-      setScoreByMediaId(Object.fromEntries(media.map((item, index) => [item.id, histories[index][0]?.score])));
-      setHistoryByMediaId(Object.fromEntries(media.map((item, index) => [item.id, histories[index]])));
-      setLandscapeImageByMediaId(Object.fromEntries(media.map((item, index) => [
-        item.id,
-        item.type === 'TV Series'
-          ? getLastWatchedEpisodeArtwork(item, histories[index]).still || item.backdrop
-          : item.backdrop
-      ])));
+      setStateByMediaId(
+        Object.fromEntries(
+          media.map(item => [item.id, dbService.deriveMediaState(item.id, historyMap[item.id] || [])])
+        )
+      );
+      setScoreByMediaId(Object.fromEntries(media.map(item => [item.id, historyMap[item.id]?.[0]?.score])));
+      setHistoryByMediaId(Object.fromEntries(media.map(item => [item.id, historyMap[item.id] || []])));
+      setLandscapeImageByMediaId(Object.fromEntries(media.map(item => {
+        const itemHist = historyMap[item.id] || [];
+        return [
+          item.id,
+          item.type === 'TV Series'
+            ? getLastWatchedEpisodeArtwork(item, itemHist).still || item.backdrop
+            : item.backdrop
+        ];
+      })));
     } finally {
       setIsLoading(false);
     }
@@ -350,18 +361,10 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
       });
   }, [gridPreferences]);
 
-  useEffect(() => {
-    const handleCloseSheets = (e: CustomEvent) => {
-      if (isAdvancedFiltersOpen) {
-        setIsAdvancedFiltersOpen(false);
-        e.preventDefault();
-      }
-    };
-    window.addEventListener('close-mobile-sheets' as any, handleCloseSheets);
-    return () => {
-      window.removeEventListener('close-mobile-sheets' as any, handleCloseSheets);
-    };
-  }, [isAdvancedFiltersOpen]);
+  useMobileBackHandler(isAdvancedFiltersOpen && !isTvMode, () => {
+    setIsAdvancedFiltersOpen(false);
+    return true;
+  });
 
   useEffect(() => {
     if (!isAdvancedFiltersOpen) return;
@@ -381,79 +384,98 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
     };
   }, [isAdvancedFiltersOpen]);
 
-  // Catch over-swipe/pull down at the top of the viewport to focus search
+  // Catch over-swipe/pull down at the top of the grid container to focus search
 useEffect(() => {
-  if (isDetailsOpen || isAddModalOpen || isAdvancedFiltersOpen) return;
+  const scrollContainer = scrollContainerRef.current;
+  if (!scrollContainer || isTvMode || isDetailsOpen || isAddModalOpen || isAdvancedFiltersOpen) return;
+  let touchStartX = 0;
   let touchStartY = 0;
   let maxPullReached = 0;
-  const SWIPE_TRIGGER_THRESHOLD = 120; // Pixels pulled before triggering focus
-  const RESISTANCE_FACTOR = 0.4;       // 1:1 tracking scaled down uniformly for comfortable drag feedback
+  let verticalLocked = false;
+  let aborted = false;
+  const SWIPE_TRIGGER_THRESHOLD = 120;
+  const RESISTANCE_FACTOR = 0.4;
 
   const handleTouchStart = (e: TouchEvent) => {
-    // Check if the user is at the absolute top of the page scroll
-    if (window.scrollY === 0) {
+    if (e.touches.length !== 1) return;
+    if (scrollContainer.scrollTop <= 0) {
+      touchStartX = e.touches[0].clientX;
       touchStartY = e.touches[0].clientY;
       maxPullReached = 0;
+      verticalLocked = false;
+      aborted = false;
     } else {
       touchStartY = 0;
+      aborted = true;
     }
   };
 
   const handleTouchMove = (e: TouchEvent) => {
-    if (touchStartY === 0) return;
+    if (aborted || touchStartY === 0 || e.touches.length !== 1) return;
+    if (scrollContainer.dataset.swipeAxis === 'x') {
+      aborted = true;
+      setPullOffset(0);
+      crossedThresholdRef.current = false;
+      return;
+    }
 
     const currentY = e.touches[0].clientY;
-    const rawPullDistance  = currentY - touchStartY;
+    const currentX = e.touches[0].clientX;
+    const rawPullDistance = currentY - touchStartY;
+    const deltaX = Math.abs(currentX - touchStartX);
 
-   if (rawPullDistance > 0) {
+    if (!verticalLocked) {
+      if (deltaX > 12 && deltaX >= rawPullDistance) {
+        aborted = true;
+        return;
+      }
+      if (rawPullDistance > 12 && rawPullDistance > deltaX * 1.5) {
+        verticalLocked = true;
+      } else {
+        return;
+      }
+    }
+
+    if (rawPullDistance > 0) {
       let elasticOffset = rawPullDistance * RESISTANCE_FACTOR;
       setPullOffset(elasticOffset);
       if (elasticOffset > maxPullReached) {
         maxPullReached = elasticOffset;
       } else {
-        // As you move back up, it scales back down immediately at the exact same speed
         elasticOffset = Math.max(0, maxPullReached - (maxPullReached - elasticOffset));
       }
-      // Trigger focus if pulled past the action barrier
-      if (elasticOffset > SWIPE_TRIGGER_THRESHOLD) {
-        // searchInputRef.current?.focus();
-        crossedThresholdRef.current = true;
-      }
-      else
-      {
-        crossedThresholdRef.current = false;
-      }
-    } else if (rawPullDistance <= 0) {
+      crossedThresholdRef.current = elasticOffset > SWIPE_TRIGGER_THRESHOLD;
+    } else {
       searchInputRef.current?.blur();
       setPullOffset(0);
-      if(rawPullDistance < SWIPE_TRIGGER_THRESHOLD)
-      {
-        crossedThresholdRef.current = false;
-      }
+      crossedThresholdRef.current = false;
     }
   };
-  
+
   const handleTouchEnd = () => {
-    if (crossedThresholdRef.current) {
+    if (verticalLocked && crossedThresholdRef.current) {
       searchInputRef.current?.focus();
     }
-    // Smoothly snap the grid container back to its original layout position
     setPullOffset(0);
     crossedThresholdRef.current = false;
     touchStartY = 0;
     maxPullReached = 0;
+    verticalLocked = false;
+    aborted = false;
   };
 
-  window.addEventListener('touchstart', handleTouchStart, { passive: true });
-  window.addEventListener('touchmove', handleTouchMove, { passive: true });
-  window.addEventListener('touchend', handleTouchEnd, { passive: true });
+  scrollContainer.addEventListener('touchstart', handleTouchStart, { passive: true });
+  scrollContainer.addEventListener('touchmove', handleTouchMove, { passive: true });
+  scrollContainer.addEventListener('touchend', handleTouchEnd, { passive: true });
+  scrollContainer.addEventListener('touchcancel', handleTouchEnd, { passive: true });
 
   return () => {
-    window.removeEventListener('touchstart', handleTouchStart);
-    window.removeEventListener('touchmove', handleTouchMove);
-    window.removeEventListener('touchend', handleTouchEnd);
+    scrollContainer.removeEventListener('touchstart', handleTouchStart);
+    scrollContainer.removeEventListener('touchmove', handleTouchMove);
+    scrollContainer.removeEventListener('touchend', handleTouchEnd);
+    scrollContainer.removeEventListener('touchcancel', handleTouchEnd);
   };
-}, [isDetailsOpen, isAddModalOpen, isAdvancedFiltersOpen]);
+}, [scrollContainerRef, isTvMode, isDetailsOpen, isAddModalOpen, isAdvancedFiltersOpen]);
 
 
 
@@ -942,7 +964,7 @@ useEffect(() => {
   return (
     <div
       data-focus-zone="grid"
-      className="p-4 sm:p-6 md:p-8 pb-24 md:pb-8 space-y-4 mx-auto max-w-none transition-all duration-300"
+      className="p-4 sm:p-6 md:p-8 pb-28 sidebar:pb-8 space-y-4 mx-auto max-w-none transition-all duration-300"
       style={{
         paddingLeft: pagePadding,
         paddingRight: isTvMode ? 'var(--tv-safe-x, 40px)' : undefined,
@@ -970,7 +992,7 @@ useEffect(() => {
         )}
       </div>
 
-      {(onAddNewMedia || typeFilter) && !isDesktop && !isTvMode && (
+      {(onAddNewMedia || typeFilter) && !isDesktop && !isTvMode && !isVirtualKeyboardOpen && !isAdvancedFiltersOpen && (
         <button
           type="button"
           onClick={() => {
@@ -979,7 +1001,7 @@ useEffect(() => {
           }}
           aria-label="Add Entry"
           title="Add Entry"
-          className="fixed bottom-[calc(5.25rem+var(--sab,0px))] right-4 z-30 flex h-12 w-12 items-center justify-center rounded-full border border-[#E27D12]/40 bg-[#E27D12] text-white shadow-lg shadow-black/40 transition-colors hover:bg-[#f08a1b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E27D12] cursor-pointer touch-target"
+          className="fixed bottom-[calc(5.75rem+var(--sab,0px))] right-[calc(1rem+var(--sar,0px))] z-30 flex h-12 w-12 items-center justify-center rounded-full border border-[#E27D12]/40 bg-[#E27D12] text-white shadow-lg shadow-black/40 transition-colors hover:bg-[#f08a1b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E27D12] cursor-pointer touch-target"
         >
           <Plus className="h-5 w-5" />
         </button>
@@ -1045,10 +1067,10 @@ useEffect(() => {
                 />
                 <div
                   role="dialog"
-                  aria-modal={isTvMode ? 'true' : undefined}
+                  aria-modal="true"
                   data-focus-zone={isTvMode ? 'modal' : undefined}
-                  aria-label="Filters and organization"
-                  className="fixed inset-x-0 bottom-0 z-50 max-h-[85dvh] overflow-y-auto rounded-t-2xl border-t border-white/10 bg-[#161822]/95 p-5 pb-[calc(4.5rem+var(--sab,0px))] shadow-2xl shadow-black/50 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:bottom-auto sm:mt-2 sm:max-h-[min(70vh,34rem)] sm:w-[min(38rem,calc(100vw-2rem))] sm:rounded-lg sm:border sm:border-[#343744] sm:bg-[#191a20] sm:p-4"
+                  aria-label="Filters"
+                  className="fixed inset-x-0 bottom-0 z-50 max-h-[85dvh] overflow-y-auto rounded-t-2xl border-t border-white/10 bg-[#161822]/95 p-5 pb-[calc(6rem+var(--sab,0px))] shadow-2xl shadow-black/50 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:bottom-auto sm:mt-2 sm:max-h-[min(70vh,34rem)] sm:w-[min(38rem,calc(100vw-2rem))] sm:rounded-lg sm:border sm:border-[#343744] sm:bg-[#191a20] sm:p-4"
                   style={{
                     backdropFilter: 'blur(40px) saturate(180%)',
                     WebkitBackdropFilter: 'blur(40px) saturate(180%)'
@@ -1057,8 +1079,7 @@ useEffect(() => {
                 <div className="mx-auto mb-3 h-1 w-9 rounded-full bg-white/20 sm:hidden" />
                 <div className="mb-3 flex items-center justify-between">
                   <div>
-                    <h2 className="text-sm font-semibold text-white sm:hidden">Filters &amp; organize</h2>
-                    <h2 className="hidden text-sm font-semibold text-white sm:block">Filters</h2>
+                    <h2 className="text-sm font-semibold text-white">Filters</h2>
                     <p className="mt-0.5 text-xs text-gray-500">Refine your library view.</p>
                   </div>
                   <button
@@ -1184,68 +1205,13 @@ useEffect(() => {
                     Reset all filters
                   </button>
                 </div>
-                <div className="mt-2 border-t border-white/5 pt-3 sm:hidden">
-                  <div className="mb-2 flex items-center">
-                    <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-gray-500">Organize</p>
-                    <CardDisplayMenu
-                      orientation={typeFilter ? cardOrientation : undefined}
-                      onOrientationChange={typeFilter ? orientation => setOrientationByType(current => ({ ...current, [typeFilter]: orientation })) : undefined}
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <label className="space-y-1 text-xs text-gray-400">
-                      <span className="block">Sort by</span>
-                      <select
-                        aria-label="Sort by"
-                        value={gridPreferences.sortBy}
-                        onChange={event => updateGridPreferences(current => ({ ...current, sortBy: event.target.value as MediaGridSortField }))}
-                        className="w-full rounded-md border border-[#30323a] bg-[#111217] px-2.5 py-2 text-sm text-gray-200 focus:border-[#E27D12] focus:outline-none"
-                      >
-                        {SORT_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-                      </select>
-                    </label>
-                    <label className="space-y-1 text-xs text-gray-400">
-                      <span className="block">Group by</span>
-                      <select
-                        aria-label="Group by"
-                        value={gridPreferences.groupBy}
-                        onChange={event => updateGridPreferences(current => ({ ...current, groupBy: event.target.value as MediaGridGroupField }))}
-                        className="w-full rounded-md border border-[#30323a] bg-[#111217] px-2.5 py-2 text-sm text-gray-200 focus:border-[#E27D12] focus:outline-none"
-                      >
-                        {GROUP_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-                      </select>
-                    </label>
-                  </div>
-                  <div className="mt-3 flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => updateGridPreferences(current => ({ ...current, sortDescending: !current.sortDescending }))}
-                      aria-label={`Reverse sort order, currently ${gridPreferences.sortDescending ? 'descending' : 'ascending'}`}
-                      className="flex flex-1 items-center justify-center gap-2 rounded-md border border-[#30323a] bg-[#111217] px-3 py-2 text-sm text-gray-200"
-                    >
-                      <ArrowDownUp className="h-4 w-4 text-[#E27D12]" />
-                      {gridPreferences.sortDescending ? 'Descending' : 'Ascending'}
-                    </button>
-                    {gridPreferences.groupBy !== 'none' && (
-                      <button
-                        type="button"
-                        onClick={() => updateGridPreferences(current => ({ ...current, groupDescending: !current.groupDescending }))}
-                        aria-label={`Reverse group order, currently ${gridPreferences.groupDescending ? 'descending' : 'ascending'}`}
-                        className="flex flex-1 items-center justify-center gap-2 rounded-md border border-[#30323a] bg-[#111217] px-3 py-2 text-sm text-gray-200"
-                      >
-                        <ArrowDownUp className="h-4 w-4 text-[#E27D12]" />
-                        {gridPreferences.groupDescending ? 'Groups ↓' : 'Groups ↑'}
-                      </button>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setIsAdvancedFiltersOpen(false)}
-                    className="mt-3 w-full rounded-md bg-[#E27D12] px-3 py-2.5 text-sm font-semibold text-white hover:bg-[#f08a1b]"
-                  >
-                    Done
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsAdvancedFiltersOpen(false)}
+                  className="mt-3 w-full rounded-md bg-[#E27D12] px-3 py-2.5 text-sm font-semibold text-white hover:bg-[#f08a1b] sm:hidden"
+                >
+                  Done
+                </button>
                 </div>
               </>
             )}
@@ -1262,6 +1228,61 @@ useEffect(() => {
             </button>
           )}
         </div>
+
+        {/* Compact Mobile Organize Bar (Sort, Group, Orientation) */}
+        {!isTvMode && (
+          <div
+            data-no-tab-swipe="true"
+            className="mt-2 flex items-center gap-2 overflow-x-auto scrollbar-hide pb-0.5 sm:hidden"
+          >
+            <select
+              aria-label="Sort by"
+              value={gridPreferences.sortBy}
+              onChange={event => updateGridPreferences(current => ({ ...current, sortBy: event.target.value as MediaGridSortField }))}
+              className="shrink-0 rounded-full border border-[#30323a] bg-[#191a20] px-3 py-1.5 !text-xs font-medium text-gray-200 focus:border-[#E27D12] focus:outline-none"
+            >
+              {SORT_OPTIONS.map(option => <option key={option.value} value={option.value}>Sort: {option.label}</option>)}
+            </select>
+            <button
+              type="button"
+              onClick={() => updateGridPreferences(current => ({ ...current, sortDescending: !current.sortDescending }))}
+              aria-label={`Reverse sort order, currently ${gridPreferences.sortDescending ? 'descending' : 'ascending'}`}
+              className="flex shrink-0 items-center gap-1 rounded-full border border-[#30323a] bg-[#191a20] px-3 py-1.5 text-xs font-medium text-gray-200 cursor-pointer"
+            >
+              <ArrowDownUp className="h-3.5 w-3.5 text-[#E27D12]" />
+              <span>{gridPreferences.sortDescending ? 'Desc' : 'Asc'}</span>
+            </button>
+            <select
+              aria-label="Group by"
+              value={gridPreferences.groupBy}
+              onChange={event => updateGridPreferences(current => ({ ...current, groupBy: event.target.value as MediaGridGroupField }))}
+              className="shrink-0 rounded-full border border-[#30323a] bg-[#191a20] px-3 py-1.5 !text-xs font-medium text-gray-200 focus:border-[#E27D12] focus:outline-none"
+            >
+              {GROUP_OPTIONS.map(option => <option key={option.value} value={option.value}>Group: {option.label}</option>)}
+            </select>
+            {gridPreferences.groupBy !== 'none' && (
+              <button
+                type="button"
+                onClick={() => updateGridPreferences(current => ({ ...current, groupDescending: !current.groupDescending }))}
+                aria-label={`Reverse group order, currently ${gridPreferences.groupDescending ? 'descending' : 'ascending'}`}
+                className="flex shrink-0 items-center gap-1 rounded-full border border-[#30323a] bg-[#191a20] px-3 py-1.5 text-xs font-medium text-gray-200 cursor-pointer"
+              >
+                <ArrowDownUp className="h-3.5 w-3.5 text-[#E27D12]" />
+                <span>{gridPreferences.groupDescending ? 'Groups ↓' : 'Groups ↑'}</span>
+              </button>
+            )}
+            {typeFilter && (
+              <button
+                type="button"
+                onClick={() => setOrientationByType(current => ({ ...current, [typeFilter]: cardOrientation === 'landscape' ? 'portrait' : 'landscape' }))}
+                aria-label={`Card orientation: ${cardOrientation}`}
+                className="shrink-0 rounded-full border border-[#30323a] bg-[#191a20] px-3 py-1.5 text-xs font-medium text-gray-200 cursor-pointer"
+              >
+                {cardOrientation === 'landscape' ? 'Landscape' : 'Portrait'}
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="hidden flex-wrap items-center gap-2 border-t border-white/5 pt-2 sm:flex">
           <span className="mr-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-gray-500">Organize</span>
@@ -1371,13 +1392,13 @@ useEffect(() => {
         <p role="status" className="text-xs text-[#E27D12]">{orientationPreferenceError}</p>
       )}
 
-      {showBackToTop && (
+      {showBackToTop && !isVirtualKeyboardOpen && !isAdvancedFiltersOpen && (
         <button
           type="button"
           onClick={() => scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' })}
           aria-label="Back to top"
           title="Back to top"
-          className="fixed bottom-[calc(9rem+var(--sab,0px))] right-4 z-30 flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-[#191a20]/70 text-white/80 opacity-80 shadow-lg shadow-black/30 backdrop-blur-md transition-opacity hover:bg-[#191a20]/90 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E27D12] sidebar:bottom-6"
+          className="fixed bottom-[calc(5.75rem+var(--sab,0px))] left-[calc(1rem+var(--sal,0px))] z-30 flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-[#191a20]/80 text-white/80 opacity-85 shadow-lg shadow-black/30 backdrop-blur-md transition-opacity hover:bg-[#191a20]/95 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E27D12] sidebar:left-auto sidebar:right-6 sidebar:bottom-6 cursor-pointer"
         >
           <ChevronUp className="h-4 w-4" />
         </button>
