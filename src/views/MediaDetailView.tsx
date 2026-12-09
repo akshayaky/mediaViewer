@@ -70,6 +70,17 @@ import {
 
 const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
 
+function resizeTmdbArtwork(source: string, size: 'w185' | 'w300' | 'w1280') {
+  return source.replace(/^(https:\/\/image\.tmdb\.org\/t\/p\/)(?:w\d+|h\d+|original)\//i, `$1${size}/`);
+}
+
+function setBackdropAspectRatio(event: React.SyntheticEvent<HTMLImageElement>) {
+  const image = event.currentTarget;
+  if (image.naturalHeight > 0) {
+    image.style.setProperty('--mdv-artwork-ratio', String(image.naturalWidth / image.naturalHeight));
+  }
+}
+
 // ============================================================================
 // PHONE BACKDROP SCROLL & ZOOM CONFIGURATION (Easily editable)
 // ============================================================================
@@ -86,8 +97,6 @@ export const PHONE_BACKDROP_CONFIG = {
   MAX_PULL_ZOOM: 1.35,
   /** Sensitivity of pull-to-zoom (higher = faster zoom per pixel of pull) */
   PULL_ZOOM_SENSITIVITY: 0.0025,
-  /** Spring-back animation duration (in ms) when pull-zoom is released */
-  SPRING_BACK_DURATION_MS: 300,
 } as const;
 
 interface MediaDetailViewProps {
@@ -217,6 +226,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   } | null>(null);
   const resumeBackdropImgRef = useRef<HTMLImageElement>(null);
   const logoImgRef = useRef<HTMLImageElement>(null);
+  const compactLogoRef = useRef<HTMLImageElement>(null);
+  const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
   const handledAutoPlayKey = useRef<string | null>(null);
   const [returningLogoMorph, setReturningLogoMorph] = useState<{
     src: string;
@@ -243,7 +254,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   }, [activePlayerSession]);
 
   const getLogoSourceRect = useCallback(() => {
-    const rawRect = logoImgRef.current?.getBoundingClientRect();
+    const compactLogo = compactLogoRef.current;
+    const compactTitle = compactLogo?.parentElement;
+    const logo = compactTitle && Number(getComputedStyle(compactTitle).opacity) >= 0.5
+      ? compactLogo
+      : logoImgRef.current;
+    const rawRect = logo?.getBoundingClientRect();
     return rawRect && rawRect.width > 0 && rawRect.height > 0
       ? { left: rawRect.left, top: rawRect.top, width: rawRect.width, height: rawRect.height }
       : null;
@@ -354,6 +370,11 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const playButtonRowRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
+  const backdropOverlayRef = useRef<HTMLDivElement>(null);
+  const heroContentRef = useRef<HTMLDivElement>(null);
+  const heroTitleRef = useRef<HTMLHeadingElement>(null);
+  const compactTitleRef = useRef<HTMLDivElement>(null);
+  const useAndroidHeader = isAndroid && !isTvMode;
 
   const lastWatchedEpisodeArtwork = getLastWatchedEpisodeArtwork(currentMedia, historyList);
 
@@ -517,6 +538,21 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     artwork.poster
   ].filter((source): source is string => Boolean(source));
   const artworkSource = artworkCandidates.find(source => !failedBackdropSources.includes(source));
+  const isBackdrop = [customBackdrop, artwork.backdrop].some(source =>
+    !!source && getHighQualityBackdropUrl(source) === artworkSource
+  );
+  const mobileBackdropSource = useAndroidHeader && isBackdrop && artworkSource
+    ? resizeTmdbArtwork(artworkSource, 'w1280')
+    : undefined;
+  const backdropImageSource = mobileBackdropSource && !failedBackdropSources.includes(mobileBackdropSource)
+    ? mobileBackdropSource : artworkSource;
+  const isPoster = artworkSource === artwork.poster ||
+    artworkSource === getHighQualityBackdropUrl(lastWatchedEpisodeArtwork.seasonPoster);
+  const isEpisodeStill = artworkSource === getHighQualityBackdropUrl(lastWatchedEpisodeArtwork.still);
+  const accentImageSource = useAndroidHeader && artworkSource
+    ? (isPoster ? resizeTmdbArtwork(artworkSource, 'w185')
+      : isBackdrop || isEpisodeStill ? resizeTmdbArtwork(artworkSource, 'w300') : artworkSource)
+    : artworkSource;
 
   useEffect(() => {
     const needsMetadataRefresh = currentMedia.metadata_source === 'Notion Import'
@@ -549,7 +585,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     setCalculatedAccent({ src: artworkSource, color });
     onAccentColorChange?.(color);
 
-    //if (initialMedia.accent_color) return;
+    if (color === currentMedia.accent_color) return;
 
     try {
       void dbService.saveMedia({
@@ -870,7 +906,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     } else {
       const frame = startFromBeginning ? null : (hoverResumeFrame || getCachedVideoFrame(target.file.path, target.position));
       const rawRect = (!fillVideoToScreen && frame)
-        ? (resumeBackdropImgRef.current?.getBoundingClientRect() || backdropRef.current?.getBoundingClientRect() || null)
+        ? (backdropRef.current?.hasAttribute('data-native-backdrop-scroll')
+          ? backdropOverlayRef.current?.getBoundingClientRect() || null
+          : resumeBackdropImgRef.current?.getBoundingClientRect() || backdropRef.current?.getBoundingClientRect() || null)
         : null;
       const previewSourceRect = rawRect && rawRect.width > 0 && rawRect.height > 0
         ? { left: rawRect.left, top: rawRect.top, width: rawRect.width, height: rawRect.height }
@@ -929,7 +967,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   }, [autoPlayFileId, autoPlayRemoteFile, autoPlayPosition, autoPlayOnOpen, localFiles, onAutoPlayHandled, handleTriggerPlay, getSavedPositionFor]);
 
   useEffect(() => {
-    if (isTransitioning) return;
+    if (isTransitioning || useAndroidHeader) return;
     const playButtonRow = playButtonRowRef.current;
     if (!playButtonRow) return;
 
@@ -960,220 +998,201 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       scrollContainer.removeEventListener('scroll', updateStickyState);
       window.removeEventListener('resize', updateStickyState);
     };
-  }, [isTransitioning, activeLocalFile, isAvailableLocally]);
+  }, [isTransitioning, activeLocalFile, isAvailableLocally, useAndroidHeader]);
 
-  // Phone backdrop scroll & zoom effect: reduces height until uncropped, zooms in when trying to scroll past top
-  useEffect(() => {
-    if (isTransitioning) return;
-    const backdropEl = backdropRef.current;
-    const pageEl = pageRef.current;
-    if (!backdropEl || !pageEl) return;
+  // Set up phone scrolling before paint, including during the opening animation.
+  useLayoutEffect(() => {
+    const backdrop = backdropRef.current;
+    const page = pageRef.current;
+    if (!backdrop || !page || isTvMode) return;
 
-    let scrollContainer: HTMLElement | null = pageEl.parentElement;
+    let scrollContainer = page.parentElement;
     while (scrollContainer && scrollContainer !== document.body) {
-      const overflowY = window.getComputedStyle(scrollContainer).overflowY;
+      const { overflowY } = getComputedStyle(scrollContainer);
       if (overflowY === 'auto' || overflowY === 'scroll') break;
       scrollContainer = scrollContainer.parentElement;
     }
     if (!scrollContainer || scrollContainer === document.body) return;
+    const scroll = scrollContainer;
+    const nativeBackdropScroll = CSS.supports('animation-timeline', 'scroll(nearest block)') &&
+      CSS.supports('animation-range', '0px 1px');
 
-    let touchStartY = 0;
-    let isTouchingAtTop = false;
-    let currentPullDistance = 0;
-    let wheelPullDistance = 0;
-    let wheelSpringTimeout: ReturnType<typeof setTimeout> | null = null;
-    let lastAppliedScrollTop = -1;
-    let lastAppliedPull = -1;
+    const heroContent = heroContentRef.current;
+    const heroTitle = heroTitleRef.current;
+    const compactTitle = compactTitleRef.current;
+    const titleFadeDistance = 96;
+    let phoneBackdrop = false;
+    let minHeight = 0;
+    let collapseEnd = 0;
+    let touchStartY: number | null = null;
+    let pullDistance = 0;
+    let wheelTimeout: ReturnType<typeof setTimeout> | undefined;
+    let frame = 0;
+    let lastHeight = -1;
+    let lastPull = -1;
+    let lastProgress = -1;
 
-    const getBackdropImages = () =>
-      backdropEl.querySelectorAll<HTMLElement>('.mdv-backdrop-img');
+    const update = () => {
+      frame = 0;
+      const scrollTop = Math.max(0, scroll.scrollTop);
 
-    const getScrollContentElements = () =>
-      Array.from(pageEl.children).filter(
-        (el): el is HTMLElement =>
-          el instanceof HTMLElement &&
-          !el.classList.contains('mdv-backdrop') &&
-          !el.classList.contains('mdv-header')
-      );
-
-    const applyBackdropState = (scrollTop: number, pullDistance = 0) => {
-      const isPhone = !isTvMode && window.innerWidth < PHONE_BACKDROP_CONFIG.PHONE_BREAKPOINT;
-
-      if (!isPhone) {
-        backdropEl.style.height = '';
-        backdropEl.style.marginBottom = '';
-        backdropEl.style.transition = '';
-        getBackdropImages().forEach(img => {
-          img.style.transform = '';
-          img.style.transition = '';
-        });
-        getScrollContentElements().forEach(el => {
-          el.style.transform = '';
-          el.style.transition = '';
-        });
-        return;
+      if (phoneBackdrop) {
+        if (scrollTop > 1 && pullDistance) {
+          touchStartY = null;
+          clearTimeout(wheelTimeout);
+          pullDistance = 0;
+        }
+        const height = Math.max(minHeight, PHONE_BACKDROP_CONFIG.INITIAL_HEIGHT -
+          scrollTop * PHONE_BACKDROP_CONFIG.SCROLL_SHRINK_RATE);
+        const pull = scrollTop <= 1 ? pullDistance : 0;
+        if (!nativeBackdropScroll && height !== lastHeight) {
+          backdrop.style.height = `${height}px`;
+          lastHeight = height;
+        }
+        if (pull !== lastPull) {
+          const zoom = Math.min(PHONE_BACKDROP_CONFIG.MAX_PULL_ZOOM,
+            1 + pull * PHONE_BACKDROP_CONFIG.PULL_ZOOM_SENSITIVITY);
+          backdrop.style.setProperty('--mdv-backdrop-zoom', String(zoom));
+          page.style.setProperty('--mdv-pull-offset', `${Math.min(isAndroid ? 80 : 120, pull * 0.45)}px`);
+          lastPull = pull;
+        }
       }
 
-      const viewportWidth = scrollContainer.clientWidth || window.innerWidth;
-      const uncroppedHeight = viewportWidth / PHONE_BACKDROP_CONFIG.TARGET_ASPECT_RATIO;
-
-      // When scrolling down, reduce height smoothly with scroll until uncropped
-      // Keep marginBottom equal to -height so net layout height stays 0 (no scrollTop feedback jitter)
-      if (scrollTop > 0) {
-        currentPullDistance = 0;
-        const heightReduction = scrollTop * PHONE_BACKDROP_CONFIG.SCROLL_SHRINK_RATE;
-        const targetHeight = Math.max(
-          uncroppedHeight,
-          PHONE_BACKDROP_CONFIG.INITIAL_HEIGHT - heightReduction
-        );
-        backdropEl.style.transition = 'none';
-        backdropEl.style.height = `${targetHeight}px`;
-        backdropEl.style.marginBottom = `${-targetHeight}px`;
-
-        getBackdropImages().forEach(img => {
-          img.style.transform = '';
-          img.style.transition = '';
-        });
-        getScrollContentElements().forEach(el => {
-          el.style.transform = '';
-          el.style.transition = '';
-        });
-      } else {
-        // At the top (or pulling past top): zoom backdrop image in-place without moving backdrop or header
-        const effectivePull = pullDistance > 0 ? pullDistance : Math.max(0, -scrollTop);
-        backdropEl.style.transition = 'none';
-        backdropEl.style.height = `${PHONE_BACKDROP_CONFIG.INITIAL_HEIGHT}px`;
-        backdropEl.style.marginBottom = `${-PHONE_BACKDROP_CONFIG.INITIAL_HEIGHT}px`;
-        if (effectivePull > 0) {
-          const pullOffset = Math.min(isAndroid ? 80 : 120, effectivePull * 0.45);
-          const zoom = 1 + Math.min(
-            PHONE_BACKDROP_CONFIG.MAX_PULL_ZOOM - 1,
-            effectivePull * PHONE_BACKDROP_CONFIG.PULL_ZOOM_SENSITIVITY
-          );
-          getBackdropImages().forEach(img => {
-            img.style.transition = 'none';
-            img.style.transform = `scale(${zoom})`;
-          });
-          getScrollContentElements().forEach(el => {
-            el.style.transition = 'none';
-            el.style.transform = `translate3d(0, ${pullOffset}px, 0)`;
-          });
-        } else {
-          getBackdropImages().forEach(img => {
-            img.style.transform = '';
-            img.style.transition = '';
-          });
-          getScrollContentElements().forEach(el => {
-            el.style.transform = '';
-            el.style.transition = '';
-          });
+      if (compactTitle && heroTitle) {
+        const progress = Math.min(1, Math.max(0, 1 - (collapseEnd - scrollTop) / titleFadeDistance));
+        if (progress !== lastProgress) {
+          compactTitle.style.setProperty('--mdv-title-progress', String(progress));
+          heroTitle.style.opacity = String(1 - progress);
+          lastProgress = progress;
         }
       }
     };
 
-    const resetPullSmoothly = () => {
-      currentPullDistance = 0;
-      const ease = `260ms cubic-bezier(0.22, 1, 0.36, 1)`;
-      backdropEl.style.transition = `height ${ease}, margin-bottom ${ease}`;
-      backdropEl.style.height = `${PHONE_BACKDROP_CONFIG.INITIAL_HEIGHT}px`;
-      backdropEl.style.marginBottom = `${-PHONE_BACKDROP_CONFIG.INITIAL_HEIGHT}px`;
-      getBackdropImages().forEach(img => {
-        img.style.transition = `transform ${ease}`;
-        img.style.transform = 'scale(1)';
-      });
-      getScrollContentElements().forEach(el => {
-        el.style.transition = `transform ${ease}`;
-        el.style.transform = 'translate3d(0, 0, 0)';
-      });
+    const queueUpdate = () => {
+      if (!frame && (phoneBackdrop || compactTitle)) frame = requestAnimationFrame(update);
     };
 
-    const handleScroll = () => {
-      const st = scrollContainer.scrollTop;
-      const pull = isTouchingAtTop ? currentPullDistance : 0;
-      if (st === lastAppliedScrollTop && pull === lastAppliedPull) return;
-      lastAppliedScrollTop = st;
-      lastAppliedPull = pull;
-      applyBackdropState(st, pull);
-    };
-
-    const handleTouchStart = (e: TouchEvent) => {
-      if (window.innerWidth >= PHONE_BACKDROP_CONFIG.PHONE_BREAKPOINT) return;
-      if (scrollContainer.scrollTop <= 1) {
-        touchStartY = e.touches[0].clientY;
-        isTouchingAtTop = true;
-        currentPullDistance = 0;
-      } else {
-        isTouchingAtTop = false;
-        currentPullDistance = 0;
+    const measure = () => {
+      phoneBackdrop = window.innerWidth < PHONE_BACKDROP_CONFIG.PHONE_BREAKPOINT;
+      const width = scroll.clientWidth;
+      minHeight = width / PHONE_BACKDROP_CONFIG.TARGET_ASPECT_RATIO;
+      if (nativeBackdropScroll && phoneBackdrop) {
+        const { INITIAL_HEIGHT, SCROLL_SHRINK_RATE } = PHONE_BACKDROP_CONFIG;
+        backdrop.setAttribute('data-native-backdrop-scroll', '');
+        backdrop.style.setProperty('--mdv-backdrop-end-scale', String(minHeight / INITIAL_HEIGHT));
+        backdrop.style.setProperty('--mdv-backdrop-width-ratio', String(width / INITIAL_HEIGHT));
+        backdrop.style.setProperty('--mdv-backdrop-travel', `${INITIAL_HEIGHT / SCROLL_SHRINK_RATE}px`);
       }
-    };
-
-    const handleTouchMove = (e: TouchEvent) => {
-      if (!isTouchingAtTop || window.innerWidth >= PHONE_BACKDROP_CONFIG.PHONE_BREAKPOINT) return;
-      if (scrollContainer.scrollTop <= 1) {
-        const currentY = e.touches[0].clientY;
-        const rawDeltaY = currentY - touchStartY;
-        const deltaY = isAndroid ? Math.max(0, rawDeltaY - 6) : rawDeltaY;
-        if (deltaY > 0) {
-          currentPullDistance = deltaY;
-          applyBackdropState(0, deltaY);
-        } else if (currentPullDistance > 0) {
-          currentPullDistance = 0;
-          applyBackdropState(0, 0);
-        }
-      } else {
-        isTouchingAtTop = false;
-        currentPullDistance = 0;
+      if (!phoneBackdrop && lastPull !== -1) {
+        backdrop.removeAttribute('data-native-backdrop-scroll');
+        backdrop.style.removeProperty('height');
+        backdrop.style.removeProperty('--mdv-backdrop-zoom');
+        page.style.removeProperty('--mdv-pull-offset');
+        lastHeight = lastPull = -1;
+        touchStartY = null;
+        pullDistance = 0;
       }
-    };
-
-    const handleTouchEnd = () => {
-      if (!isTouchingAtTop) return;
-      isTouchingAtTop = false;
-      if (currentPullDistance > 0) {
-        resetPullSmoothly();
-      }
-    };
-
-    const handleWheel = (e: WheelEvent) => {
-      if (window.innerWidth >= PHONE_BACKDROP_CONFIG.PHONE_BREAKPOINT) return;
-      if (scrollContainer.scrollTop <= 0 && e.deltaY < 0) {
-        wheelPullDistance = Math.min(250, wheelPullDistance + Math.abs(e.deltaY) * 0.4);
-        applyBackdropState(0, wheelPullDistance);
-
-        if (wheelSpringTimeout) clearTimeout(wheelSpringTimeout);
-        wheelSpringTimeout = setTimeout(() => {
-          wheelPullDistance = 0;
-          resetPullSmoothly();
-        }, 150);
+      const header = compactTitle?.parentElement;
+      if (header && compactTitle && heroContent && heroTitle) {
+        const headerCenter = parseFloat(getComputedStyle(header).top) + compactTitle.offsetHeight / 2;
+        collapseEnd = Math.max(titleFadeDistance,
+          heroContent.offsetTop + heroTitle.offsetTop + heroTitle.offsetHeight / 2 - headerCenter);
       }
     };
 
     const handleResize = () => {
-      applyBackdropState(scrollContainer.scrollTop);
+      measure();
+      queueUpdate();
     };
 
-    scrollContainer.addEventListener('scroll', handleScroll, { passive: true });
-    scrollContainer.addEventListener('touchstart', handleTouchStart, { passive: true });
-    scrollContainer.addEventListener('touchmove', handleTouchMove, { passive: true });
-    scrollContainer.addEventListener('touchend', handleTouchEnd, { passive: true });
-    scrollContainer.addEventListener('touchcancel', handleTouchEnd, { passive: true });
-    scrollContainer.addEventListener('wheel', handleWheel, { passive: true });
-    window.addEventListener('resize', handleResize);
+    const beginPull = () => {
+      page.removeAttribute('data-pull-releasing');
+      clearTimeout(wheelTimeout);
+    };
 
-    applyBackdropState(scrollContainer.scrollTop);
+    const releasePull = () => {
+      if (!pullDistance) return;
+      pullDistance = 0;
+      page.setAttribute('data-pull-releasing', '');
+      queueUpdate();
+    };
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (!phoneBackdrop) return;
+      beginPull();
+      touchStartY = e.touches.length === 1 && scroll.scrollTop <= 1 ? e.touches[0].clientY : null;
+      pullDistance = 0;
+      queueUpdate();
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (touchStartY === null) return;
+      if (e.touches.length !== 1 || scroll.scrollTop > 1) {
+        touchStartY = null;
+        releasePull();
+        return;
+      }
+      pullDistance = Math.max(0, e.touches[0].clientY - touchStartY - (isAndroid ? 6 : 0));
+      queueUpdate();
+    };
+
+    const handleTouchEnd = () => {
+      touchStartY = null;
+      releasePull();
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      if (!phoneBackdrop) return;
+      if (e.deltaY > 0) {
+        clearTimeout(wheelTimeout);
+        releasePull();
+      } else if (scroll.scrollTop <= 0 && e.deltaY < 0) {
+        beginPull();
+        pullDistance = Math.min(250, pullDistance + Math.abs(e.deltaY) * 0.4);
+        queueUpdate();
+        wheelTimeout = setTimeout(releasePull, 150);
+      }
+    };
+
+    const observer = new ResizeObserver(handleResize);
+    observer.observe(scroll);
+    if (heroContent && compactTitle) observer.observe(heroContent);
+    if (heroTitle && compactTitle) observer.observe(heroTitle);
+    if (compactTitle) observer.observe(compactTitle);
+    window.addEventListener('resize', handleResize);
+    scroll.addEventListener('scroll', queueUpdate, { passive: true });
+    scroll.addEventListener('touchstart', handleTouchStart, { passive: true });
+    scroll.addEventListener('touchmove', handleTouchMove, { passive: true });
+    scroll.addEventListener('touchend', handleTouchEnd, { passive: true });
+    scroll.addEventListener('touchcancel', handleTouchEnd, { passive: true });
+    scroll.addEventListener('wheel', handleWheel, { passive: true });
+
+    measure();
+    update();
 
     return () => {
-      if (wheelSpringTimeout) clearTimeout(wheelSpringTimeout);
-      scrollContainer.removeEventListener('scroll', handleScroll);
-      scrollContainer.removeEventListener('touchstart', handleTouchStart);
-      scrollContainer.removeEventListener('touchmove', handleTouchMove);
-      scrollContainer.removeEventListener('touchend', handleTouchEnd);
-      scrollContainer.removeEventListener('touchcancel', handleTouchEnd);
-      scrollContainer.removeEventListener('wheel', handleWheel);
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      clearTimeout(wheelTimeout);
+      backdrop.removeAttribute('data-native-backdrop-scroll');
+      backdrop.style.removeProperty('--mdv-backdrop-end-scale');
+      backdrop.style.removeProperty('--mdv-backdrop-width-ratio');
+      backdrop.style.removeProperty('--mdv-backdrop-travel');
+      backdrop.style.removeProperty('height');
+      backdrop.style.removeProperty('--mdv-backdrop-zoom');
+      page.style.removeProperty('--mdv-pull-offset');
+      page.removeAttribute('data-pull-releasing');
+      compactTitle?.style.removeProperty('--mdv-title-progress');
+      heroTitle?.style.removeProperty('opacity');
       window.removeEventListener('resize', handleResize);
+      scroll.removeEventListener('scroll', queueUpdate);
+      scroll.removeEventListener('touchstart', handleTouchStart);
+      scroll.removeEventListener('touchmove', handleTouchMove);
+      scroll.removeEventListener('touchend', handleTouchEnd);
+      scroll.removeEventListener('touchcancel', handleTouchEnd);
+      scroll.removeEventListener('wheel', handleWheel);
     };
-  }, [isTransitioning, currentMedia.id, isTvMode]);
+  }, [isTvMode]);
 
   const hasAutoFocusedPlayForIdRef = useRef<string | null>(null);
   const hasPlayButton = Boolean(
@@ -1330,67 +1349,69 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     }
   };
 
-  const logoUrl = artwork.logo || currentMedia.logo;
+  const artworkLogo = artwork.logo || currentMedia.logo;
+  const logoUrl = artworkLogo === failedLogoUrl ? undefined : artworkLogo;
+  const remotePlayLabel = effectiveResumeTarget?.hasSavedProgress ? 'Resume Remote' : 'Play from Remote';
 
   return (
     <div
       ref={pageRef}
       className="mdv-page"
       data-tone={theme.tone}
+      data-android-header={useAndroidHeader || undefined}
+      data-android-logo={useAndroidHeader && logoUrl ? true : undefined}
       style={{
         ...theme.cssVars,
         backgroundColor: detailAccentColor || currentMedia.accent_color || '#423e3f'
       }}
     >
       {/* Pinned Backdrop */}
-      <div ref={backdropRef} className="mdv-backdrop">
-        {artworkSource ? (
-          <img
-            src={artworkSource}
-            alt={currentMedia.title}
-            decoding="async"
-            className="mdv-backdrop-img"
-            onError={() => {
-              setFailedBackdropSources(failedSources =>
-                failedSources.includes(artworkSource)
-                  ? failedSources
-                  : [...failedSources, artworkSource]
-              );
-            }}
-          />
-        ) : (
-          <div className="mdv-backdrop-fallback" />
-        )}
-        {/* Hover preview when in standard (fit) mode: behaves like backdrop image */}
-        {!fillVideoToScreen && previewFrameToShow && resumeTarget && resumeTarget.position > 0 && (
-          <img
-            ref={resumeBackdropImgRef}
-            src={previewFrameToShow}
-            alt="Resume frame preview"
-            decoding="async"
-            className={`mdv-backdrop-img transition-opacity duration-300 ease-in-out ${
-              isShowingResumePreview ? 'opacity-100' : 'opacity-0 pointer-events-none'
-            }`}
-          />
-        )}
-        {/* Hero Backlight Glow Effect */}
-          {/* <div className="absolute -inset-10 opacity-40 transition-opacity duration-500 blur-3xl pointer-events-none z-0">
-            <img 
-              src={artworkSource} 
-              alt="" 
-              className="w-full h-full object-cover saturate-200" 
-            />
-          </div> */}
-        {!isTransitioning && artworkSource && (
-          <DominantColorExtractor
-            key={artworkSource}
-            imageSrc={artworkSource}
-            onColorCalculated={handleDominantColorCalculated}
-          />
-        )}
-
-        <div className="mdv-backdrop-overlay" />
+      <div className="mdv-backdrop">
+        <div ref={backdropRef} className="mdv-backdrop-surface">
+          <div className="mdv-backdrop-artwork">
+            {backdropImageSource ? (
+              <img
+                key={backdropImageSource}
+                src={backdropImageSource}
+                alt={currentMedia.title}
+                decoding="async"
+                fetchPriority="high"
+                className="mdv-backdrop-img"
+                onLoad={setBackdropAspectRatio}
+                onError={() => {
+                  setFailedBackdropSources(failedSources =>
+                    failedSources.includes(backdropImageSource)
+                      ? failedSources
+                      : [...failedSources, backdropImageSource]
+                  );
+                }}
+              />
+            ) : (
+              <div className="mdv-backdrop-fallback" />
+            )}
+            {!fillVideoToScreen && previewFrameToShow && resumeTarget && resumeTarget.position > 0 && (
+              <img
+                ref={resumeBackdropImgRef}
+                src={previewFrameToShow}
+                alt="Resume frame preview"
+                decoding="async"
+                onLoad={setBackdropAspectRatio}
+                className={`mdv-backdrop-img transition-opacity duration-300 ease-in-out ${
+                  isShowingResumePreview ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                }`}
+              />
+            )}
+          </div>
+          <div ref={backdropOverlayRef} className="mdv-backdrop-overlay" />
+        </div>
       </div>
+      {!isTransitioning && accentImageSource && (
+        <DominantColorExtractor
+          key={artworkSource}
+          imageSrc={accentImageSource}
+          onColorCalculated={handleDominantColorCalculated}
+        />
+      )}
 
       {/* Hover preview when in fill-screen mode: matches full screen video player for a seamless transition */}
       {fillVideoToScreen && previewFrameToShow && resumeTarget && resumeTarget.position > 0 && (
@@ -1404,7 +1425,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       )}
 
       {/* Pinned Header Bar Actions */}
-      {!activePlayerSession && (() => {
+      {(!activePlayerSession || useAndroidHeader) && (() => {
         const compactBack = isAndroid || isTvMode;
         const backButton = (
           <button
@@ -1449,7 +1470,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
               <MoreVertical className="w-4 h-4 text-white fill-current shrink-0" />
             </button>
 
-            {showMenu && isAndroid && typeof document !== 'undefined' && (() => {
+            {showMenu && !activePlayerSession && isAndroid && typeof document !== 'undefined' && (() => {
               const modalTheme = getModalTheme(detailAccentColor);
               const sheetItemClass = modalTheme.isLight
                 ? 'w-full min-h-[48px] rounded-xl px-4 py-3 text-left text-sm font-medium text-[#1f2430] hover:bg-black/5 active:bg-black/10 flex items-center gap-3 disabled:opacity-50'
@@ -1615,7 +1636,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
         if (isAndroid || isTvMode || (typeof document !== 'undefined' && !document.getElementById('titlebar-left'))) {
           return (
-            <div className="mdv-header">
+            <div className="mdv-header" style={activePlayerSession ? { visibility: 'hidden' } : undefined}>
               <div
                 className="mdv-header-actions"
                 style={isTvMode ? {
@@ -1625,6 +1646,19 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                 } : undefined}
               >
                 {backButton}
+                {useAndroidHeader && (
+                  <div ref={compactTitleRef} className="mdv-compact-title" aria-hidden="true">
+                    {logoUrl ? (
+                      <img
+                        ref={compactLogoRef}
+                        src={logoUrl}
+                        alt=""
+                        onError={() => setFailedLogoUrl(logoUrl)}
+                        className={returningLogoMorph ? 'opacity-0' : undefined}
+                      />
+                    ) : <span>{currentMedia.title}</span>}
+                  </div>
+                )}
                 {optionsMenu}
               </div>
             </div>
@@ -1642,6 +1676,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       {/* Scrollable Hero Content */}
       <div className="mdv-hero">
         <div
+          ref={heroContentRef}
           className="mdv-hero-inner mdv-sidebar-aware"
           data-sidebar-aware
           style={{
@@ -1887,8 +1922,11 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
               )}
             </div>
 
-            {logoUrl ? (
-              <div className="mdv-title-lockup py-1">
+            <h1
+              ref={heroTitleRef}
+              className={`mdv-title-lockup ${logoUrl ? 'py-1' : 'text-4xl sm:text-6xl font-extrabold uppercase text-white tracking-tight drop-shadow-md leading-none'}`}
+            >
+              {logoUrl ? (
                 <img
                   ref={logoImgRef}
                   src={logoUrl}
@@ -1896,20 +1934,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                   className={`max-h-24 sm:max-h-35 w-auto h-auto max-w-full sm:max-w-md object-contain object-left drop-shadow-[0_10px_10px_rgba(0,0,0,0.8)] ${
                     returningLogoMorph ? 'opacity-0' : ''
                   }`}
-                  onError={(e) => {
-                    e.currentTarget.style.display = 'none';
-                    const titleEl = document.getElementById(`media-title-text-${currentMedia.id}`);
-                    if (titleEl) titleEl.classList.remove('hidden');
-                  }}
+                  onError={() => setFailedLogoUrl(logoUrl)}
                 />
-              </div>
-            ) : null}
-
-            <h1
-              id={`media-title-text-${currentMedia.id}`}
-              className={`mdv-title-lockup text-4xl sm:text-6xl font-extrabold uppercase text-white tracking-tight drop-shadow-md leading-none flex items-center space-x-3 ${logoUrl ? 'hidden' : ''}`}
-            >
-              <span>{currentMedia.title}</span>
+              ) : <span>{currentMedia.title}</span>}
             </h1>
 
             {currentMedia.genres && currentMedia.genres.length > 0 && (
@@ -1957,12 +1984,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         </div>
       </div>
 
-      {((activeLocalFile && isAvailableLocally) || (firstRemotePeerWithFile && firstRemoteFile)) && (
+      {hasPlayButton && (
         <div
           ref={playButtonRowRef}
-          className={`mdv-play-row mdv-sidebar-aware flex flex-wrap items-center ${isPlayButtonStuck ? isDesktopLayout ?'w-full justify-center':'w-full justify-center' : ''} gap-3`}
+          className={`mdv-play-row mdv-sidebar-aware ${isPlayButtonStuck ? 'w-full justify-center' : ''}`}
           data-sidebar-aware
-          style={{ 
+          style={useAndroidHeader ? undefined : {
             paddingLeft: isDesktopLayout ? undefined : '1rem',
             paddingTop: isPlayButtonStuck? undefined  :'1.5rem'
           }}
@@ -1986,7 +2013,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                   className="pointer-events-auto px-4 py-3 rounded-2xl bg-[var(--mdv-card-bg)] hover:brightness-110 text-[var(--mdv-heading)] font-bold text-xs border border-[var(--mdv-divider)] backdrop-blur-md transition-all cursor-pointer shadow-md"
                   title="Restart playback from 00:00"
                 >
-                  Start from Beginning
+                  {useAndroidHeader ? 'Restart' : 'Start from Beginning'}
                 </button>
               )}
             </>
@@ -2011,14 +2038,10 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                   }
                 }}
                 className="mdv-btn mdv-btn-play flex items-center space-x-2"
-                title={`Stream from ${firstRemotePeerWithFile.device.device_name}`}
+                title={`${effectiveResumeTarget?.label || remotePlayLabel} · ${firstRemotePeerWithFile.device.device_name}`}
               >
                 <Play className="mdv-icon-lg" fill="currentColor" />
-                <span>
-                  {effectiveResumeTarget
-                    ? `${effectiveResumeTarget.label.toUpperCase()} (${firstRemotePeerWithFile.device.device_name.toUpperCase()})`
-                    : `STREAM FROM ${firstRemotePeerWithFile.device.device_name.toUpperCase()}`}
-                </span>
+                <span>{remotePlayLabel}</span>
               </button>
 
               {effectiveResumeTarget?.hasSavedProgress && (
@@ -2032,7 +2055,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                   className="pointer-events-auto px-4 py-3 rounded-2xl bg-[var(--mdv-card-bg)] hover:brightness-110 text-[var(--mdv-heading)] font-bold text-xs border border-[var(--mdv-divider)] backdrop-blur-md transition-all cursor-pointer shadow-md"
                   title="Restart playback from 00:00"
                 >
-                  Start from Beginning
+                  {useAndroidHeader ? 'Restart' : 'Start from Beginning'}
                 </button>
               )}
             </>
@@ -2051,22 +2074,23 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                 })
               }
               className="pointer-events-auto px-4 py-3 rounded-2xl bg-[var(--mdv-card-bg)] hover:brightness-110 text-[var(--mdv-heading)] font-bold text-xs border border-[var(--mdv-divider)] backdrop-blur-md transition-all cursor-pointer shadow-md flex items-center space-x-2"
+              aria-label="Play on another device"
               title="Play on another device or choose stream source"
             >
               <Cast className="w-4 h-4" />
-              <span>Play On Device</span>
+              <span>{useAndroidHeader ? 'Play On' : 'Play On Device'}</span>
             </button>
           )}
 
           {remoteToast && (
-            <span className="px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 text-xs font-semibold">
+            <span role="status" className="mdv-play-toast px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 text-xs font-semibold">
               {remoteToast}
             </span>
           )}
         </div>
       )}
-      {/* Main Content Layout (deferred during FLIP open transition to keep animation smooth) */}
-      {!isTransitioning && (
+      {/* Android needs the content in place for the first swipe during opening. */}
+      {(!isTransitioning || useAndroidHeader) && (
       <>
       <div
         className="mdv-main mdv-sidebar-aware"
@@ -2347,7 +2371,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                               title={`Stream from ${remoteEpPeer.device.device_name}`}
                                             >
                                               <Play className="w-3.5 h-3.5" fill="currentColor" />
-                                              <span>Stream ({remoteEpPeer.device.device_name})</span>
+                                              <span>Play from Remote</span>
                                             </button>
                                           ) : (
                                             <span className="text-[11px] text-gray-500 flex items-center space-x-1 italic">
@@ -3304,35 +3328,21 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           initialFillToScreen={fillVideoToScreen}
           onClose={(exitLogoRect) => {
             setActivePlayerSession(null);
-            if (exitLogoRect && logoUrl && logoImgRef.current) {
-              const targetRect = logoImgRef.current.getBoundingClientRect();
-              if (targetRect.width > 0 && targetRect.height > 0) {
-                if (returningLogoTimerRef.current) {
-                  clearTimeout(returningLogoTimerRef.current);
-                }
-                setReturningLogoMorph({ src: logoUrl, rect: exitLogoRect });
-                requestAnimationFrame(() => {
-                  requestAnimationFrame(() => {
-                    setReturningLogoMorph(prev =>
-                      prev
-                        ? {
-                            ...prev,
-                            rect: {
-                              left: targetRect.left,
-                              top: targetRect.top,
-                              width: targetRect.width,
-                              height: targetRect.height
-                            }
-                          }
-                        : null
-                    );
-                  });
-                });
-                returningLogoTimerRef.current = setTimeout(() => {
-                  returningLogoTimerRef.current = null;
-                  setReturningLogoMorph(null);
-                }, 440);
+            const targetRect = exitLogoRect && getLogoSourceRect();
+            if (exitLogoRect && logoUrl && targetRect) {
+              if (returningLogoTimerRef.current) {
+                clearTimeout(returningLogoTimerRef.current);
               }
+              setReturningLogoMorph({ src: logoUrl, rect: exitLogoRect });
+              requestAnimationFrame(() => {
+                requestAnimationFrame(() => {
+                  setReturningLogoMorph(prev => prev ? { ...prev, rect: targetRect } : null);
+                });
+              });
+              returningLogoTimerRef.current = setTimeout(() => {
+                returningLogoTimerRef.current = null;
+                setReturningLogoMorph(null);
+              }, 440);
             }
             loadSettings();
             void Promise.all([refreshLocalFiles(), refreshHistoryAndState()])

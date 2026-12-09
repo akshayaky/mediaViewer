@@ -473,6 +473,7 @@ export function App() {
 
     const openDuration = 450;
     const openEasing = 'cubic-bezier(0.05, 0.7, 0.1, 1.0)'; // Material Emphasized Decelerate
+    const allowScrollDuringOpen = isAndroid && !isTvMode;
 
     if (origin.type === 'circle') {
       const circleOriginX = origin.circleOriginX ?? (origin.dx + origin.width / 2);
@@ -484,7 +485,7 @@ export function App() {
 
       container.style.transform = '';
       container.style.borderRadius = '';
-      container.style.pointerEvents = 'none';
+      container.style.pointerEvents = allowScrollDuringOpen ? '' : 'none';
 
       if (itemLayer) {
         itemLayer.style.display = 'none';
@@ -604,9 +605,9 @@ export function App() {
     }
 
     container.style.transformOrigin = '0 0';
-    container.style.pointerEvents = 'none';
+    container.style.pointerEvents = allowScrollDuringOpen ? '' : 'none';
     if (appScreenLayer) {
-      appScreenLayer.style.pointerEvents = 'none';
+      appScreenLayer.style.pointerEvents = allowScrollDuringOpen ? '' : 'none';
     }
 
     if (typeof container.animate === 'function') {

@@ -173,8 +173,23 @@
   height: var(--mdv-hero-height);
   margin-bottom: calc(var(--mdv-hero-height) * -1);
   overflow: hidden;
+  overflow: clip;
   pointer-events: none;
+}
+
+.mdv-backdrop-surface {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 100%;
+  contain: layout paint;
   background-color: var(--accent-color);
+}
+
+.mdv-backdrop-artwork {
+  position: absolute;
+  inset: 0;
+  transform-origin: top center;
+  scale: var(--mdv-backdrop-zoom, 1);
 }
 
 .mdv-backdrop-img {
@@ -249,6 +264,47 @@
   );
 }
 
+/* Animate the artwork and fade as fixed-size layers on the scroll timeline. */
+[data-native-backdrop-scroll] :is(.mdv-backdrop-img, .mdv-backdrop-fallback, .mdv-backdrop-overlay) {
+  animation: mdv-shrink-backdrop auto linear both;
+  animation-timeline: scroll(nearest block);
+  animation-range: 0px calc((1 - var(--mdv-backdrop-end-scale)) * var(--mdv-backdrop-travel));
+}
+
+[data-native-backdrop-scroll] .mdv-backdrop-img {
+  --mdv-artwork-width: var(--mdv-artwork-ratio, 1.777778);
+  /* Stop zooming out when the image just covers the viewport width. */
+  --mdv-image-end-scale: max(var(--mdv-backdrop-end-scale), min(1, var(--mdv-backdrop-width-ratio) / var(--mdv-artwork-width)));
+  left: 50%;
+  width: max(100%, calc(var(--mdv-hero-height) * var(--mdv-artwork-width)));
+  max-width: none;
+  translate: -50% 0;
+  animation-name: mdv-zoom-backdrop;
+  animation-range-end: max(1px, calc((1 - var(--mdv-image-end-scale)) * var(--mdv-backdrop-travel)));
+}
+
+[data-native-backdrop-scroll] :is(.mdv-backdrop-fallback, .mdv-backdrop-overlay) {
+  transform-origin: top center;
+}
+
+[data-native-backdrop-scroll] .mdv-backdrop-overlay::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 300%;
+  background-color: var(--accent-color);
+}
+
+@keyframes mdv-shrink-backdrop {
+  from { transform: scaleY(1); }
+  to { transform: scaleY(var(--mdv-backdrop-end-scale)); }
+}
+
+@keyframes mdv-zoom-backdrop {
+  from { scale: 1; }
+  to { scale: var(--mdv-image-end-scale); }
+}
+
 /* ---- Pinned header bar ---- */
 .mdv-header {
   position: sticky;
@@ -276,10 +332,6 @@
   );
 }
 
-.mdv-header--stuck {
-  background: transparent;
-}
-
 .mdv-header-actions {
   position: absolute;
   top: calc(0.75rem + var(--sat, 0px));
@@ -290,6 +342,58 @@
   justify-content: space-between;
   pointer-events: auto;
   -webkit-app-region: no-drag;
+}
+
+.mdv-page[data-android-header] {
+  --mdv-android-toolbar-top: calc(0.75rem + var(--sat, 0px));
+  --mdv-android-toolbar-height: 2rem;
+  --mdv-android-logo-extra-height: 0px;
+}
+
+.mdv-page[data-android-logo] {
+  --mdv-android-logo-extra-height: 1.5rem;
+}
+
+[data-android-header] .mdv-header-actions {
+  top: var(--mdv-android-toolbar-top);
+  height: var(--mdv-android-toolbar-height);
+  left: calc(1rem + max(var(--sal, 0px), var(--sar, 0px)));
+  right: calc(1rem + max(var(--sal, 0px), var(--sar, 0px)));
+}
+
+.mdv-compact-title {
+  position: absolute;
+  inset: 0 2.5rem;
+  display: grid;
+  place-items: center;
+  color: white;
+  font-size: 0.875rem;
+  font-weight: 800;
+  text-align: center;
+  text-shadow: 0 1px 5px black, 0 1px 12px black;
+  opacity: var(--mdv-title-progress, 0);
+  scale: calc(0.85 + 0.15 * var(--mdv-title-progress, 0));
+  pointer-events: none;
+}
+
+[data-android-logo] .mdv-compact-title {
+  bottom: calc(-1 * var(--mdv-android-logo-extra-height));
+}
+
+.mdv-compact-title > img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 3.25rem;
+  object-fit: contain;
+  filter: drop-shadow(0 1px 5px black);
+}
+
+.mdv-compact-title > span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (min-width: 900px) {
@@ -303,6 +407,8 @@
   position: relative;
   z-index: 10;
   height: var(--mdv-hero-height);
+  /* A logo loading above the title's baseline must not move the scroll position. */
+  overflow-anchor: none;
 }
 
 .mdv-hero-inner {
@@ -348,7 +454,9 @@
   top: calc(1rem + var(--sat, 0px));
   z-index: 30;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  gap: 0.75rem;
   height: 3.5rem;
   max-width: var(--mdv-max-width);
   margin: -3.5rem auto 0;
@@ -368,6 +476,63 @@
 @media (min-width: 900px) {
   .mdv-play-row {
     padding-left: 2rem;
+  }
+}
+
+[data-android-header] .mdv-play-row {
+  top: calc(var(--mdv-android-toolbar-top) + var(--mdv-android-toolbar-height) + var(--mdv-android-logo-extra-height) + 0.5rem);
+  flex-wrap: nowrap;
+  justify-content: center;
+  gap: 0.375rem;
+  margin-top: 0;
+  padding-inline: calc(0.5rem + max(var(--sal, 0px), var(--sar, 0px)));
+}
+
+[data-android-header] .mdv-play-row > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0.375rem clamp(0.375rem, 2vw, 0.75rem);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+[data-android-header] .mdv-play-row > button > svg {
+  flex: none;
+  width: 0.875rem;
+  height: 0.875rem;
+  margin: 0;
+}
+
+[data-android-header] .mdv-play-row > button > span {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-android-header] .mdv-play-toast {
+  position: absolute;
+  top: 100%;
+  max-width: calc(100% - 1rem);
+}
+
+@media (max-width: 639px) {
+  .mdv-page > :is(.mdv-hero, .mdv-play-row, .mdv-main) {
+    translate: 0 var(--mdv-pull-offset, 0px);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .mdv-page[data-pull-releasing] .mdv-backdrop-artwork {
+      transition: scale 300ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .mdv-page[data-pull-releasing] > :is(.mdv-hero, .mdv-play-row, .mdv-main) {
+      transition: translate 300ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
   }
 }
 
