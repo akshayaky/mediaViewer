@@ -114,6 +114,8 @@ export interface LocalFile {
   season?: number;
   episode?: number;
   end_episode?: number;
+  remoteOwnerId?: string;
+  playRequestId?: string;
   remote_subtitles?: RemoteSubtitleInfo[];
 }
 

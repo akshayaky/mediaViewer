@@ -49,7 +49,7 @@ export class IGDBProvider implements MetadataProvider {
   private igdbBaseUrl = 'https://api.igdb.com/v4';
   private rawgBaseUrl = 'https://api.rawg.io/api';
 
-  private cachedAccessToken: { token: string; expiresAt: number } | null = null;
+  private cachedAccessToken: { clientId:string; clientSecret:string; token: string; expiresAt: number } | null = null;
 
   private async getTwitchCredentials() {
     const settings = await dbService.getSettings();
@@ -61,20 +61,28 @@ export class IGDBProvider implements MetadataProvider {
   }
 
   private async getTwitchAccessToken(clientId: string, clientSecret: string): Promise<string | null> {
-    if (this.cachedAccessToken && this.cachedAccessToken.expiresAt > Date.now()) {
+    if (this.cachedAccessToken?.clientId === clientId && this.cachedAccessToken.clientSecret === clientSecret && this.cachedAccessToken.expiresAt > Date.now()) {
       return this.cachedAccessToken.token;
     }
 
     try {
-      const tokenUrl = `${this.twitchOAuthUrl}?client_id=${clientId}&client_secret=${clientSecret}&grant_type=client_credentials`;
-      const res = await smartFetch(tokenUrl, { method: 'POST' });
+      const res = await smartFetch(this.twitchOAuthUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: clientId,
+          client_secret: clientSecret,
+          grant_type: 'client_credentials'
+        }).toString()
+      });
       if (!res.ok) {
-        console.warn(`Twitch OAuth returned status ${res.status}:`, await res.text());
+        console.warn(`Twitch OAuth returned status ${res.status}`);
         return null;
       }
       const data = await res.json();
       if (data.access_token) {
         this.cachedAccessToken = {
+          clientId, clientSecret,
           token: data.access_token,
           expiresAt: Date.now() + (data.expires_in - 300) * 1000
         };

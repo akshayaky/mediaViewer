@@ -1,3 +1,4 @@
+import { parseQrPairingPayload } from '../../sync/qrPairing';
 import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { Camera, Check, Copy, Image as ImageIcon, QrCode, RefreshCw, Smartphone } from 'lucide-react';
@@ -183,7 +184,8 @@ export const QrPairView: React.FC<QrPairViewProps> = ({ activeSession, onPaired 
           if (raw) {
             setQrTextInput(raw);
             stopCamera();
-            void handlePairWithText(raw);
+            setQrTextInput(raw);
+            stopCamera();
           }
         } catch {
           // Ignore single-frame detection errors
@@ -216,7 +218,7 @@ export const QrPairView: React.FC<QrPairViewProps> = ({ activeSession, onPaired 
         return;
       }
       setQrTextInput(raw);
-      await handlePairWithText(raw);
+      setQrTextInput(raw);
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Failed to decode QR image.');
     }
@@ -388,7 +390,7 @@ export const QrPairView: React.FC<QrPairViewProps> = ({ activeSession, onPaired 
 
           <div className="space-y-1.5">
             <label className="block text-[11px] font-mono uppercase tracking-wider text-gray-400">
-              Pairing QR Code / URI
+              Library group invitation (shares media access and provider credentials)
             </label>
             <textarea
               rows={3}
@@ -406,7 +408,7 @@ export const QrPairView: React.FC<QrPairViewProps> = ({ activeSession, onPaired 
               onClick={() => handlePairWithText(qrTextInput)}
               className="px-4 py-2 rounded-lg bg-[#E27D12] hover:bg-[#f08b22] disabled:opacity-50 text-black font-semibold text-xs cursor-pointer"
             >
-              {busy ? 'Pairing...' : 'Connect & Pair'}
+              {busy ? 'Joining...' : `Join ${parseQrPairingPayload(qrTextInput).payload?.deviceName ?? 'device'} library group`}
             </button>
 
             {supportsBarcodeDetector && !cameraActive && (

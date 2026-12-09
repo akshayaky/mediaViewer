@@ -25,6 +25,20 @@ import androidx.core.view.WindowInsetsControllerCompat
 import java.lang.ref.WeakReference
 
 class MainActivity : TauriActivity() {
+  private var discoveryLock: android.net.wifi.WifiManager.MulticastLock? = null
+
+  override fun onStart() {
+    super.onStart()
+    val wifi = applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+    discoveryLock = wifi?.createMulticastLock("veyview-discovery")?.apply { acquire() }
+  }
+
+  override fun onStop() {
+    discoveryLock?.let { if (it.isHeld) it.release() }
+    discoveryLock = null
+    super.onStop()
+  }
+
   private var videoTextureView: TextureView? = null
   private var nativeSurface: Surface? = null
   private var webViewRef: WeakReference<WebView>? = null

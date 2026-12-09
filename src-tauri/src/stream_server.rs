@@ -1,12 +1,10 @@
-use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
 use std::fs::File;
-use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
-use std::sync::{Mutex, Once, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -14,13 +12,14 @@ static STREAM_PORT: AtomicU16 = AtomicU16::new(0);
 static START_SERVER_ONCE: Once = Once::new();
 static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 static STREAM_TOKENS: OnceLock<Mutex<HashMap<String, StreamGrant>>> = OnceLock::new();
-static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 const DEFAULT_TOKEN_TTL_SECS: u64 = 12 * 60 * 60;
 
 struct StreamGrant {
     file_path: String,
     expires_at_ms: u64,
+    recipient: Option<String>,
+    allowed: Arc<AtomicBool>,
 }
 
 fn now_ms() -> u64 {
@@ -30,38 +29,41 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn generate_stream_token() -> String {
-    let seq = TOKEN_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let ts = now_ms();
-    let mut h1 = RandomState::new().build_hasher();
-    h1.write_u64(seq);
-    h1.write_u64(ts);
-    let mut h2 = RandomState::new().build_hasher();
-    h2.write_u64(ts ^ 0x9e37_79b9_7f4a_7c15);
-    h2.write_u64(seq.wrapping_mul(0xbf58_476d_1ce4_e5b9));
-    format!("{:016x}{:016x}", h1.finish(), h2.finish())
-}
-
-pub fn register_stream_token(file_path: String, ttl_secs: Option<u64>) -> (u16, String) {
+pub fn register_stream_token(file_path: String, ttl_secs: Option<u64>, recipient: Option<String>) -> (u16, String) {
     let port = ensure_stream_server_running();
-    let token = generate_stream_token();
+    let token = uuid::Uuid::new_v4().simple().to_string();
     let now = now_ms();
     let ttl_ms = ttl_secs.unwrap_or(DEFAULT_TOKEN_TTL_SECS).saturating_mul(1000);
     let expires_at_ms = now.saturating_add(ttl_ms);
 
     let map = STREAM_TOKENS.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut guard) = map.lock() {
-        guard.retain(|_, grant| grant.expires_at_ms > now);
+        guard.retain(|_, grant| grant.expires_at_ms > now || Arc::strong_count(&grant.allowed) > 1);
         guard.insert(
             token.clone(),
             StreamGrant {
                 file_path,
                 expires_at_ms,
+                recipient,
+                allowed: Arc::new(AtomicBool::new(true)),
             },
         );
     }
 
     (port, token)
+}
+
+#[tauri::command]
+pub fn revoke_stream_grants(device_id: String) {
+    if let Some(mut grants) = STREAM_TOKENS.get().and_then(|map| map.lock().ok()) {
+        grants.retain(|_, grant| {
+            if grant.recipient.as_deref() == Some(&device_id) {
+                grant.allowed.store(false, Ordering::Release);
+                return false;
+            }
+            true
+        });
+    }
 }
 
 pub fn init_app_handle(app: tauri::AppHandle) {
@@ -117,6 +119,7 @@ fn handle_connection(stream: &mut TcpStream) {
         None => (raw_path, ""),
     };
 
+    let mut access = None;
     let file_path = if let Some(token) = parse_query_param(query_str, "token") {
         let decoded_token = url_decode(&token);
         let now = now_ms();
@@ -127,10 +130,10 @@ fn handle_connection(stream: &mut TcpStream) {
                 guard
                     .get(&decoded_token)
                     .filter(|grant| grant.expires_at_ms > now)
-                    .map(|grant| grant.file_path.clone())
+                    .map(|grant| (grant.file_path.clone(), Arc::clone(&grant.allowed)))
             });
         match resolved {
-            Some(p) => p,
+            Some((path, allowed)) => { access = Some(allowed); path },
             None => {
                 let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 20\r\n\r\nInvalid stream token");
                 return;
@@ -276,7 +279,7 @@ fn handle_connection(stream: &mut TcpStream) {
             let mut remaining = chunk_size;
             let mut chunk_buf = [0u8; 65536];
 
-            while remaining > 0 {
+            while remaining > 0 && access.as_ref().is_none_or(|allowed| allowed.load(Ordering::Acquire)) {
                 let to_read = std::cmp::min(remaining as usize, chunk_buf.len());
                 let bytes_read = match file.read(&mut chunk_buf[..to_read]) {
                     Ok(n) if n > 0 => n,
@@ -309,7 +312,7 @@ fn handle_connection(stream: &mut TcpStream) {
     }
 
     let mut chunk_buf = [0u8; 65536];
-    loop {
+    while access.as_ref().is_none_or(|allowed| allowed.load(Ordering::Acquire)) {
         let bytes_read = match file.read(&mut chunk_buf) {
             Ok(n) if n > 0 => n,
             _ => break,
@@ -365,16 +368,11 @@ fn parse_range_header(header: &str, file_len: u64) -> Option<(u64, u64)> {
     let start_str = parts.next()?.trim();
     let end_str = parts.next()?.trim();
 
-    let start = if start_str.is_empty() {
-        if end_str.is_empty() {
-            return None;
-        }
-        let back: u64 = end_str.parse().ok()?;
-        file_len.saturating_sub(back)
-    } else {
-        start_str.parse().ok()?
-    };
-
+    if start_str.is_empty() {
+        let suffix: u64 = end_str.parse().ok()?;
+        return (suffix > 0).then(|| (file_len.saturating_sub(suffix), file_len - 1));
+    }
+    let start: u64 = start_str.parse().ok()?;
     let end = if end_str.is_empty() {
         file_len.saturating_sub(1)
     } else {
@@ -386,5 +384,32 @@ fn parse_range_header(header: &str, file_len: u64) -> Option<(u64, u64)> {
         Some((start, end))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grant_serves_a_seek_then_respects_device_removal() {
+        let fixture = std::env::temp_dir().join(format!("{}.mp4", uuid::Uuid::new_v4()));
+        std::fs::write(&fixture, b"0123456789").unwrap();
+        let recipient = "stream-test-device".to_string();
+        let (port, token) = register_stream_token(fixture.to_string_lossy().into_owned(), Some(60), Some(recipient.clone()));
+        let request = |range: &str| {
+            let mut stream = TcpStream::connect(("127.0.0.1",port)).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(stream, "GET /stream?token={token} HTTP/1.1\r\nHost: localhost\r\nRange: bytes={range}\r\n\r\n").unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).unwrap();
+            reply
+        };
+        let seek = request("4-6");
+        assert!(seek.starts_with("HTTP/1.1 206") && seek.ends_with("456"));
+        assert!(request("-3").ends_with("789"));
+        revoke_stream_grants(recipient);
+        assert!(request("0-1").starts_with("HTTP/1.1 403"));
+        std::fs::remove_file(fixture).unwrap();
     }
 }

@@ -263,6 +263,8 @@ export interface MediaFilesQueryRequest {
   version: 1;
   senderDeviceId: string;
   mediaId: string;
+  metadataOnly?: boolean;
+  fileId?: string;
 }
 
 export interface MediaFilesQueryResponse {
@@ -283,6 +285,10 @@ export interface RemotePlayRequest {
   season?: number;
   episode?: number;
   position?: number;
+  ownerDeviceId?: string;
+  ownerFileId?: string;
+  targetDeviceId?: string;
+  requestId?: string;
   startFromBeginning?: boolean;
   streamUrl?: string;
   localFilePath?: string;
@@ -295,6 +301,7 @@ export interface RemotePlayRequest {
 }
 
 export interface RemotePlayResponse {
+  requestId?: string;
   version: 1;
   accepted: boolean;
   responderDeviceId: string;
@@ -305,6 +312,7 @@ export interface RemotePlayResponse {
 export interface RemotePeerAvailability {
   device: SyncDeviceRecord;
   online: boolean;
+  checking?: boolean;
   streamPort?: number;
   resolvedIp?: string;
   files: RemoteMediaFileInfo[];

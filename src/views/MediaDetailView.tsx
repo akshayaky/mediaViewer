@@ -113,6 +113,7 @@ interface MediaDetailViewProps {
   onSearchFilter?: (filterText: string) => void;
   onAccentColorChange?: (color: string) => void;
   accentColorOverride?: string;
+  remoteCommand?: {mediaId:string;requestId?:string;season?:number;episode?:number};
   autoPlayFileId?: string;
   autoPlayRemoteFile?: LocalFile;
   autoPlayPosition?: number;
@@ -173,6 +174,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   onSearchFilter,
   onAccentColorChange,
   accentColorOverride,
+  remoteCommand,
   autoPlayFileId,
   autoPlayRemoteFile,
   autoPlayPosition,
@@ -661,7 +663,11 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     localFiles.find(lf => !lf.exists);
 
   const [localDeviceInfo, setLocalDeviceInfo] = useState<LocalDeviceInfo | null>(null);
-  const [peerAvailabilities, setPeerAvailabilities] = useState<RemotePeerAvailability[]>([]);
+  const [peerSnapshot,setPeerSnapshot] = useState<{id:string;peers:RemotePeerAvailability[]}>(()=>({
+    id:currentMedia.id,peers:syncEngine.cachedPeersFor(currentMedia.id)
+  }));
+  const peerAvailabilities = useMemo(()=>peerSnapshot.id===currentMedia.id ? peerSnapshot.peers :
+    syncEngine.cachedPeersFor(currentMedia.id),[peerSnapshot,currentMedia.id]);
   const [isScanningPeers, setIsScanningPeers] = useState(false);
   const [remoteToast, setRemoteToast] = useState<string | null>(null);
   const [playOnDeviceTarget, setPlayOnDeviceTarget] = useState<{
@@ -672,29 +678,47 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     position?: number;
   } | null>(null);
 
+  const peerQueryGeneration = useRef(0);
   const refreshPeerAvailabilities = useCallback(async () => {
+    const generation = ++peerQueryGeneration.current;
     setIsScanningPeers(true);
     try {
-      const [localInfo, peers] = await Promise.all([
-        syncEngine.getLocalDeviceInfo().catch(() => null),
-        syncEngine.queryAllPeersMediaFiles(currentMedia.id).catch(() => []),
+      const [localInfo] = await Promise.all([
+        syncEngine.getLocalDeviceInfo(),
+        syncEngine.queryAllPeersMediaFiles(currentMedia.id, results => {
+          if (generation === peerQueryGeneration.current) setPeerSnapshot({id:currentMedia.id,peers:results});
+        }),
       ]);
-      setLocalDeviceInfo(localInfo);
-      setPeerAvailabilities(peers);
+      if (generation === peerQueryGeneration.current) setLocalDeviceInfo(localInfo);
+    } catch {
+      if (generation === peerQueryGeneration.current) setPeerSnapshot({id:currentMedia.id,peers:[]});
     } finally {
-      setIsScanningPeers(false);
+      if (generation === peerQueryGeneration.current) setIsScanningPeers(false);
     }
   }, [currentMedia.id]);
 
   useEffect(() => {
-    if (isTransitioning || currentMedia.type === 'VideoGame') return;
+    if (currentMedia.type === 'VideoGame') return;
     void refreshPeerAvailabilities();
-  }, [isTransitioning, currentMedia.type, refreshPeerAvailabilities]);
+    let timer:ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      clearTimeout(timer);
+      timer=setTimeout(()=>void refreshPeerAvailabilities(),250);
+    };
+    window.addEventListener('veyview:inventory',refresh);
+    window.addEventListener('veyview:peer-address',refresh);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('veyview:inventory',refresh);
+      window.removeEventListener('veyview:peer-address',refresh);
+      peerQueryGeneration.current++;
+    };
+  }, [currentMedia.type, refreshPeerAvailabilities]);
 
   const findMatchingPeerFile = useCallback(
     (files: RemoteMediaFileInfo[], season?: number, episode?: number): RemoteMediaFileInfo | undefined => {
       if (!files.length) return undefined;
-      if (season !== undefined && episode !== undefined && season > 0 && episode > 0) {
+      if (season !== undefined && episode !== undefined && season >= 0 && episode > 0) {
         return files.find(
           f =>
             Number(f.season) === Number(season) &&
@@ -711,9 +735,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     const out: LocalFile[] = [];
     const seenEpisodeKeys = new Set<string>();
     for (const peer of peerAvailabilities) {
-      if (!peer.online) continue;
+      if (!peer.online && !peer.checking) continue;
       for (const rf of peer.files) {
-        if (!rf.streamUrl) continue;
+        if (rf.media_id !== currentMedia.id) continue;
         const epKey = rf.season !== undefined && rf.episode !== undefined
           ? `${rf.season}_${rf.episode}`
           : rf.id;
@@ -722,7 +746,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         out.push({
           id: rf.id,
           media_id: currentMedia.id,
-          path: rf.streamUrl,
+          remoteOwnerId: peer.device.device_id,
+          path: rf.filename,
           filename: rf.filename,
           extension: rf.extension,
           size: rf.size,
@@ -784,7 +809,14 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     epTitle?: string,
     positionSeconds?: number
   ) => {
-    if (!remoteFile.streamUrl) return;
+    const generation = peerQueryGeneration.current;
+    try {
+      remoteFile = await syncEngine.preparePeerFile(peer.device.device_id, currentMedia.id, remoteFile.id);
+    } catch {
+      if (generation === peerQueryGeneration.current) setRemoteToast('The selected source file is unavailable.');
+      return;
+    }
+    if (generation !== peerQueryGeneration.current || !remoteFile.streamUrl) return;
     const resolvedSeason = seasonNum ?? remoteFile.season ?? 0;
     const resolvedEpisode = episodeNum ?? remoteFile.episode ?? 0;
     const matchedSeason = currentMedia.seasons?.find(s => Number(s.season_number) === Number(resolvedSeason));
@@ -797,6 +829,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     const syntheticFile: LocalFile = {
       id: remoteFile.id,
       media_id: currentMedia.id,
+      remoteOwnerId: peer.device.device_id,
       path: remoteFile.streamUrl,
       filename: remoteFile.filename,
       extension: remoteFile.extension,
@@ -832,7 +865,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     episodeNum?: number,
     positionSeconds?: number,
     localSourceFile?: LocalFile,
-    epTitle?: string
+    epTitle?: string,
+    ownerDeviceId?: string
   ) => {
     const resolvedSeason = seasonNum ?? remoteFile?.season ?? localSourceFile?.season ?? 0;
     const resolvedEpisode = episodeNum ?? remoteFile?.episode ?? localSourceFile?.episode ?? 0;
@@ -841,10 +875,11 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         ? positionSeconds
         : await getSavedPositionFor(resolvedSeason, resolvedEpisode);
 
-    await syncEngine.triggerRemotePlay(peer.device.device_id, {
+    const response = await syncEngine.triggerRemotePlay(peer.device.device_id, {
       mediaId: currentMedia.id,
-      fileId: remoteFile?.id,
-      season: resolvedSeason || undefined,
+      fileId: remoteFile?.id ?? localSourceFile?.id,
+      ownerDeviceId: ownerDeviceId ?? (!remoteFile && localSourceFile ? localDeviceInfo?.deviceId : undefined),
+      season: resolvedEpisode ? resolvedSeason : undefined,
       episode: resolvedEpisode || undefined,
       position: resolvedPosition,
       ...(!remoteFile && localSourceFile?.exists
@@ -858,7 +893,11 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           }
         : {}),
     });
-    setRemoteToast(`Playing on ${peer.device.device_name}`);
+    setRemoteToast(`Playback requested on ${peer.device.device_name}`);
+    if (response.requestId) {
+      await syncEngine.waitForPlayback(peer.device.device_id,response.requestId);
+      setRemoteToast(`Playing on ${peer.device.device_name}`);
+    }
     setTimeout(() => setRemoteToast(null), 4000);
   };
   const localResumeTarget = getResumeTarget();
@@ -872,7 +911,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     return availableTarget?.hasSavedProgress ? availableTarget : localResumeTarget ?? availableTarget;
   }, [localResumeTarget, remoteSyntheticFiles, localFiles, currentMedia, allProgress, historyList, allSkipSegments]);
   const resumePeer = effectiveResumeTarget && peerAvailabilities.find(peer =>
-    peer.online && peer.files.some(file => file.streamUrl === effectiveResumeTarget.file.path)
+    peer.device.device_id === effectiveResumeTarget.file.remoteOwnerId
   );
   const resumeTarget = resumePeer ? null : effectiveResumeTarget;
   const [isHoveringPlay, setIsHoveringPlay] = useState(false);
@@ -945,6 +984,13 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       return;
     }
 
+    if (target.file.remoteOwnerId) {
+      const peer = peerAvailabilities.find(p => p.device.device_id === target.file.remoteOwnerId);
+      const file = peer?.files.find(f => f.id === target.file.id);
+      if (peer && file) await handleStreamRemoteFile(peer, file, target.season, target.episode, target.title,
+        startFromBeginning ? 0 : target.position);
+      return;
+    }
     if (currentMedia.type === 'VideoGame' || playerModeSetting === 'os_default') {
       await handlePlayFile(target.file);
     } else {
@@ -973,6 +1019,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   };
 
   useEffect(() => {
+    if (remoteCommand && remoteCommand.mediaId !== currentMedia.id) return;
     const autoPlayKey = autoPlayRemoteFile
       ? `remote:${autoPlayRemoteFile.path}`
       : autoPlayFileId || (autoPlayOnOpen ? 'resume' : null);
@@ -985,7 +1032,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       handledAutoPlayKey.current = autoPlayKey;
       void (async () => {
         const savedPos = await getSavedPositionFor(autoPlayRemoteFile.season || 0, autoPlayRemoteFile.episode || 0);
-        const startPos = savedPos > 0 ? savedPos : (autoPlayPosition ?? 0);
+        const startPos = autoPlayPosition ?? savedPos;
         setActivePlayerSession({
           file: autoPlayRemoteFile,
           season: autoPlayRemoteFile.season || 0,
@@ -1005,7 +1052,11 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     if (autoPlayFileId && !file) return;
     handledAutoPlayKey.current = autoPlayKey;
     if (autoPlayFileId) {
-      if (file?.exists) void handleTriggerPlay(file);
+      if (file?.exists && remoteCommand) {
+        setActivePlayerSession({file:{...file,playRequestId:remoteCommand.requestId},season:remoteCommand.season ?? file.season ?? 0,
+          episode:remoteCommand.episode ?? file.episode ?? 0,position:autoPlayPosition ?? 0,title:file.parsed_title ?? file.filename,
+          previewFrame:null,previewSourceRect:null});
+      } else if (file?.exists) void handleTriggerPlay(file);
     } else {
       void handleTriggerPlay();
     }
@@ -1476,7 +1527,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
   const artworkLogo = artwork.logo || currentMedia.logo;
   const logoUrl = artworkLogo === failedLogoUrl ? undefined : artworkLogo;
-  const remotePlayLabel = effectiveResumeTarget?.hasSavedProgress ? 'Resume Remote' : 'Play from Remote';
+  const remotePlayLabel = resumePeer && resumePeer.checking ? 'Checking source' : effectiveResumeTarget?.hasSavedProgress ? 'Resume Remote' : 'Play from Remote';
 
   return (
     <div
@@ -2412,7 +2463,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                       {/* Episode Playback & File Selector Row */}
                                       {(() => {
                                         const remoteEpPeer = peerAvailabilities.find(
-                                          p => p.online && Boolean(findMatchingPeerFile(p.files, season.season_number, ep.episode_number)?.streamUrl)
+                                          p => p.online && Boolean(findMatchingPeerFile(p.files, season.season_number, ep.episode_number))
                                         );
                                         const remoteEpFile = remoteEpPeer
                                           ? findMatchingPeerFile(remoteEpPeer.files, season.season_number, ep.episode_number)
@@ -3377,7 +3428,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
               playOnDeviceTarget.position
             );
           }}
-          onTriggerRemotePlay={(peer, remoteFile) =>
+          onTriggerRemotePlay={(peer, remoteFile, ownerDeviceId) =>
             handleTriggerRemotePlay(
               peer,
               remoteFile,
@@ -3385,7 +3436,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
               playOnDeviceTarget.episode,
               playOnDeviceTarget.position,
               playOnDeviceTarget.file,
-              playOnDeviceTarget.episodeTitle
+              playOnDeviceTarget.episodeTitle,
+              ownerDeviceId
             )
           }
           findMatchingPeerFile={(files) =>
@@ -3430,6 +3482,13 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           previewSourceRect={activePlayerSession.previewSourceRect}
           logoUrl={logoUrl}
           logoSourceRect={activePlayerSession.logoSourceRect}
+          onRecoverStream={async (file,position) => {
+            if (!file.remoteOwnerId) return false;
+            const prepared = await syncEngine.preparePeerFile(file.remoteOwnerId,currentMedia.id,file.id);
+            setActivePlayerSession(previous => previous?.file.path === file.path ? {...previous,
+              position,file:{...file,path:prepared.streamUrl!,remote_subtitles:prepared.subtitles}} : previous);
+            return true;
+          }}
           allLocalFiles={allPlayableFiles}
           initialFillToScreen={fillVideoToScreen}
           onClose={(exitLogoRect) => {
@@ -3460,6 +3519,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
             const epNum = ep || nextFile.episode || 1;
             const matchedSeason = currentMedia.seasons?.find(sm => Number(sm.season_number) === Number(seasonNum));
             const matchedEpisode = matchedSeason?.episodes?.find(em => Number(em.episode_number) === Number(epNum));
+            if (nextFile.remoteOwnerId) {
+              const peer = peerAvailabilities.find(p => p.device.device_id === nextFile.remoteOwnerId);
+              const file = peer?.files.find(f => f.id === nextFile.id);
+              if (peer && file) void handleStreamRemoteFile(peer, file, seasonNum, epNum, title, position);
+              return;
+            }
             const resolvedEpTitle = title || matchedEpisode?.name || nextFile.parsed_title || nextFile.filename;
             setActivePlayerSession({
               file: nextFile,

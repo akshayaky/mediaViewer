@@ -1,3 +1,4 @@
+import { syncEngine } from '../sync/syncEngine';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { Media, LocalFile, SubtitleStyleSettings, PlaybackProgress } from '../types/media';
@@ -163,6 +164,7 @@ export interface VideoPlayerModalProps {
   previewSourceRect?: { left: number; top: number; width: number; height: number } | null;
   logoUrl?: string;
   logoSourceRect?: { left: number; top: number; width: number; height: number } | null;
+  onRecoverStream?: (file:LocalFile,position:number)=>Promise<boolean>;
   allLocalFiles?: LocalFile[];
   initialFillToScreen?: boolean;
   onClose: (exitLogoRect?: { left: number; top: number; width: number; height: number } | null) => void;
@@ -205,6 +207,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   previewSourceRect,
   logoUrl,
   logoSourceRect,
+  onRecoverStream,
   allLocalFiles = [],
   initialFillToScreen = false,
   onClose,
@@ -1323,6 +1326,39 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     }
   }, [subtitleTracks]);
 
+  const recoverRef = useRef(onRecoverStream);
+  recoverRef.current = onRecoverStream;
+  const recovering = useRef(false);
+  const recoveryAttempts = useRef(0);
+  const playbackPath = useRef(activeFile.path);
+  playbackPath.current = activeFile.path;
+  const stallTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    playbackPath.current = activeFile.path;
+    return () => {
+      playbackPath.current = '';
+      clearTimeout(stallTimer.current);
+    };
+  }, [activeFile.path]);
+  const recoverStream = async (position: number) => {
+    if (!activeFile.remoteOwnerId || !recoverRef.current) return false;
+    if (recovering.current) return true;
+    recovering.current = true;
+    try {
+      while (recoveryAttempts.current < 4 && playbackPath.current === activeFile.path) {
+        await new Promise(resolve => setTimeout(resolve, 500 * 2 ** recoveryAttempts.current++));
+        if (playbackPath.current !== activeFile.path) return true;
+        try {
+          if (await recoverRef.current(activeFile, position)) return true;
+        } catch {
+          /* Wait for rediscovery. */
+        }
+      }
+      return false;
+    } finally {
+      recovering.current = false;
+    }
+  };
   // Resolve Video Stream URL & Subtitles
   useEffect(() => {
     let isMounted = true;
@@ -1479,7 +1515,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         if (isTauri) {
           setLoading(true);
           try {
-            console.info('[VideoPlayerModal] Initializing native player for:', activeFile.path);
+            console.info('[VideoPlayerModal] Initializing native player');
             const ok = await nativePlayerService.init();
             if (ok) {
               console.info('[VideoPlayerModal] Native player initialized successfully');
@@ -1504,6 +1540,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   durationRef.current = state.duration;
                 }
                 setIsPlaying(state.isPlaying);
+                if (state.isPlaying && state.isFrameReady) {
+                  recoveryAttempts.current = 0;
+                  syncEngine.reportPlayback(activeFile.playRequestId, 'playing');
+                }
                 checkPlaybackProgressRef.current(state.currentTime, state.duration > 0 ? state.duration : durationRef.current);
                 if (state.isFrameReady) {
                   if (frameSafetyTimeout) {
@@ -1613,7 +1653,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   }
                 }
                 if (state.error) {
-                  setError(state.error);
+                  const message = state.error;
+                  void recoverStream(currentTimeRef.current).then(ok => {
+                    if (!ok && isMounted) {
+                      setError(message);
+                      syncEngine.reportPlayback(activeFile.playRequestId, 'failed');
+                    }
+                  });
                   setLoading(false);
                 }
               });
@@ -1621,7 +1667,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               const unlistenEnded = nativePlayerService.onEnded(() => {
                 if (!isMounted) return;
                 setIsPlaying(false);
-                saveProgress(durationRef.current, durationRef.current, true);
+                if (activeFile.remoteOwnerId && currentTimeRef.current + 2 < durationRef.current) {
+                  void recoverStream(currentTimeRef.current).then(ok=>{
+                    if (isMounted && !ok) setError('The source disconnected before playback finished.');
+                  });
+                } else {
+                  saveProgress(durationRef.current, durationRef.current, true);
+                }
               });
 
               try {
@@ -1717,7 +1769,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         initialSeekTimeoutRef.current = null;
       }
     };
-  }, [activeFile.path, activeFile.filename, media.type]);
+  }, [activeFile.path, activeFile.filename, activeFile.playRequestId, media.type]);
 
   const discoverEmbeddedSubtitleTracks = useCallback(() => {
     const textTracks = videoRef.current?.textTracks;
@@ -1945,6 +1997,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   };
 
   const handlePlaying = () => {
+    clearTimeout(stallTimer.current);
+    recoveryAttempts.current = 0;
+    syncEngine.reportPlayback(activeFile.playRequestId, 'playing');
     setIsPlaying(true);
     if (!videoFrameReady) {
       setVideoFrameReady(true);
@@ -3027,6 +3082,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           }}
           onLoadedMetadata={handleLoadedMetadata}
           onSeeked={handleSeeked}
+          onWaiting={event=>{
+            if (!activeFile.remoteOwnerId) return;
+            clearTimeout(stallTimer.current);
+            const video=event.currentTarget;
+            const position=video.currentTime;
+            stallTimer.current=setTimeout(()=>{
+              if (!video.paused && video.currentTime===position && playbackPath.current===activeFile.path)
+                void recoverStream(position);
+            },8000);
+          }}
           onPlaying={handlePlaying}
           onPlay={() => setIsPlaying(true)}
           onPause={() => setIsPlaying(false)}
@@ -3035,9 +3100,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             const vid = e.currentTarget;
             const code = vid.error?.code;
             const msg = vid.error?.message;
-            console.error('[VideoPlayer] onError', { src: streamUrl, error: vid.error });
-            setError(`Playback error: ${msg || (code === 4 ? 'Unsupported format or codec' : 'File cannot be read')} at ${activeFile.path}`);
-            setLoading(false);
+            void recoverStream(vid.currentTime || currentTimeRef.current).then(ok => {
+              if (ok || playbackPath.current !== activeFile.path) return;
+              syncEngine.reportPlayback(activeFile.playRequestId, 'failed');
+              setError(msg || (code === 4 ? 'Unsupported format or codec' : 'File cannot be read'));
+              setLoading(false);
+            });
           }}
           onEnded={() => {
             setIsPlaying(false);

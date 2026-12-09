@@ -31,6 +31,8 @@ tauri-plugin-android-fs = { version = "30.2.0", features = ["protocol_content"] 
 tauri-plugin-fs = "2.7.1"
 libloading = "0.7"
 raw-window-handle = "0.6"
+mdns-sd = "0.17"
+uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk-sys = "0.6"

@@ -66,17 +66,20 @@ export const AddMediaModal: React.FC<AddMediaModalProps> = ({
     if (!isOpen) return;
     pushFocusSnapshot();
     let isMounted = true;
-    dbService.getSettings().then(settings => {
+    const refreshKeys = () => dbService.getSettings().then(settings => {
       if (!isMounted) return;
       const configured = type === 'VideoGame'
         ? Boolean((settings.twitch_client_id?.trim() && settings.twitch_client_secret?.trim()) || settings.rawg_api_key?.trim())
         : Boolean(settings.tmdb_api_key?.trim());
       setHasRequiredApiKeys(configured);
     }).catch(() => {});
+    void refreshKeys();
+    window.addEventListener('veyview:credentials',refreshKeys);
     if (isTvMode) {
       requestAnimationFrame(() => focusElementSafely(closeBtnRef.current, 'auto'));
     }
     return () => {
+      window.removeEventListener('veyview:credentials',refreshKeys);
       isMounted = false;
       requestAnimationFrame(() => popFocusSnapshot());
     };

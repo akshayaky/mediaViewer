@@ -1,3 +1,6 @@
+import { installJournal } from '../sync/changeJournal';
+import { groupSchema, providerSettingKeys, saveProviderSettings } from '../sync/groupState';
+import { getOrCreateLocalDeviceInfo } from '../sync/sqliteDelta';
 import DatabaseTauri from '@tauri-apps/plugin-sql';
 import {
   Media,
@@ -73,7 +76,16 @@ export class DatabaseService {
     }
   }
 
+  private initializing?: Promise<DatabaseTauri>;
   async init(): Promise<DatabaseTauri> {
+    if (!this.initializing) this.initializing = this.initialize().catch(error => {
+      this.initializing = undefined;
+      throw error;
+    });
+    return this.initializing;
+  }
+
+  private async initialize(): Promise<DatabaseTauri> {
     if (this.db && this.initialized) {
       return this.db;
     }
@@ -276,6 +288,8 @@ export class DatabaseService {
         updated_at TEXT NOT NULL,
         FOREIGN KEY(media_id) REFERENCES media(id) ON DELETE CASCADE
       )`,
+      ...groupSchema,
+      `CREATE TABLE IF NOT EXISTS peer_file_cache (owner TEXT NOT NULL, media_id TEXT NOT NULL, files TEXT NOT NULL, PRIMARY KEY(owner, media_id))`,
       `CREATE TABLE IF NOT EXISTS sync_devices (
         device_id TEXT PRIMARY KEY,
         device_name TEXT NOT NULL,
@@ -389,6 +403,7 @@ export class DatabaseService {
     await this.db.execute('CREATE INDEX IF NOT EXISTS idx_sync_avail_updated ON availability(updated_at, deleted_at);');
 
     await this.resolveLocalDeviceId();
+    await installJournal(this.db);
 
   }
 
@@ -1582,6 +1597,10 @@ export class DatabaseService {
     for (const row of rows) {
       const key = row.key;
       const val = row.value;
+      if (providerSettingKeys.has(key)) {
+        settings[key] = val;
+        continue;
+      }
       try {
         settings[key] = JSON.parse(val);
       } catch {
@@ -1591,6 +1610,16 @@ export class DatabaseService {
     return settings as AppSettings;
   }
 
+  public async saveProviderCredentials(values: Record<string,string>) {
+    if (!this.db) {
+      for (const [key,value] of Object.entries(values)) await this.saveSetting(key as keyof AppSettings,value);
+      return;
+    }
+    const executor = await this.getSqliteExecutor();
+    await saveProviderSettings(executor,(await getOrCreateLocalDeviceInfo(executor)).deviceId,values);
+    if (typeof window!=='undefined') window.dispatchEvent(new Event('veyview:group-updated'));
+  }
+
   public async saveSetting(key: keyof AppSettings, value: any): Promise<void> {
     if (!this.db) {
       if (typeof localStorage === 'undefined') return;
@@ -1598,6 +1627,10 @@ export class DatabaseService {
       const settings = stored ? JSON.parse(stored) : {};
       settings[key] = value;
       localStorage.setItem('app_settings', JSON.stringify(settings));
+      return;
+    }
+    if (providerSettingKeys.has(key)) {
+      await this.saveProviderCredentials({[key]:String(value ?? '')});
       return;
     }
     const strVal = typeof value === 'string' ? value : JSON.stringify(value);

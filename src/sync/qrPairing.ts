@@ -169,13 +169,7 @@ export function constantTimeEqual(a: string, b: string): boolean {
 
 export function generateRandomToken(byteLength = 24): string {
   const bytes = new Uint8Array(byteLength);
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < byteLength; i++) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
-  }
+  crypto.getRandomValues(bytes);
   return bytesToHex(bytes);
 }
 

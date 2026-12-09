@@ -1,3 +1,5 @@
+import { changePage, applyInventory, offsets, acknowledge, type ChangePage } from './changeJournal';
+import { readGroup, applyGroup, admitPairedMember, revokeMember, seal, openEnvelope, type GroupState } from './groupState';
 /**
  * High-level serverless LAN sync & QR pairing orchestrator.
  *
@@ -28,7 +30,6 @@ import {
   normalizeCandidateIps,
   parseQrPairingPayload,
   signAuthenticatedRequest,
-  unpairDevice as removePairedDevice,
   verifyAuthenticatedRequest,
 } from './qrPairing';
 import {
@@ -78,16 +79,82 @@ function toSyncError(code: string, err: unknown): SyncError {
   return { code, message: String(err), cause: err };
 }
 
+// Playback commands bypass this queue so background discovery cannot occupy their slots.
+class PeerQueue {
+  private active = 0;
+  private waiting: Array<() => void> = [];
+
+  async run<T>(items: T[], work: (item: T) => Promise<void>) {
+    await Promise.all(
+      items.map(async item => {
+        await new Promise<void>(resolve => {
+          if (this.active < 4) {
+            this.active++;
+            resolve();
+          } else this.waiting.push(resolve);
+        });
+        try {
+          await work(item);
+        } finally {
+          const next = this.waiting.shift();
+          if (next) next();
+          else this.active--;
+        }
+      })
+    );
+  }
+}
+
 export class SyncEngine {
+  private readonly peerQueue = new PeerQueue();
+  private readonly syncing = new Map<string,Promise<SyncApplyStats>>();
   private readonly transport: LanTransportAdapter;
   private readonly executor?: SqliteExecutor;
   private readonly preferredPort: number;
   private readonly requestTimeoutMs?: number;
   private readonly listeners = new Set<SyncStateListener>();
   private readonly remotePlayListeners = new Set<(req: RemotePlayRequest) => void>();
+  private readonly playbackCommands = new Map<string, {
+    controller: string; expires: number; status:'requested'|'playing'|'failed'; response:Promise<LanHttpResponse>;
+  }>();
+  public reportPlayback(requestId: string | undefined, status: 'playing' | 'failed') {
+    const command = requestId && this.playbackCommands.get(requestId);
+    if (command) command.status = status;
+  }
+
+  public async waitForPlayback(target: string, requestId: string) {
+    const peer = await getPairedDeviceCredential(target, this.executor);
+    if (!peer?.shared_secret) throw new Error('Player is unavailable.');
+    const endpoint = await this.resolvePeer(peer, peer.last_ip ? [peer.last_ip] : []);
+    const senderDeviceId = (await this.getLocalDeviceInfo()).deviceId;
+    const path = '/sync/play-status';
+    const body = JSON.stringify({ requestId, senderDeviceId });
+    for (let i = 0; i < 30; i++) {
+      const auth = signAuthenticatedRequest(peer.shared_secret, 'POST', path, body);
+      const { response } = await this.sendControl(peer, [endpoint.ip], endpoint.port, {
+        method: 'POST',
+        path,
+        body,
+        headers: {
+          'x-veyview-device-id': senderDeviceId,
+          'x-veyview-nonce': auth.nonce,
+          'x-veyview-timestamp': auth.timestamp,
+          'x-veyview-signature': auth.signature
+        }
+      });
+      if (response.status !== 200) throw new Error('Playback confirmation unavailable.');
+      const status = JSON.parse(response.body).status;
+      if (status === 'playing') return;
+      if (status === 'failed') throw new Error('The player could not start this file.');
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    throw new Error('The device received the request but has not confirmed playback.');
+  }
+
   private cachedPeerAvailableMediaIds = new Set<string>();
   private autoSyncTimer: ReturnType<typeof setInterval> | null = null;
   private autoSyncCleanup: (() => void) | null = null;
+  private retryDelay = new Map<string,{ms:number;until:number}>();
   private lastAutoSyncAttemptMs = 0;
 
   private state: SyncStateSnapshot = {
@@ -151,16 +218,60 @@ export class SyncEngine {
     return this.getLocalDeviceInfo();
   }
 
+  private knownPeers: SyncDeviceRecord[] = [];
+  private inventoryChanged() {
+    this.detailCache.clear();
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('veyview:inventory'));
+  }
+  private detailCache = new Map<string,RemotePeerAvailability[]>();
+
+  public async restoreAvailabilityCache() {
+    const db = this.executor ?? await dbService.getSqliteExecutor();
+    const devices = await this.getPairedDevices();
+    const rows = await db.select<Array<{owner:string;media_id:string;files:string}>>(`
+      SELECT owner,media_id,files FROM peer_file_cache WHERE media_id IN (
+        SELECT media_id FROM peer_file_cache GROUP BY media_id ORDER BY max(rowid) DESC LIMIT 50
+      )`);
+    const peers = new Map(devices.map(device=>[device.device_id,device]));
+    for (const row of rows) {
+      const device = peers.get(row.owner);
+      if (!device) continue;
+      const cached = this.detailCache.get(row.media_id) ?? [];
+      this.detailCache.set(row.media_id,[...cached.filter(item=>item.device.device_id!==row.owner),{
+        device,online:false,checking:true,files:JSON.parse(row.files)
+      }]);
+    }
+  }
+
+  public cachedPeersFor(mediaId: string): RemotePeerAvailability[] {
+    const cached = this.detailCache.get(mediaId);
+    return this.knownPeers.map(device => ({
+      device,
+      online: false,
+      checking: true,
+      files: cached?.find(result => result.device.device_id === device.device_id)?.files ?? []
+    }));
+  }
+
   public async getPairedDevices(): Promise<SyncDeviceRecord[]> {
-    return listPairedDevices(this.executor);
+    this.knownPeers = await listPairedDevices(this.executor);
+    return [...this.knownPeers];
   }
 
   public async unpairDevice(deviceId: string): Promise<void> {
-    await removePairedDevice(deviceId, this.executor);
+    this.knownPeers = this.knownPeers.filter(peer => peer.device_id !== deviceId);
+    this.detailCache.clear();
+    await revokeMember(
+      this.executor ?? (await dbService.getSqliteExecutor()),
+      deviceId,
+      (await this.getLocalDeviceInfo()).deviceId
+    );
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('veyview:group-updated'));
   }
 
   public async refreshCandidateIps(): Promise<string[]> {
     const ips = await this.transport.getCandidateIps();
+    if (this.state.hostingPort && this.state.localDevice) await this.transport.advertise?.(this.state.localDevice.deviceId,this.state.hostingPort).catch(()=>{});
     this.setState({ hostingIps: ips });
     return ips;
   }
@@ -171,6 +282,7 @@ export class SyncEngine {
       req => this.handleIncomingRequest(req),
       port
     );
+    await this.transport.advertise?.((await this.getLocalDeviceInfo()).deviceId,boundPort).catch(() => {});
     this.setState({
       hostingPort: boundPort,
       hostingIps: ips,
@@ -309,6 +421,8 @@ export class SyncEngine {
         activePeerId: null,
         error: null,
       });
+      await admitPairedMember(this.executor ?? await dbService.getSqliteExecutor(),saved.device_id,localDevice.deviceId);
+      await this.exchangeGroup(saved, [ip]);
       return saved;
     } catch (err) {
       if (err instanceof LanUnreachableError) {
@@ -331,7 +445,19 @@ export class SyncEngine {
    * Sends local deltas since `last_synced_at`, requests peer deltas since
    * `peer_cursor`, applies incoming rows, and updates both sync cursors.
    */
-  public async syncWithDevice(
+  public async syncWithDevice(deviceId: string, overrideIps?: string[]) {
+    const existing = this.syncing.get(deviceId);
+    if (existing) return existing;
+    const exchange = this.syncDevice(deviceId, overrideIps);
+    this.syncing.set(deviceId, exchange);
+    try {
+      return await exchange;
+    } finally {
+      this.syncing.delete(deviceId);
+    }
+  }
+
+  private async syncDevice(
     deviceId: string,
     overrideIps?: string[]
   ): Promise<SyncApplyStats> {
@@ -346,9 +472,9 @@ export class SyncEngine {
       ...(overrideIps ?? []),
       ...(peer.last_ip ? [peer.last_ip] : []),
     ]);
-    const port = peer.last_port ?? this.preferredPort;
+    let port = peer.last_port ?? this.preferredPort;
 
-    if (candidateIps.length === 0) {
+    if (candidateIps.length === 0 && !this.transport.resolve) {
       const err = new Error(`No known LAN IP address for ${peer.device_name}.`);
       this.setStatus('offline', {
         activePeerId: deviceId,
@@ -361,6 +487,16 @@ export class SyncEngine {
 
     try {
       const localDevice = await this.getLocalDeviceInfo();
+      const endpoint = await this.resolvePeer(peer,candidateIps);
+      candidateIps.unshift(endpoint.ip);
+      port = endpoint.port;
+      if (await this.exchangeGroup(peer,[endpoint.ip],port)) {
+        const stats = await this.exchangePages(peer,endpoint);
+        const now = new Date().toISOString();
+        await updateLastSyncedAt(deviceId,now,this.executor);
+        this.setStatus('idle',{activePeerId:null,lastSyncedAt:now,lastStats:stats,error:null});
+        return stats;
+      }
       const outgoingDelta = await exportDeltaSince(peer.last_synced_at, this.executor);
       const localIps =
         this.state.hostingIps.length > 0
@@ -380,8 +516,8 @@ export class SyncEngine {
       const rawBody = JSON.stringify(exchangeReq);
       const auth = signAuthenticatedRequest(peer.shared_secret, 'POST', '/sync/exchange', rawBody);
 
-      const { ip, response } = await tryRequestAcrossCandidateIps(
-        this.transport,
+      const { ip, response } = await this.sendControl(
+        peer,
         candidateIps,
         port,
         {
@@ -451,7 +587,7 @@ export class SyncEngine {
   public async syncAllPairedDevices(): Promise<Record<string, SyncApplyStats | SyncError>> {
     const devices = await this.getPairedDevices();
     const results: Record<string, SyncApplyStats | SyncError> = {};
-    for (const device of devices) {
+    await this.peerQueue.run(devices,async device => {
       try {
         results[device.device_id] = await this.syncWithDevice(device.device_id);
       } catch (err) {
@@ -460,14 +596,15 @@ export class SyncEngine {
           err
         );
       }
-    }
+    });
     return results;
   }
 
   public async queryPeerMediaFiles(
     deviceId: string,
     mediaId: string,
-    overrideIps?: string[]
+    overrideIps?: string[],
+    options: Pick<MediaFilesQueryRequest, "metadataOnly" | "fileId"> = {}
   ): Promise<RemotePeerAvailability> {
     const peer = await getPairedDeviceCredential(deviceId, this.executor);
     if (!peer || !peer.shared_secret) {
@@ -478,9 +615,9 @@ export class SyncEngine {
       ...(overrideIps ?? []),
       ...(peer.last_ip ? [peer.last_ip] : []),
     ]);
-    const port = peer.last_port ?? this.preferredPort;
+    let port = peer.last_port ?? this.preferredPort;
 
-    if (candidateIps.length === 0) {
+    if (candidateIps.length === 0 && !this.transport.resolve) {
       return {
         device: peer,
         online: false,
@@ -491,16 +628,20 @@ export class SyncEngine {
 
     try {
       const localDevice = await this.getLocalDeviceInfo();
+      const endpoint = await this.resolvePeer(peer,candidateIps);
+      candidateIps.unshift(endpoint.ip);
+      port = endpoint.port;
       const bodyPayload: MediaFilesQueryRequest = {
         version: 1,
         senderDeviceId: localDevice.deviceId,
         mediaId,
+        ...options,
       };
       const rawBody = JSON.stringify(bodyPayload);
       const auth = signAuthenticatedRequest(peer.shared_secret, 'POST', '/sync/media-files', rawBody);
 
-      const { ip, response } = await tryRequestAcrossCandidateIps(
-        this.transport,
+      const { ip, response } = await this.sendControl(
+        peer,
         candidateIps,
         port,
         {
@@ -562,10 +703,57 @@ export class SyncEngine {
     }
   }
 
-  public async queryAllPeersMediaFiles(mediaId: string): Promise<RemotePeerAvailability[]> {
+  public async queryAllPeersMediaFiles(
+    mediaId: string,
+    publish?: (peers: RemotePeerAvailability[]) => void
+  ): Promise<RemotePeerAvailability[]> {
     const devices = await this.getPairedDevices();
-    if (devices.length === 0) return [];
-    return Promise.all(devices.map(d => this.queryPeerMediaFiles(d.device_id, mediaId)));
+    const db = this.executor ?? (await dbService.getSqliteExecutor());
+    const cached = await db.select<Array<{ owner: string; files: string }>>(
+      'SELECT owner, files FROM peer_file_cache WHERE media_id = ?',
+      [mediaId]
+    );
+    const cache = new Map(cached.map(row => [row.owner, row.files]));
+    const inventory = await db.select<Array<{ owner: string; files: string }>>(
+      'SELECT owner,json_group_array(json(metadata)) files FROM peer_inventory WHERE media_id=? GROUP BY owner',
+      [mediaId]
+    );
+    for (const row of inventory) if (!cache.has(row.owner)) cache.set(row.owner, row.files);
+    const results: RemotePeerAvailability[] = devices.map(device => ({
+      device,
+      online: false,
+      checking: true,
+      files: JSON.parse(cache.get(device.device_id) ?? '[]')
+    }));
+    publish?.([...results]);
+    devices.sort((a, b) => Number(cache.has(b.device_id)) - Number(cache.has(a.device_id)));
+    await this.peerQueue.run(devices, async device => {
+      const index = results.findIndex(result => result.device.device_id === device.device_id);
+      const result = await this.queryPeerMediaFiles(device.device_id, mediaId, undefined, {
+        metadataOnly: true
+      });
+      results[index] = result;
+      publish?.([...results]);
+      if (result.online) {
+        const files = result.files.map(({ streamUrl, streamToken, subtitles, ...metadata }) => metadata);
+        await db.execute('INSERT OR REPLACE INTO peer_file_cache(owner, media_id, files) VALUES (?, ?, ?)', [
+          device.device_id,
+          mediaId,
+          JSON.stringify(files)
+        ]);
+      }
+    });
+    this.detailCache.delete(mediaId);
+    if (this.detailCache.size >= 50) this.detailCache.delete(this.detailCache.keys().next().value!);
+    this.detailCache.set(mediaId, results);
+    return results;
+  }
+
+  public async preparePeerFile(owner: string, mediaId: string, fileId: string) {
+    const result = await this.queryPeerMediaFiles(owner, mediaId, undefined, { fileId });
+    const file = result.files.find(file => file.id === fileId);
+    if (!file?.streamUrl) throw new Error('The selected source file is unavailable.');
+    return file;
   }
 
   public getCachedPeerAvailableMediaIds(): Set<string> {
@@ -581,13 +769,15 @@ export class SyncEngine {
     }
 
     const localDevice = await this.getLocalDeviceInfo();
-    await Promise.all(
-      devices.map(async peer => {
+    await this.peerQueue.run(devices, async peer => {
         if (!peer.shared_secret) return;
         const candidateIps = normalizeCandidateIps(peer.last_ip ? [peer.last_ip] : []);
-        if (candidateIps.length === 0) return;
-        const port = peer.last_port ?? this.preferredPort;
+        if (candidateIps.length === 0 && !this.transport.resolve) return;
+        let port = peer.last_port ?? this.preferredPort;
         try {
+          const endpoint = await this.resolvePeer(peer,candidateIps);
+          candidateIps.unshift(endpoint.ip);
+          port = endpoint.port;
           const rawBody = JSON.stringify({
             version: 1,
             senderDeviceId: localDevice.deviceId,
@@ -598,8 +788,8 @@ export class SyncEngine {
             '/sync/available-media-ids',
             rawBody
           );
-          const { response } = await tryRequestAcrossCandidateIps(
-            this.transport,
+          const { response } = await this.sendControl(
+            peer,
             candidateIps,
             port,
             {
@@ -625,8 +815,7 @@ export class SyncEngine {
         } catch {
           // Ignore offline peers
         }
-      })
-    );
+    });
     this.cachedPeerAvailableMediaIds = availableIds;
     return availableIds;
   }
@@ -645,16 +834,23 @@ export class SyncEngine {
       ...(overrideIps ?? []),
       ...(peer.last_ip ? [peer.last_ip] : []),
     ]);
-    const port = peer.last_port ?? this.preferredPort;
+    let port = peer.last_port ?? this.preferredPort;
 
-    if (candidateIps.length === 0) {
+    if (candidateIps.length === 0 && !this.transport.resolve) {
       throw new Error(`No known LAN IP address for ${peer.device_name}.`);
     }
 
     const localDevice = await this.getLocalDeviceInfo();
+    const endpoint = await this.resolvePeer(peer,candidateIps);
+    candidateIps.unshift(endpoint.ip);
+    port = endpoint.port;
     let resolvedStreamUrl = payload.streamUrl;
     let resolvedSubtitles = payload.subtitles;
-    if (!resolvedStreamUrl && payload.localFilePath) {
+    const db = this.executor ?? await dbService.getSqliteExecutor();
+    const modern = await db.select<unknown[]>('SELECT 1 FROM group_member WHERE id=?',[deviceId]);
+    if (payload.ownerDeviceId && payload.ownerDeviceId!==localDevice.deviceId && !modern.length)
+      throw new Error('Update the playback device to stream from a third device.');
+    if (!resolvedStreamUrl && payload.localFilePath && !(modern.length && payload.ownerDeviceId && payload.fileId)) {
       const localIps =
         this.state.hostingIps.length > 0
           ? this.state.hostingIps
@@ -667,14 +863,14 @@ export class SyncEngine {
       if (isTauriRuntime()) {
         const { invoke } = await import('@tauri-apps/api/core');
         const grant = await invoke<{ port: number; token: string }>('register_stream_token', {
-          filePath: payload.localFilePath,
+          filePath: payload.localFilePath, ttlSecs:900, recipient:deviceId,
         });
         resolvedStreamUrl = `http://${senderIp}:${grant.port}/stream?token=${encodeURIComponent(grant.token)}`;
       } else {
         resolvedStreamUrl = `http://${senderIp}:18492/stream?token=push_${encodeURIComponent(payload.fileId || payload.mediaId)}`;
       }
       if (!resolvedSubtitles) {
-        const collected = await this.collectExternalSubtitlesForFile(executor, payload.fileId, payload.localFilePath);
+        const collected = await this.collectExternalSubtitlesForFile(executor, payload.fileId, payload.localFilePath, deviceId);
         if (collected.subtitles.length > 0) {
           resolvedSubtitles = collected.subtitles.map(sub => {
             const port = collected.streamPort || 18492;
@@ -693,14 +889,16 @@ export class SyncEngine {
       senderDeviceId: localDevice.deviceId,
       senderDeviceName: localDevice.deviceName,
       ...restPayload,
+      targetDeviceId: deviceId,
+      requestId: payload.requestId ?? crypto.randomUUID(),
       streamUrl: resolvedStreamUrl,
       subtitles: resolvedSubtitles,
     };
     const rawBody = JSON.stringify(requestPayload);
     const auth = signAuthenticatedRequest(peer.shared_secret, 'POST', '/sync/remote-play', rawBody);
 
-    const { response } = await tryRequestAcrossCandidateIps(
-      this.transport,
+    const { response } = await this.sendControl(
+      peer,
       candidateIps,
       port,
       {
@@ -759,29 +957,25 @@ export class SyncEngine {
       if (now - this.lastAutoSyncAttemptMs < minFocusGapMs) {
         return;
       }
+      if (isTauriRuntime()) {
+        if (!this.state.hostingPort) await this.startHosting().catch(() => {});
+        else await this.refreshCandidateIps().catch(() => {});
+      }
       const devices = await this.getPairedDevices().catch(() => []);
       if (devices.length === 0) return;
 
       this.lastAutoSyncAttemptMs = now;
-      for (const device of devices) {
-        const candidateIps = normalizeCandidateIps(device.last_ip ? [device.last_ip] : []);
-        if (candidateIps.length === 0) continue;
-
-        const port = device.last_port ?? this.preferredPort;
-        const isReachable = await tryRequestAcrossCandidateIps(
-          this.transport,
-          candidateIps,
-          port,
-          { method: 'GET', path: '/sync/ping', headers: {}, body: '' },
-          Math.min(this.requestTimeoutMs ?? 1200, 1200)
-        ).then(() => true, () => false);
-
-        if (!isReachable) continue;
-
-        await this.syncWithDevice(device.device_id).catch(() => {
-          // Offline/unreachable peers are reflected in state without crashing.
-        });
-      }
+      await this.peerQueue.run(devices, async device => {
+        const delay = this.retryDelay.get(device.device_id);
+        if (delay && now < delay.until) return;
+        try {
+          await this.syncWithDevice(device.device_id);
+          this.retryDelay.delete(device.device_id);
+        } catch {
+          const ms = Math.min((delay?.ms ?? 5000)*2,300000);
+          this.retryDelay.set(device.device_id,{ms,until:Date.now()+ms});
+        }
+      });
     };
 
     void triggerBackgroundSync();
@@ -792,15 +986,31 @@ export class SyncEngine {
 
     if (typeof window !== 'undefined') {
       const onResume = () => {
+        this.lastAutoSyncAttemptMs=0;
+        this.retryDelay.clear();
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         void triggerBackgroundSync();
       };
+      const addressChanged = (event:Event) => {
+        const id = (event as CustomEvent<string>).detail;
+        if (this.knownPeers.some(peer=>peer.device_id.toLowerCase()===id)) onResume();
+      };
+      let groupTimer:ReturnType<typeof setTimeout> | undefined;
+      const groupUpdated = () => {
+        clearTimeout(groupTimer);
+        groupTimer=setTimeout(()=>void this.syncAllPairedDevices().catch(()=>{}),300);
+      };
+      window.addEventListener('veyview:group-updated',groupUpdated);
+      window.addEventListener('veyview:peer-address',addressChanged);
       window.addEventListener('focus', onResume);
       window.addEventListener('online', onResume);
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', onResume);
       }
       this.autoSyncCleanup = () => {
+        clearTimeout(groupTimer);
+        window.removeEventListener('veyview:group-updated',groupUpdated);
+        window.removeEventListener('veyview:peer-address',addressChanged);
         window.removeEventListener('focus', onResume);
         window.removeEventListener('online', onResume);
         if (typeof document !== 'undefined') {
@@ -825,16 +1035,301 @@ export class SyncEngine {
   // INCOMING LAN HOST REQUEST HANDLERS
   // ==========================================
 
+  private async resolvePeer(peer: SyncDeviceRecord, ips: string[]) {
+    const knownPort = peer.last_port ?? this.preferredPort;
+    const discovered = (await this.transport.resolve?.(peer.device_id).catch(() => [])) ?? [];
+    const db = this.executor ?? (await dbService.getSqliteExecutor());
+    const hints = await db.select<Array<{ ip: string; port: number }>>(
+      'SELECT ip,port FROM group_endpoint WHERE id=?',
+      [peer.device_id]
+    );
+    if (!discovered.length && !hints.length && ips.length) return { ip: ips[0], port: knownPort };
+    const candidates = [...ips.map(ip => ({ ip, port: knownPort })), ...discovered, ...hints];
+    const local = await this.getLocalDeviceInfo();
+    const path = '/sync/v2/identify';
+    const checked = new Set<string>();
+    for (const { ip, port } of candidates) {
+      if (checked.has(ip + ':' + port)) continue;
+      checked.add(ip + ':' + port);
+      try {
+        const challenge = crypto.randomUUID();
+        const context = [local.deviceId, peer.device_id, challenge].join('/');
+        const envelope = await seal(peer.shared_secret!, context, { challenge });
+        const response = await this.transport.sendRequest(
+          ip,
+          port,
+          {
+            method: 'POST',
+            path,
+            headers: {},
+            body: JSON.stringify({ senderDeviceId: local.deviceId, challenge, envelope })
+          },
+          1200
+        );
+        if (response.status === 404 && ips.includes(ip) && port === knownPort) continue;
+        if (response.status !== 200) continue;
+        const proof = await openEnvelope<string>(
+          peer.shared_secret!,
+          context + '/reply',
+          JSON.parse(response.body)
+        );
+        if (proof !== challenge) continue;
+        if (ip !== peer.last_ip || port !== peer.last_port) {
+          const db = this.executor ?? (await dbService.getSqliteExecutor());
+          await db.execute('UPDATE sync_devices SET last_ip=?,last_port=? WHERE device_id=?', [
+            ip,
+            port,
+            peer.device_id
+          ]);
+        }
+        return { ip, port };
+      } catch {
+        /* Try the next interface. */
+      }
+    }
+    if (ips.length) return { ip: ips[0], port: knownPort };
+    throw new Error('Device has no verified LAN address.');
+  }
+
+  private async sendControl(
+    peer: SyncDeviceRecord,
+    ips: string[],
+    port: number,
+    req: LanHttpRequest,
+    timeout?: number
+  ) {
+    const db = this.executor ?? (await dbService.getSqliteExecutor());
+    const members = await db.select<unknown[]>('SELECT 1 FROM group_member WHERE id=?', [peer.device_id]);
+    if (!members.length) return tryRequestAcrossCandidateIps(this.transport, ips, port, req, timeout);
+    const local = await this.getLocalDeviceInfo();
+    const nonce = crypto.randomUUID();
+    const path = '/sync/v2/control';
+    const context = [path, local.deviceId, peer.device_id, nonce].join('/');
+    const envelope = await seal(peer.shared_secret!, context, req);
+    const { ip, response } = await tryRequestAcrossCandidateIps(
+      this.transport,
+      ips,
+      port,
+      {
+        method: 'POST',
+        path,
+        headers: {},
+        body: JSON.stringify({ senderDeviceId: local.deviceId, nonce, envelope })
+      },
+      timeout
+    );
+    if (response.status !== 200) throw new Error('Device control channel unavailable.');
+    return {
+      ip,
+      response: await openEnvelope<LanHttpResponse>(
+        peer.shared_secret!,
+        context + '/reply',
+        JSON.parse(response.body)
+      )
+    };
+  }
+
+  private async receiveControl(req: LanHttpRequest): Promise<LanHttpResponse> {
+    const { senderDeviceId, nonce, envelope } = JSON.parse(req.body);
+    const peer = await getPairedDeviceCredential(senderDeviceId, this.executor);
+    if (!peer?.shared_secret) return { status: 401, body: '' };
+    const local = await this.getLocalDeviceInfo();
+    const context = [req.path, senderDeviceId, local.deviceId, nonce].join('/');
+    const inner = await openEnvelope<LanHttpRequest>(peer.shared_secret, context, envelope);
+    if (
+      inner.method !== 'POST' ||
+      !['/sync/media-files', '/sync/remote-play', '/sync/available-media-ids', '/sync/play-status'].includes(
+        inner.path
+      )
+    )
+      return { status: 400, body: '' };
+    const response = await this.handleIncomingRequest({ ...inner, remoteIp: req.remoteIp });
+    return {
+      status: 200,
+      body: JSON.stringify(await seal(peer.shared_secret, context + '/reply', response))
+    };
+  }
+
+  private async exchangeGroup(
+    peer: SyncDeviceRecord,
+    ips: string[],
+    port = peer.last_port ?? this.preferredPort
+  ) {
+    if (!peer.shared_secret || !crypto.subtle) return;
+    const local = await this.getLocalDeviceInfo();
+    const db = this.executor ?? (await dbService.getSqliteExecutor());
+    const ping = await tryRequestAcrossCandidateIps(
+      this.transport,
+      ips,
+      port,
+      { method: 'GET', path: '/sync/ping', headers: {}, body: '' },
+      this.requestTimeoutMs
+    );
+    const capability = ping.response.status === 200 && JSON.parse(ping.response.body).groupVersion === 2;
+    if (!capability) {
+      if ((await db.select<unknown[]>('SELECT 1 FROM group_member WHERE id=?', [peer.device_id])).length)
+        throw new Error('Paired device no longer supports its encrypted connection.');
+      return false;
+    }
+    const path = '/sync/v2/group';
+    const nonce = crypto.randomUUID();
+    const context = [path, local.deviceId, peer.device_id, nonce].join('/');
+    const state = await readGroup(db, local, this.state.hostingIps[0], this.state.hostingPort);
+    const envelope = await seal(peer.shared_secret, context, state);
+    const body = JSON.stringify({ senderDeviceId: local.deviceId, nonce, envelope });
+    const auth = signAuthenticatedRequest(peer.shared_secret, 'POST', path, body);
+    const { response } = await tryRequestAcrossCandidateIps(
+      this.transport,
+      ips,
+      port,
+      {
+        method: 'POST',
+        path,
+        body,
+        headers: {
+          'x-veyview-device-id': local.deviceId,
+          'x-veyview-nonce': auth.nonce,
+          'x-veyview-signature': auth.signature,
+          'x-veyview-timestamp': auth.timestamp
+        }
+      },
+      this.requestTimeoutMs
+    );
+    if (response.status === 404) {
+      const trusted = await db.select<unknown[]>('SELECT 1 FROM group_member WHERE id=?', [peer.device_id]);
+      if (trusted.length) throw new Error('Paired device no longer supports its encrypted connection.');
+      return false;
+    }
+    if (response.status !== 200) throw new Error('Device group authentication failed.');
+    const changed = await applyGroup(
+      db,
+      local,
+      peer,
+      await openEnvelope<GroupState>(peer.shared_secret, context + '/reply', JSON.parse(response.body))
+    );
+    if (changed && typeof window !== 'undefined') window.dispatchEvent(new Event('veyview:group-updated'));
+    return true;
+  }
+
+  private async exchangePages(peer: SyncDeviceRecord, endpoint: { ip: string; port: number }) {
+    const db = this.executor ?? (await dbService.getSqliteExecutor());
+    const local = await this.getLocalDeviceInfo();
+    const path = '/sync/v2/page';
+    let total: SyncApplyStats | undefined;
+    while (true) {
+      const cursor = await offsets(db, peer.device_id);
+      const page = await changePage(db, local, cursor.sent);
+      const nonce = crypto.randomUUID();
+      const context = [path, local.deviceId, peer.device_id, nonce].join('/');
+      const envelope = await seal(peer.shared_secret!, context, { page, after: cursor.received });
+      const response = await this.transport.sendRequest(
+        endpoint.ip,
+        endpoint.port,
+        {
+          method: 'POST',
+          path,
+          headers: {},
+          body: JSON.stringify({ senderDeviceId: local.deviceId, nonce, envelope })
+        },
+        30000
+      );
+      if (response.status !== 200) throw new Error('Library sync page was rejected.');
+      const incoming = await openEnvelope<ChangePage>(
+        peer.shared_secret!,
+        context + '/reply',
+        JSON.parse(response.body)
+      );
+      const stats = await applyDelta(incoming.delta, db);
+      await applyInventory(db, peer.device_id, incoming);
+      if (incoming.files.length) this.inventoryChanged();
+      await acknowledge(db, peer.device_id, page.end, incoming.end);
+      if (!total) total = stats;
+      else
+        for (const metric of ['inserted', 'updated', 'skipped', 'deleted'] as const) {
+          total[metric] += stats[metric];
+          for (const table of Object.keys(stats.byTable) as Array<keyof typeof stats.byTable>)
+            total.byTable[table][metric] += stats.byTable[table][metric];
+        }
+      if (!page.more && !incoming.more) return total;
+    }
+  }
+
+  private async receivePage(req: LanHttpRequest): Promise<LanHttpResponse> {
+    const { senderDeviceId, nonce, envelope } = JSON.parse(req.body);
+    const db = this.executor ?? (await dbService.getSqliteExecutor());
+    const peer = await getPairedDeviceCredential(senderDeviceId, db);
+    if (!peer?.shared_secret) return { status: 401, body: '' };
+    const local = await this.getLocalDeviceInfo();
+    const context = [req.path, senderDeviceId, local.deviceId, nonce].join('/');
+    const { page, after } = await openEnvelope<{ page: ChangePage; after: number }>(
+      peer.shared_secret,
+      context,
+      envelope
+    );
+    await applyDelta(page.delta, db);
+    await applyInventory(db, senderDeviceId, page);
+    if (page.files.length) this.inventoryChanged();
+    await acknowledge(db, senderDeviceId, after, page.end);
+    const reply = await changePage(db, local, after);
+    return { status: 200, body: JSON.stringify(await seal(peer.shared_secret, context + '/reply', reply)) };
+  }
+
+  private async receiveGroup(req: LanHttpRequest): Promise<LanHttpResponse> {
+    const auth = await this.verifySignedPeerRequest<{
+      senderDeviceId: string;
+      nonce: string;
+      envelope: Awaited<ReturnType<typeof seal>>;
+    }>(req, req.path);
+    if (!auth.ok) return auth.response;
+    const { peer, payload } = auth;
+    const local = await this.getLocalDeviceInfo();
+    const context = [req.path, peer.device_id, local.deviceId, payload.nonce].join('/');
+    const db = this.executor ?? (await dbService.getSqliteExecutor());
+    const group = await openEnvelope<GroupState>(peer.shared_secret!, context, payload.envelope);
+    // Seed local existing values before comparing incoming revisions.
+    await readGroup(db, local, this.state.hostingIps[0], this.state.hostingPort);
+    const changed = await applyGroup(db, local, peer, group);
+    if (changed && typeof window !== 'undefined') window.dispatchEvent(new Event('veyview:group-updated'));
+    const reply = await readGroup(db, local, this.state.hostingIps[0], this.state.hostingPort);
+    return { status: 200, body: JSON.stringify(await seal(peer.shared_secret!, context + '/reply', reply)) };
+  }
+
   private async handleIncomingRequest(req: LanHttpRequest): Promise<LanHttpResponse> {
+    if (req.method === 'POST' && req.path === '/sync/play-status') {
+      const auth = await this.verifySignedPeerRequest<{ senderDeviceId: string; requestId: string }>(
+        req,
+        req.path
+      );
+      if (!auth.ok) return auth.response;
+      const command = this.playbackCommands.get(auth.payload.requestId);
+      if (!command || command.controller !== auth.peer.device_id) return { status: 404, body: '' };
+      return { status: 200, body: JSON.stringify({ status: command.status }) };
+    }
+    if (req.method === 'POST' && req.path === '/sync/v2/control') return this.receiveControl(req);
+    if (req.method === 'POST' && req.path === '/sync/v2/page') return this.receivePage(req);
+    if (req.method === 'POST' && req.path === '/sync/v2/identify') {
+      const { senderDeviceId, challenge, envelope } = JSON.parse(req.body);
+      const peer = await getPairedDeviceCredential(senderDeviceId, this.executor);
+      if (!peer?.shared_secret) return { status: 401, body: '' };
+      const context = [senderDeviceId, (await this.getLocalDeviceInfo()).deviceId, challenge].join('/');
+      const proof = await openEnvelope<{ challenge: string }>(peer.shared_secret, context, envelope);
+      if (proof.challenge !== challenge) return { status: 401, body: '' };
+      return {
+        status: 200,
+        body: JSON.stringify(await seal(peer.shared_secret, context + '/reply', challenge))
+      };
+    }
+    if (req.method === 'POST' && req.path === '/sync/v2/group') return this.receiveGroup(req);
     if (req.method === 'GET' && req.path === '/sync/ping') {
       const localDevice = await this.getLocalDeviceInfo();
       return {
         status: 200,
         body: JSON.stringify({
           ok: true,
+          groupVersion: crypto.subtle ? 2 : 1,
           deviceId: localDevice.deviceId,
-          deviceName: localDevice.deviceName,
-        }),
+          deviceName: localDevice.deviceName
+        })
       };
     }
 
@@ -860,7 +1355,7 @@ export class SyncEngine {
 
     return {
       status: 404,
-      body: JSON.stringify({ error: `Unknown sync route: ${req.method} ${req.path}` }),
+      body: JSON.stringify({ error: `Unknown sync route: ${req.method} ${req.path}` })
     };
   }
 
@@ -959,19 +1454,24 @@ export class SyncEngine {
     }>>(
       `SELECT id, media_id, path, filename, extension, size, file_type, season, episode, end_episode, parsed_title, parsed_year
        FROM local_file
-       WHERE media_id = ? AND file_exists = 1`,
-      [payload.mediaId]
+       WHERE media_id = ? AND file_exists = 1 AND (? IS NULL OR id = ?)`,
+      [payload.mediaId, payload.fileId ?? null, payload.fileId ?? null]
     );
 
     let streamPort = 0;
     const files: RemoteMediaFileInfo[] = [];
 
     for (const row of rows) {
+      if (payload.metadataOnly) {
+        const {path: _localPath, ...metadata} = row;
+        files.push({...metadata, streamToken: ''});
+        continue;
+      }
       let token = `mock_token_${row.id}`;
       if (isTauriRuntime()) {
         const { invoke } = await import('@tauri-apps/api/core');
         const grant = await invoke<{ port: number; token: string }>('register_stream_token', {
-          filePath: row.path,
+          filePath: row.path, ttlSecs: 900, recipient:authResult.peer.device_id,
         });
         streamPort = grant.port;
         token = grant.token;
@@ -979,7 +1479,7 @@ export class SyncEngine {
         streamPort = 18492;
       }
 
-      const collectedSubs = await this.collectExternalSubtitlesForFile(executor, row.id, row.path);
+      const collectedSubs = await this.collectExternalSubtitlesForFile(executor, row.id, row.path, authResult.peer.device_id);
       if (collectedSubs.streamPort && !streamPort) {
         streamPort = collectedSubs.streamPort;
       }
@@ -1020,24 +1520,88 @@ export class SyncEngine {
     const authResult = await this.verifySignedPeerRequest<RemotePlayRequest>(req, '/sync/remote-play');
     if (!authResult.ok) return authResult.response;
 
-    const { payload } = authResult;
+    const { payload, peer } = authResult;
+    if (!payload.requestId) return this.dispatchRemotePlay(req, payload);
+    const now = Date.now();
+    for (const [id, command] of this.playbackCommands)
+      if (command.expires < now) this.playbackCommands.delete(id);
+    const existing = this.playbackCommands.get(payload.requestId);
+    if (existing)
+      return existing.controller === peer.device_id ? existing.response : { status: 409, body: '' };
+    const response = this.dispatchRemotePlay(req, payload);
+    this.playbackCommands.set(payload.requestId, {
+      controller: peer.device_id,
+      expires: now + 600000,
+      status: 'requested',
+      response
+    });
+    return response;
+  }
+
+  private async dispatchRemotePlay(
+    req: LanHttpRequest,
+    payload: RemotePlayRequest
+  ): Promise<LanHttpResponse> {
     const executor = this.executor ?? (await dbService.getSqliteExecutor());
     const localDevice = await this.getLocalDeviceInfo();
-
+    if (payload.targetDeviceId && payload.targetDeviceId !== localDevice.deviceId) {
+      return { status: 409, body: JSON.stringify({ reason: 'Wrong playback target.' }) };
+    }
+    const externalOwner = payload.ownerDeviceId && payload.ownerDeviceId !== localDevice.deviceId;
+    if (externalOwner) {
+      try {
+        const file = await this.preparePeerFile(
+          payload.ownerDeviceId!,
+          payload.mediaId,
+          payload.fileId ?? ''
+        );
+        if (
+          payload.episode &&
+          (file.season !== payload.season ||
+            !file.episode ||
+            file.episode > payload.episode ||
+            (file.end_episode ?? file.episode) < payload.episode)
+        ) {
+          throw new Error('Wrong episode');
+        }
+        Object.assign(payload, {
+          streamUrl: file.streamUrl,
+          subtitles: file.subtitles,
+          filename: file.filename,
+          extension: file.extension,
+          size: file.size,
+          fileType: file.file_type
+        });
+      } catch {
+        return { status: 404, body: JSON.stringify({ reason: 'The requested owner file is unavailable.' }) };
+      }
+    }
     let matchingFiles: Array<{ id: string }> = [];
-    if (payload.fileId) {
+    if (!externalOwner && payload.fileId) {
       matchingFiles = await executor.select<Array<{ id: string }>>(
-        'SELECT id FROM local_file WHERE id = ? AND media_id = ? AND file_exists = 1 LIMIT 1',
-        [payload.fileId, payload.mediaId]
+        'SELECT id FROM local_file WHERE id = ? AND media_id = ? AND file_exists = 1 AND (? IS NULL OR (season=? AND ? BETWEEN episode AND COALESCE(end_episode,episode))) LIMIT 1',
+        [
+          payload.fileId,
+          payload.mediaId,
+          payload.episode || null,
+          payload.season ?? null,
+          payload.episode ?? null
+        ]
       );
     }
-    if (matchingFiles.length === 0 && payload.season !== undefined && payload.episode !== undefined) {
+    if (
+      !externalOwner &&
+      !payload.fileId &&
+      matchingFiles.length === 0 &&
+      payload.season !== undefined &&
+      payload.episode !== undefined
+    ) {
       matchingFiles = await executor.select<Array<{ id: string }>>(
-        'SELECT id FROM local_file WHERE media_id = ? AND season = ? AND episode = ? AND file_exists = 1 LIMIT 1',
+        'SELECT id FROM local_file WHERE media_id = ? AND season = ? AND ? BETWEEN episode AND COALESCE(end_episode, episode) AND file_exists = 1 LIMIT 1',
         [payload.mediaId, payload.season, payload.episode]
       );
     }
-    if (matchingFiles.length === 0) {
+    if (!externalOwner && !payload.fileId && !payload.episode && matchingFiles.length === 0) {
       matchingFiles = await executor.select<Array<{ id: string }>>(
         'SELECT id FROM local_file WHERE media_id = ? AND file_exists = 1 LIMIT 1',
         [payload.mediaId]
@@ -1050,17 +1614,17 @@ export class SyncEngine {
         accepted: false,
         responderDeviceId: localDevice.deviceId,
         responderDeviceName: localDevice.deviceName,
-        reason: 'Media file is not available on this device.',
+        reason: 'Media file is not available on this device.'
       };
       return {
         status: 404,
-        body: JSON.stringify(resp),
+        body: JSON.stringify(resp)
       };
     }
 
     let resolvedStreamUrl = payload.streamUrl;
     let resolvedSubtitles = payload.subtitles;
-    if (req.remoteIp) {
+    if (!externalOwner && req.remoteIp) {
       const cleanRemoteIp = req.remoteIp.replace(/^::ffff:/i, '').trim();
       if (isRoutableLanIpv4(cleanRemoteIp)) {
         const rewriteHost = (rawUrl?: string) => {
@@ -1077,24 +1641,26 @@ export class SyncEngine {
         if (resolvedSubtitles && resolvedSubtitles.length > 0) {
           resolvedSubtitles = resolvedSubtitles.map(sub => ({
             ...sub,
-            streamUrl: rewriteHost(sub.streamUrl),
+            streamUrl: rewriteHost(sub.streamUrl)
           }));
         }
       }
     }
 
-    const resolvedPayload: RemotePlayRequest = matchingFiles.length > 0
-      ? {
-          ...payload,
-          fileId: matchingFiles[0].id,
-          streamUrl: undefined,
-        }
-      : {
-          ...payload,
-          fileId: undefined,
-          streamUrl: resolvedStreamUrl,
-          subtitles: resolvedSubtitles,
-        };
+    const resolvedPayload: RemotePlayRequest =
+      matchingFiles.length > 0
+        ? {
+            ...payload,
+            fileId: matchingFiles[0].id,
+            streamUrl: undefined
+          }
+        : {
+            ...payload,
+            fileId: undefined,
+            ownerFileId: payload.fileId,
+            streamUrl: resolvedStreamUrl,
+            subtitles: resolvedSubtitles
+          };
 
     for (const listener of this.remotePlayListeners) {
       try {
@@ -1109,15 +1675,16 @@ export class SyncEngine {
     }
 
     const resp: RemotePlayResponse = {
+      requestId: payload.requestId,
       version: 1,
       accepted: true,
       responderDeviceId: localDevice.deviceId,
-      responderDeviceName: localDevice.deviceName,
+      responderDeviceName: localDevice.deviceName
     };
 
     return {
       status: 200,
-      body: JSON.stringify(resp),
+      body: JSON.stringify(resp)
     };
   }
 
@@ -1156,6 +1723,7 @@ export class SyncEngine {
     );
 
     if (result.response.accepted) {
+      await admitPairedMember(this.executor ?? await dbService.getSqliteExecutor(),parsedReq.clientDeviceId,(await this.getLocalDeviceInfo()).deviceId);
       this.setState({
         activePairingSession: null,
         status: 'idle',
@@ -1278,7 +1846,7 @@ export class SyncEngine {
   private async collectExternalSubtitlesForFile(
     executor: SqliteExecutor,
     localFileId: string | undefined,
-    videoPath: string
+    videoPath: string, recipient: string
   ): Promise<{ streamPort: number; subtitles: RemoteSubtitleInfo[] }> {
     const candidatePaths: Array<{ path: string; custom: boolean }> = [];
     const seen = new Set<string>();
@@ -1325,7 +1893,7 @@ export class SyncEngine {
         try {
           const { invoke } = await import('@tauri-apps/api/core');
           const grant = await invoke<{ port: number; token: string }>('register_stream_token', {
-            filePath: item.path,
+            filePath: item.path, ttlSecs:900, recipient,
           });
           streamPort = grant.port;
           streamToken = grant.token;

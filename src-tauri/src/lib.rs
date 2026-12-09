@@ -3,6 +3,7 @@ mod local_files;
 mod native_player;
 mod stream_server;
 mod sync_server;
+mod discovery;
 
 use std::path::Path;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -157,9 +158,10 @@ fn register_stream_token(
     app: tauri::AppHandle,
     file_path: String,
     ttl_secs: Option<u64>,
+    recipient: Option<String>,
 ) -> Result<StreamTokenInfo, String> {
     stream_server::init_app_handle(app);
-    let (port, token) = stream_server::register_stream_token(file_path, ttl_secs);
+    let (port, token) = stream_server::register_stream_token(file_path, ttl_secs, recipient);
     Ok(StreamTokenInfo { port, token })
 }
 
@@ -473,6 +475,7 @@ pub fn run() {
             local_files::inspect_local_files,
             get_video_stream_url,
             register_stream_token,
+            stream_server::revoke_stream_grants,
             get_subtitle_url,
             list_subtitle_files,
             grant_video_files_access,
@@ -502,6 +505,8 @@ pub fn run() {
             is_tv_device,
             tv_exit_app,
             sync_server::sync_server_get_local_ips,
+            discovery::sync_discovery_lookup,
+            discovery::sync_discovery_start,
             sync_server::sync_server_start,
             sync_server::sync_server_stop,
             sync_server::sync_server_respond,

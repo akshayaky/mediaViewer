@@ -84,6 +84,7 @@ export function App() {
   );
   const previousTabBeforeSearchRef = useRef<NavTab>('home');
   const [autoPlayFileId, setAutoPlayFileId] = useState<string | null>(null);
+  const [remoteCommand,setRemoteCommand] = useState<{mediaId:string;requestId?:string;season?:number;episode?:number}>();
   const [autoPlayRemoteFile, setAutoPlayRemoteFile] = useState<LocalFile | null>(null);
   const [autoPlayPosition, setAutoPlayPosition] = useState<number | undefined>(undefined);
   const [autoPlayOnOpen, setAutoPlayOnOpen] = useState(false);
@@ -172,6 +173,7 @@ export function App() {
         await dbService.removeLegacySeedData();
         const settings = await dbService.getSettings();
         document.body.classList.toggle('sidebar-hide-enabled', settings.sidebar_hide_enabled !== false);
+        await syncEngine.restoreAvailabilityCache();
         void syncEngine.startAutoSync();
         if (!isAndroid) {
           void extensionBridgeService.start((media) => {
@@ -189,8 +191,16 @@ export function App() {
 
     const unsubRemotePlay = syncEngine.onRemotePlayRequest(async (req) => {
       try {
-        const media = await dbService.getMediaById(req.mediaId);
-        if (!media) return;
+        let media = await dbService.getMediaById(req.mediaId);
+        if (!media) {
+          await syncEngine.syncWithDevice(req.senderDeviceId);
+          media = await dbService.getMediaById(req.mediaId);
+        }
+        if (!media) {
+          syncEngine.reportPlayback(req.requestId, 'failed');
+          return;
+        }
+        setRemoteCommand({ mediaId:req.mediaId, requestId: req.requestId, season: req.season, episode: req.episode });
         setAutoPlayPosition(req.position);
         if (req.fileId) {
           setAutoPlayRemoteFile(null);
@@ -200,7 +210,9 @@ export function App() {
           setAutoPlayFileId(null);
           setAutoPlayOnOpen(false);
           setAutoPlayRemoteFile({
-            id: `remote_${Date.now()}`,
+            id: req.ownerFileId ?? `remote_${Date.now()}`,
+            remoteOwnerId: req.ownerDeviceId,
+            playRequestId:req.requestId,
             media_id: req.mediaId,
             path: req.streamUrl,
             filename: req.filename || media.title,
@@ -224,6 +236,7 @@ export function App() {
           handleSelectMedia(media);
         }
       } catch (err) {
+        syncEngine.reportPlayback(req.requestId,'failed');
         console.error('Failed to handle remote play request:', err);
       }
     });
@@ -1380,11 +1393,13 @@ export function App() {
         }}
         onAccentColorChange={setSelectedAccentColor}
         accentColorOverride={selectedAccentColor}
+        remoteCommand={remoteCommand}
         autoPlayFileId={autoPlayFileId || undefined}
         autoPlayRemoteFile={autoPlayRemoteFile || undefined}
         autoPlayPosition={autoPlayPosition}
         autoPlayOnOpen={autoPlayOnOpen}
         onAutoPlayHandled={() => {
+          setRemoteCommand(undefined);
           setAutoPlayFileId(null);
           setAutoPlayRemoteFile(null);
           setAutoPlayPosition(undefined);

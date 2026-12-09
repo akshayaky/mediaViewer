@@ -33,7 +33,7 @@ interface PlayOnDeviceModalProps {
   onRefreshPeers: () => void;
   onPlayLocal: () => void;
   onStreamFromPeer: (peer: RemotePeerAvailability, file: RemoteMediaFileInfo) => void;
-  onTriggerRemotePlay: (peer: RemotePeerAvailability, file?: RemoteMediaFileInfo) => Promise<void>;
+  onTriggerRemotePlay: (peer: RemotePeerAvailability, file?: RemoteMediaFileInfo, ownerDeviceId?: string) => Promise<void>;
   findMatchingPeerFile: (files: RemoteMediaFileInfo[]) => RemoteMediaFileInfo | undefined;
 }
 
@@ -98,7 +98,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
 
   useEffect(() => {
     if (hasLocalFile) {
-      setSelectedStreamSourceId('__local__');
+      setSelectedStreamSourceId(prev => peersWithFile.some(p=>p.peer.device.device_id===prev) ? prev : '__local__');
     } else if (peersWithFile.length > 0) {
       setSelectedStreamSourceId(prev =>
         prev && peersWithFile.some(p => p.peer.device.device_id === prev)
@@ -166,7 +166,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
     (selectedStreamSourceId === '__local__' ? hasLocalFile : Boolean(selectedStreamPeer));
 
   const canPlayRemote = Boolean(
-    selectedRemotePeer && selectedRemotePeer.online && (selectedRemoteFile || hasLocalFile)
+    selectedRemotePeer && selectedRemotePeer.online && (selectedRemoteFile || hasLocalFile || selectedStreamPeer)
   );
 
   const canConfirm = !isTriggering && (canPlayLocal || canPlayRemote);
@@ -187,10 +187,11 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
       return;
     }
 
-    if (selectedRemotePeer && (selectedRemoteFile || hasLocalFile)) {
+    if (selectedRemotePeer && (selectedRemoteFile || hasLocalFile || selectedStreamPeer)) {
       setIsTriggering(true);
       try {
-        await onTriggerRemotePlay(selectedRemotePeer, selectedRemoteFile);
+        const source = selectedStreamPeer;
+        await onTriggerRemotePlay(selectedRemotePeer, source?.file ?? (hasLocalFile ? undefined : selectedRemoteFile), source?.peer.device.device_id);
         onClose();
       } catch (err) {
         setActionError(err instanceof Error ? err.message : 'Failed to trigger playback on device.');
@@ -363,16 +364,16 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
               <div className="space-y-2">
                 {peerAvailabilities.map(peer => {
                   const matchedFile = peer.online ? findMatchingPeerFile(peer.files) : undefined;
-                  const isAvailable = Boolean(peer.online && (matchedFile || hasLocalFile));
+                  const isAvailable = Boolean(peer.online && (matchedFile || hasLocalFile || peersWithFile.length > 0));
                   const isSelected = selectedTargetId === peer.device.device_id;
 
-                  const subtitle = !peer.online
+                  const subtitle = peer.checking ? 'Checking' : !peer.online
                     ? 'Offline • Unavailable'
                     : matchedFile
                       ? 'Online • File available'
                       : hasLocalFile
                         ? 'Online • Stream from this device'
-                        : 'Online • File not on device';
+                        : peersWithFile.length ? 'Online - stream from library device' : 'Online - file unavailable';
 
                   return (
                     <button
@@ -435,7 +436,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
           </div>
 
           {/* Stream Source Bar (when playing on This Device and a network source is available) */}
-          {selectedTargetId === 'local' && (selectedStreamPeer || (hasLocalFile && peersWithFile.length > 0)) && (
+          {(selectedStreamPeer || (hasLocalFile && peersWithFile.length > 0)) && (
             <div className="space-y-2">
               <div className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs ${modalTheme.surface}`}>
                 <div className={`flex items-center gap-2 min-w-0 ${modalTheme.textBody}`}>

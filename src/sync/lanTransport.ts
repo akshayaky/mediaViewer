@@ -29,6 +29,8 @@ export interface LanHttpResponse {
 export type LanRequestHandler = (req: LanHttpRequest) => Promise<LanHttpResponse>;
 
 export interface LanTransportAdapter {
+  advertise?(deviceId: string, port: number): Promise<void>;
+  resolve?(deviceId: string): Promise<Array<{ip:string;port:number}>>;
   startServer(
     handler: LanRequestHandler,
     preferredPort?: number
@@ -88,6 +90,18 @@ function normalizeHeaders(headers: Record<string, string>): Record<string, strin
  * with a browser `fetch` client fallback for preview/non-Tauri contexts.
  */
 export class TauriLanTransport implements LanTransportAdapter {
+  private unlistenDiscovery:UnlistenFn | null = null;
+  public async advertise(deviceId: string, port: number) {
+    if (!this.unlistenDiscovery) {
+      this.unlistenDiscovery = await listen<string>('sync:peer-address',event=>{
+        window.dispatchEvent(new CustomEvent('veyview:peer-address',{detail:event.payload}));
+      });
+    }
+    await invoke('sync_discovery_start',{deviceId,port});
+  }
+  public resolve(deviceId: string) {
+    return invoke<Array<{ip:string;port:number}>>('sync_discovery_lookup',{deviceId});
+  }
   private unlisten: UnlistenFn | null = null;
   private handler: LanRequestHandler | null = null;
 
@@ -147,6 +161,8 @@ export class TauriLanTransport implements LanTransportAdapter {
   }
 
   public async stopServer(): Promise<void> {
+    this.unlistenDiscovery?.();
+    this.unlistenDiscovery=null;
     this.handler = null;
     if (this.unlisten) {
       this.unlisten();

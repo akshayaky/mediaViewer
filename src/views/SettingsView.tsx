@@ -309,6 +309,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
     setSelectedDbId(notionDbId);
   }, [notionToken, notionDbId]);
 
+  useEffect(() => {
+    const refresh = async (event: Event) => {
+      const changed = new Set((event as CustomEvent<string[]>).detail);
+      const next = await dbService.getSettings();
+      if (changed.has('tmdb_api_key')) setTmdbKey(next.tmdb_api_key ?? '');
+      if (changed.has('twitch_client_id')) setTwitchClientId(next.twitch_client_id ?? '');
+      if (changed.has('twitch_client_secret')) setTwitchClientSecret(next.twitch_client_secret ?? '');
+      if (changed.has('rawg_api_key')) setRawgApiKey(next.rawg_api_key ?? '');
+      if (changed.has('steam_api_key')) setSteamApiKey(next.steam_api_key ?? '');
+    };
+    window.addEventListener('veyview:credentials',refresh);
+    return () => window.removeEventListener('veyview:credentials',refresh);
+  }, []);
+
   const handleSaveFolders = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (isAndroid) {
@@ -335,11 +349,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
   const handleSaveApiKeys = async (e: React.FormEvent) => {
     e.preventDefault();
     await Promise.all([
-      dbService.saveSetting('tmdb_api_key', tmdbKey.trim()),
-      dbService.saveSetting('twitch_client_id', twitchClientId.trim()),
-      dbService.saveSetting('twitch_client_secret', twitchClientSecret.trim()),
-      dbService.saveSetting('rawg_api_key', rawgApiKey.trim()),
-      dbService.saveSetting('steam_api_key', steamApiKey.trim()),
+      dbService.saveProviderCredentials({tmdb_api_key:tmdbKey.trim(),twitch_client_id:twitchClientId.trim(),
+        twitch_client_secret:twitchClientSecret.trim(),rawg_api_key:rawgApiKey.trim(),steam_api_key:steamApiKey.trim()}),
       dbService.saveSetting('country_region', region.trim()),
       dbService.saveSetting('player_mode', playerMode),
       dbService.saveSetting('autoplay_next_episode', autoplayNext),
@@ -1221,6 +1232,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
                   placeholder="Twitch Developer Client Secret"
                   className="w-full md:w-80 bg-[#0c0e15] border border-[#232738] rounded-lg px-3 py-2 text-xs text-gray-100 font-mono focus:border-[#E27D12] focus:outline-none"
                 />
+              </SettingsRow>
+
+              <SettingsRow title="RAWG API key" description="Used for game metadata lookup.">
+                <input type="password" value={rawgApiKey} onChange={e => setRawgApiKey(e.target.value)} aria-label="RAWG API key" className="w-full md:w-80 rounded-lg bg-[#0c0e15] px-3 py-2 text-xs" />
+              </SettingsRow>
+              <SettingsRow title="Steam API key" description="Shared with paired library devices.">
+                <input type="password" value={steamApiKey} onChange={e => setSteamApiKey(e.target.value)} aria-label="Steam API key" className="w-full md:w-80 rounded-lg bg-[#0c0e15] px-3 py-2 text-xs" />
               </SettingsRow>
 
               <div className="px-5 sm:px-6 py-4 bg-[#141724]/30 flex justify-end">

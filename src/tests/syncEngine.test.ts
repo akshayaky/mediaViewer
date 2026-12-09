@@ -1,7 +1,11 @@
+import { TMDBProvider } from '../providers/TMDBProvider';
+import { dbService } from '../services/DatabaseService';
+import { installJournal } from '../sync/changeJournal';
+import { groupSchema, saveProviderSettings } from '../sync/groupState';
 import initSqlJs from 'sql.js';
 import type { Database } from 'sql.js';
 import { resolve } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   LanHttpResponse,
   LanRequestHandler,
@@ -122,6 +126,8 @@ async function createIsolatedExecutor(): Promise<SqliteExecutor> {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     )`,
+    ...groupSchema,
+    `CREATE TABLE IF NOT EXISTS peer_file_cache (owner TEXT NOT NULL, media_id TEXT NOT NULL, files TEXT NOT NULL, PRIMARY KEY(owner, media_id))`,
     `CREATE TABLE sync_devices (
       device_id TEXT PRIMARY KEY,
       device_name TEXT NOT NULL,
@@ -166,7 +172,7 @@ async function createIsolatedExecutor(): Promise<SqliteExecutor> {
     db.run(sql);
   }
 
-  return {
+  const executor = {
     execute: async (query: string, values: unknown[] = []) => {
       db.run(query, values as any[]);
       return { rowsAffected: db.getRowsModified(), lastInsertId: 0 };
@@ -185,10 +191,14 @@ async function createIsolatedExecutor(): Promise<SqliteExecutor> {
       }
     },
   };
+  await installJournal(executor);
+  return executor;
 }
 
 class MemoryLanBus {
   private endpoints = new Map<string, LanRequestHandler>();
+  public directory = new Map<string,Array<{ip:string;port:number}>>();
+  public inspect?: (path:string,body:string,reply:LanHttpResponse)=>void;
   public offlineEndpoints = new Set<string>();
 
   createAdapter(ips: string[], port = 47890): LanTransportAdapter {
@@ -207,6 +217,8 @@ class MemoryLanBus {
         }
         boundKeys = [];
       },
+      advertise: async (deviceId,port) => { this.directory.set(deviceId,ips.map(ip=>({ip,port}))); },
+      resolve: async deviceId => this.directory.get(deviceId) ?? [],
       getCandidateIps: async () => ips,
       sendRequest: async (ip, targetPort, req): Promise<LanHttpResponse> => {
         const key = `${ip}:${targetPort}`;
@@ -217,7 +229,9 @@ class MemoryLanBus {
         if (!handler) {
           throw new Error(`ECONNREFUSED ${key}`);
         }
-        return handler({ ...req, remoteIp: ips[0] });
+        const reply = await handler({ ...req, remoteIp: ips[0] });
+        this.inspect?.(req.path,req.body ?? '',reply);
+        return reply;
       },
     };
   }
@@ -299,6 +313,224 @@ describe('Phase 3: LAN Transport & SyncEngine', () => {
       executor: clientDb,
       transport: bus.createAdapter(['192.168.1.44'], 47891),
     });
+  });
+
+  it('introduces peers, streams from the owner and propagates revocation and credential clears', async () => {
+    const a = hostEngine,
+      b = clientEngine;
+    const cDb = await createIsolatedExecutor();
+    const c = new SyncEngine({ executor: cDb, transport: bus.createAdapter(['192.168.1.80']) });
+    await b.startHosting();
+    await c.startHosting();
+    const A = (await a.getLocalDeviceInfo()).deviceId;
+    const B = (await b.getLocalDeviceInfo()).deviceId;
+    const C = (await c.getLocalDeviceInfo()).deviceId;
+    await hostDb.execute('INSERT INTO settings VALUES(?,?)', ['tmdb_api_key', 'fixture-one']);
+    await b.pairWithQrText((await a.startPairingSession()).qrText);
+    await c.pairWithQrText((await b.startPairingSession()).qrText);
+    await b.syncWithDevice(A);
+    expect((await a.getPairedDevices()).map(d => d.device_id)).toContain(C);
+    expect((await c.getPairedDevices()).map(d => d.device_id)).toContain(A);
+    expect(await cDb.select("SELECT value FROM settings WHERE key='tmdb_api_key'")).toEqual([
+      { value: 'fixture-one' }
+    ]);
+    await hostDb.execute(`INSERT INTO local_file(id,media_id,path,filename,extension,size,discovered_at,last_seen_at,file_exists,file_type,season,episode,end_episode)
+        VALUES('episode','show','content://fixture','episode.mkv','mkv',100,'','',1,'episode',1,2,3)`);
+    const availability = await b.queryAllPeersMediaFiles('show');
+    expect(availability.find(peer => peer.device.device_id === A)?.files[0].streamUrl).toBeUndefined();
+    for (const [controller, player, target] of [
+      [b, c, C],
+      [c, b, B]
+    ] as const) {
+      const events: string[] = [];
+      player.onRemotePlayRequest(req => events.push(req.streamUrl ?? ''));
+      await controller.triggerRemotePlay(target, {
+        ownerDeviceId: A,
+        fileId: 'episode',
+        mediaId: 'show',
+        season: 1,
+        episode: 3
+      });
+      expect(events[0]).toContain('192.168.1.99');
+    }
+    // A late record can have an older content timestamp than B's last exchange with C.
+    await c.syncWithDevice(B);
+    await seedMedia(hostDb, 'late', 'Late arrival', '2001-01-01T00:00:00Z', A);
+    await b.syncWithDevice(A);
+    await c.syncWithDevice(B);
+    expect(await cDb.select("SELECT title FROM media WHERE id='late'")).toEqual([{ title: 'Late arrival' }]);
+    await b.stopHosting();
+    expect((await c.preparePeerFile(A,'show','episode')).streamUrl).toContain('192.168.1.99');
+    await saveProviderSettings(cDb, C, { tmdb_api_key: '' });
+    await c.syncWithDevice(A);
+    expect(await hostDb.select("SELECT value FROM settings WHERE key='tmdb_api_key'")).toEqual([{ value: '' }]);
+    await b.startHosting();
+    await b.unpairDevice(C);
+    await b.syncWithDevice(A);
+    expect((await a.getPairedDevices()).map(d => d.device_id)).not.toContain(C);
+    await expect(c.syncWithDevice(A)).rejects.toThrow();
+  });
+
+  it('recovers verified endpoints when both addresses and listener ports change', async () => {
+    await clientEngine.startHosting();
+    await clientEngine.pairWithQrText((await hostEngine.startPairingSession()).qrText);
+    const owner = (await hostEngine.getLocalDeviceInfo()).deviceId;
+    await hostEngine.stopHosting();
+    await clientEngine.stopHosting();
+    const movedOwner = new SyncEngine({ executor: hostDb, transport: bus.createAdapter(['192.168.3.7']) });
+    const movedPlayer = new SyncEngine({ executor: clientDb, transport: bus.createAdapter(['192.168.3.8']) });
+    await movedOwner.startHosting(48111);
+    await movedPlayer.startHosting(48112);
+    await movedPlayer.syncWithDevice(owner);
+    expect((await movedPlayer.getPairedDevices())[0]).toMatchObject({
+      last_ip: '192.168.3.7',
+      last_port: 48111
+    });
+    await hostDb.execute(`INSERT INTO local_file(id,media_id,path,filename,extension,size,discovered_at,last_seen_at,file_exists,file_type)
+        VALUES('f','m','content://movie','movie.mkv','mkv',1,'','',1,'movie')`);
+    expect((await movedPlayer.preparePeerFile(owner, 'm', 'f')).streamUrl).toContain('192.168.3.7');
+  });
+
+  it('bounds lookups across 100 known members and publishes reachable sources independently', async () => {
+    for (let n = 0; n < 100; n++)
+      await clientDb.execute(
+        `INSERT INTO sync_devices(device_id,device_name,last_ip,shared_secret,paired_at,updated_at)
+        VALUES(?,?,?,?,?,?)`,
+        ['device' + n, 'device' + n, '192.168.1.' + (n + 1), 'fixture', '', '']
+      );
+    let active = 0,
+      peak = 0;
+    const query = vi.spyOn(clientEngine, 'queryPeerMediaFiles').mockImplementation(async id => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise(resolve => setTimeout(resolve, 1));
+      active--;
+      return {
+        device: { device_id: id } as Awaited<ReturnType<SyncEngine['getPairedDevices']>>[number],
+        online: id !== 'device1',
+        files: []
+      };
+    });
+    let partial = false;
+    const results = await clientEngine.queryAllPeersMediaFiles('movie', peers => {
+      partial ||= peers.some(p => p.online) && peers.some(p => p.checking);
+    });
+    expect(results.length).toBe(100);
+    expect(query).toHaveBeenCalledTimes(100);
+    expect(peak).toBe(4);
+    expect(partial).toBe(true);
+  });
+
+  it('resumes a library larger than 32 MiB after a lost page acknowledgement', async () => {
+    const A = (await hostEngine.getLocalDeviceInfo()).deviceId;
+    const B = (await clientEngine.getLocalDeviceInfo()).deviceId;
+    await clientEngine.pairWithQrText((await hostEngine.startPairingSession()).qrText);
+    for (let i = 0; i < 35; i++) {
+      await seedMedia(clientDb, 'large' + i, 'Movie ' + i, '2025-01-01T00:00:00Z', B);
+      await clientDb.execute('UPDATE media SET description=?,updated_at=? WHERE id=?', [
+        'x'.repeat(1024 * 1024),
+        '2025-01-02T00:00:00Z',
+        'large' + i
+      ]);
+    }
+    await clientDb.execute(
+      "INSERT INTO media_history(id,media_id,status,source,created_at,updated_at) VALUES('session','large0','completed','manual','2025-01-01','2025-01-02')"
+    );
+    let pages = 0;
+    bus.inspect = (path, body, reply) => {
+      if (path !== '/sync/v2/page') return;
+      expect(Math.max(body.length, reply.body.length)).toBeLessThan(32 * 1024 * 1024);
+      if (++pages === 2) throw new Error('Lost acknowledgement');
+    };
+    await expect(clientEngine.syncWithDevice(A)).rejects.toThrow('Lost acknowledgement');
+    await clientEngine.syncWithDevice(A);
+    expect(await hostDb.select('SELECT COUNT(*) n FROM media WHERE length(description)=1048576')).toEqual([
+      { n: 35 }
+    ]);
+    expect(pages).toBeGreaterThan(2);
+    expect(await hostDb.select("SELECT COUNT(*) n FROM media_history WHERE id='session'")).toEqual([{ n: 1 }]);
+  }, 60000);
+
+  it('rotates provider keys atomically, resolves concurrent edits, and makes the receiving key usable for search', async () => {
+    const A = (await hostEngine.getLocalDeviceInfo()).deviceId;
+    const B = (await clientEngine.getLocalDeviceInfo()).deviceId;
+    await clientEngine.pairWithQrText((await hostEngine.startPairingSession()).qrText);
+    await saveProviderSettings(hostDb, A, {
+      tmdb_api_key: 'fixture-old',
+      twitch_client_id: 'client-a',
+      twitch_client_secret: 'secret-a'
+    });
+    await clientEngine.syncWithDevice(A);
+    await saveProviderSettings(hostDb, A, {
+      tmdb_api_key: 'fixture-a',
+      twitch_client_id: 'client-b',
+      twitch_client_secret: 'secret-b'
+    });
+    await saveProviderSettings(clientDb, B, { tmdb_api_key: 'fixture-b' });
+    bus.inspect = (path, body, reply) => {
+      if (path.startsWith('/sync/v2/')) {
+        expect(body).not.toContain('fixture-');
+        expect(reply.body).not.toContain('secret-b');
+      }
+    };
+    await clientEngine.syncWithDevice(A);
+    const expected = A > B ? 'fixture-a' : 'fixture-b';
+    const rows = await clientDb.select<Array<{ key: string; value: string }>>('SELECT key,value FROM settings');
+    const settings = Object.fromEntries(rows.map(r => [r.key, r.value]));
+    expect(settings).toMatchObject({
+      tmdb_api_key: expected,
+      twitch_client_id: 'client-b',
+      twitch_client_secret: 'secret-b'
+    });
+    const reader = vi.spyOn(dbService, 'getSettings').mockResolvedValue(settings);
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+      expect(String(url)).toContain('api_key=' + expected);
+      return new Response(
+        JSON.stringify({
+          results: [{ id: 42, title: 'Arrival', original_language: 'en', release_date: '2016-01-01' }]
+        })
+      );
+    });
+    try {
+      const results = await new TMDBProvider().searchMedia('Arrival', 'Film');
+      expect(results[0]?.title).toBe('Arrival');
+      expect(fetch).toHaveBeenCalled();
+    } finally {
+      reader.mockRestore();
+      fetch.mockRestore();
+    }
+  });
+
+  it('retains v1 sync with an older peer without sending credentials', async () => {
+    const A = (await hostEngine.getLocalDeviceInfo()).deviceId;
+    await hostDb.execute("INSERT INTO settings VALUES('tmdb_api_key','fixture-legacy')");
+    const paths: string[] = [];
+    bus.inspect = (path, body, reply) => {
+      paths.push(path);
+      if (path === '/sync/ping') reply.body = JSON.stringify({ ok: true, deviceId: A });
+      expect(body).not.toContain('fixture-legacy');
+      expect(reply.body).not.toContain('fixture-legacy');
+    };
+    await clientEngine.pairWithQrText((await hostEngine.startPairingSession()).qrText);
+    await clientEngine.syncWithDevice(A);
+    expect(paths).toContain('/sync/exchange');
+    expect(paths).not.toContain('/sync/v2/group');
+    expect(await clientDb.select("SELECT * FROM settings WHERE key='tmdb_api_key'")).toEqual([]);
+  });
+
+  it('deduplicates a playback request and acknowledges the player event', async () => {
+    const A = (await hostEngine.getLocalDeviceInfo()).deviceId;
+    await clientEngine.pairWithQrText((await hostEngine.startPairingSession()).qrText);
+    const id = crypto.randomUUID();
+    const opened: string[] = [];
+    hostEngine.onRemotePlayRequest(req => {
+      opened.push(req.requestId!);
+      hostEngine.reportPlayback(req.requestId, 'playing');
+    });
+    const command = { mediaId: 'movie', requestId: id, localFilePath: 'fixture.mkv' };
+    await Promise.all([clientEngine.triggerRemotePlay(A, command), clientEngine.triggerRemotePlay(A, command)]);
+    await clientEngine.waitForPlayback(A, id);
+    expect(opened).toEqual([id]);
   });
 
   it('falls back across candidate IPs when primary IP is unreachable', async () => {

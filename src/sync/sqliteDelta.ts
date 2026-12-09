@@ -156,10 +156,10 @@ export async function getOrCreateLocalDeviceInfo(
   if (!deviceId) {
     deviceId = generateLocalDeviceId();
     await db.execute(
-      `INSERT INTO settings (key, value) VALUES (?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      'INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)',
       [SETTING_DEVICE_ID, deviceId]
     );
+    deviceId = (await db.select<Array<{value:string}>>('SELECT value FROM settings WHERE key=?',[SETTING_DEVICE_ID]))[0].value;
   }
 
   if (!deviceName) {

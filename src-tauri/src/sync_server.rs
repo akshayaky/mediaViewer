@@ -159,6 +159,7 @@ pub fn sync_server_start(
 
 #[tauri::command]
 pub fn sync_server_stop(state: State<'_, SyncServerState>) -> Result<(), String> {
+    crate::discovery::stop();
     state.running.store(false, Ordering::SeqCst);
     state.port.store(0, Ordering::SeqCst);
     if let Ok(mut map) = state.pending.lock() {
@@ -450,18 +451,10 @@ fn handle_sync_connection(
     let raw_path = parts.next().unwrap_or("/");
     let path = raw_path.split('?').next().unwrap_or(raw_path).to_string();
 
-    if method == "GET" && path == "/sync/ping" {
-        write_http_response(stream, 200, r#"{"ok":true}"#);
-        return;
-    }
-
-    if method != "POST"
-        || (path != "/sync/pair"
-            && path != "/sync/exchange"
-            && path != "/sync/media-files"
-            && path != "/sync/remote-play"
-            && path != "/sync/available-media-ids")
-    {
+    // The WebView owns protocol negotiation and dispatch for both legacy and encrypted requests.
+    let sync_request = (method == "GET" && path == "/sync/ping")
+        || (method == "POST" && path.starts_with("/sync/"));
+    if !sync_request {
         write_http_response(stream, 404, r#"{"error":"Unknown sync route"}"#);
         return;
     }
