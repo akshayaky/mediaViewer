@@ -313,14 +313,16 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
   }, [refreshLocalFiles]);
 
   const refreshHistoryAndState = useCallback(async () => {
-    const [history, mediaState, progress] = await Promise.all([
+    const [history, mediaState, progress, skipSegments] = await Promise.all([
       dbService.getHistoryForMedia(currentMedia.id),
       dbService.getMediaState(currentMedia.id),
-      dbService.getAllPlaybackProgressForMedia(currentMedia.id)
+      dbService.getAllPlaybackProgressForMedia(currentMedia.id),
+      dbService.getAllSkipSegmentsForMedia(currentMedia.id)
     ]);
     setHistoryList(history);
     setState(mediaState);
     setAllProgress(progress);
+    setAllSkipSegments(skipSegments);
   }, [currentMedia.id]);
 
   const handleManualMetadataRefresh = async () => {

@@ -14,7 +14,8 @@ import {
   MediaSkipSegments,
   MediaEngagementEntry
 } from '../types/media';
-import { isEpisodeCompletionStatus } from '../helper/episodeProgress';
+import { isEpisodeWatched, OUTRO_COMPLETION_HISTORY_PREFIX } from '../helper/episodeProgress';
+import { getValidOutroStart, isPlaybackCompleted } from '../helper/playbackCompletion';
 import type { SqliteExecutor } from '../sync/types';
 
 export type HomeRailSection = 'continue' | 'recent' | 'rewatch' | 'local' | 'abandoned';
@@ -34,6 +35,14 @@ export interface HomeHeroData {
   entries: HomeRailEntry[];
   hasMedia: boolean;
 }
+
+const PLAYBACK_PROGRESS_WITH_OUTRO = `SELECT p.*, (
+  SELECT s.outro_start FROM media_skip_segments s
+  WHERE s.media_id = p.media_id AND s.season = p.season AND s.episode = p.episode
+    AND s.deleted_at IS NULL AND s.status = 'found' AND s.outro_start > 0 AND s.outro_end > s.outro_start
+    AND (p.duration_seconds <= 0 OR s.outro_start <= p.duration_seconds)
+  ORDER BY s.updated_at DESC LIMIT 1
+) AS outro_start FROM playback_progress p`;
 
 export class DatabaseService {
   private db: DatabaseTauri | null = null;
@@ -1706,23 +1715,10 @@ export class DatabaseService {
       return stored ? JSON.parse(stored) : null;
     }
     const res = await this.db.select<Record<string, any>[]>(
-      'SELECT * FROM playback_progress WHERE media_id = ? AND season = ? AND episode = ? AND deleted_at IS NULL',
+      `${PLAYBACK_PROGRESS_WITH_OUTRO} WHERE p.media_id = ? AND p.season = ? AND p.episode = ? AND p.deleted_at IS NULL`,
       [media_id, season, episode]
     );
-    if (res.length > 0) {
-      const row = res[0];
-      return {
-        id: row.id as string,
-        media_id: row.media_id as string,
-        season: Number(row.season || 0),
-        episode: Number(row.episode || 0),
-        position_seconds: Number(row.position_seconds || 0),
-        duration_seconds: Number(row.duration_seconds || 0),
-        updated_at: row.updated_at as string,
-        is_completed: Boolean(row.is_completed)
-      };
-    }
-    return null;
+    return res.length ? this.mapPlaybackProgress(res[0]) : null;
   }
 
   public async getAllPlaybackProgressForMedia(media_id: string): Promise<PlaybackProgress[]> {
@@ -1747,19 +1743,10 @@ export class DatabaseService {
       return results;
     }
     const res = await this.db.select<Record<string, any>[]>(
-      'SELECT * FROM playback_progress WHERE media_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC',
+      `${PLAYBACK_PROGRESS_WITH_OUTRO} WHERE p.media_id = ? AND p.deleted_at IS NULL ORDER BY p.updated_at DESC`,
       [media_id]
     );
-    return res.map(row => ({
-      id: row.id as string,
-      media_id: row.media_id as string,
-      season: Number(row.season || 0),
-      episode: Number(row.episode || 0),
-      position_seconds: Number(row.position_seconds || 0),
-      duration_seconds: Number(row.duration_seconds || 0),
-      updated_at: row.updated_at as string,
-      is_completed: Boolean(row.is_completed)
-    }));
+    return res.map(row => this.mapPlaybackProgress(row));
   }
 
   public async getAllPlaybackProgress(): Promise<PlaybackProgress[]> {
@@ -1776,9 +1763,13 @@ export class DatabaseService {
       return results;
     }
     const res = await this.db.select<Record<string, any>[]>(
-      'SELECT * FROM playback_progress WHERE deleted_at IS NULL ORDER BY updated_at DESC'
+      `${PLAYBACK_PROGRESS_WITH_OUTRO} WHERE p.deleted_at IS NULL ORDER BY p.updated_at DESC`
     );
-    return res.map(row => ({
+    return res.map(row => this.mapPlaybackProgress(row));
+  }
+
+  private mapPlaybackProgress(row: Record<string, unknown>): PlaybackProgress {
+    const progress: PlaybackProgress = {
       id: row.id as string,
       media_id: row.media_id as string,
       season: Number(row.season || 0),
@@ -1787,15 +1778,31 @@ export class DatabaseService {
       duration_seconds: Number(row.duration_seconds || 0),
       updated_at: row.updated_at as string,
       is_completed: Boolean(row.is_completed)
-    }));
+    };
+    const outroStart = getValidOutroStart(Number(row.outro_start), progress.duration_seconds);
+    if (outroStart !== undefined) progress.is_completed = isPlaybackCompleted(progress, outroStart);
+    return progress;
   }
 
-  public async savePlaybackProgress(progress: PlaybackProgress): Promise<void> {
+  public async savePlaybackProgress(
+    progress: PlaybackProgress,
+    options: { outroStart?: number; deferFallback?: boolean } = {}
+  ): Promise<boolean> {
     const s = progress.season || 0;
     const e = progress.episode || 0;
-    const isCompleted = progress.is_completed || (
-      progress.duration_seconds > 0 && (progress.position_seconds / progress.duration_seconds >= 0.9)
-    );
+    let outroStart = getValidOutroStart(options.outroStart, progress.duration_seconds);
+    if (outroStart === undefined && this.db) {
+      const rows = await this.db.select<{ outro_start: number }[]>(
+        `SELECT outro_start FROM media_skip_segments WHERE media_id = ? AND season = ? AND episode = ?
+          AND deleted_at IS NULL AND status = 'found' AND outro_start > 0 AND outro_end > outro_start
+          AND (? <= 0 OR outro_start <= ?) ORDER BY updated_at DESC LIMIT 1`,
+        [progress.media_id, s, e, progress.duration_seconds, progress.duration_seconds]
+      );
+      outroStart = rows[0]?.outro_start;
+    }
+    const isCompleted = outroStart === undefined && options.deferFallback
+      ? progress.is_completed
+      : isPlaybackCompleted(progress, outroStart);
 
     const payload = {
       ...progress,
@@ -1808,7 +1815,7 @@ export class DatabaseService {
       this.setItem(`playback_progress_${progress.media_id}_${s}_${e}`, JSON.stringify(payload));
     } else {
       const deviceId = await this.resolveLocalDeviceId();
-      await this.db.execute(
+      const saved = await this.db.execute(
         `INSERT INTO playback_progress (id, media_id, season, episode, position_seconds, duration_seconds, updated_at, is_completed, deleted_at, device_id)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
          ON CONFLICT(media_id, season, episode) WHERE deleted_at IS NULL DO UPDATE SET
@@ -1817,7 +1824,8 @@ export class DatabaseService {
            updated_at=excluded.updated_at,
            is_completed=excluded.is_completed,
            deleted_at=NULL,
-           device_id=excluded.device_id`,
+           device_id=excluded.device_id
+         WHERE excluded.updated_at >= playback_progress.updated_at`,
         [
           progress.id,
           progress.media_id,
@@ -1830,12 +1838,14 @@ export class DatabaseService {
           deviceId
         ]
       );
+      if (!saved.rowsAffected) return false;
     }
 
     // When completed, log the appropriate status in media_history if not already logged
     if (isCompleted) {
-      await this.syncCompletionToHistory(progress.media_id, s, e);
+      await this.syncCompletionToHistory(progress.media_id, s, e, outroStart !== undefined);
     }
+    return isCompleted;
   }
 
   public async deletePlaybackProgress(media_id: string, season: number = 0, episode: number = 0): Promise<void> {
@@ -1851,24 +1861,21 @@ export class DatabaseService {
     );
   }
 
-  private async syncCompletionToHistory(media_id: string, season: number, episode: number): Promise<void> {
+  private async syncCompletionToHistory(
+    media_id: string, season: number, episode: number, reachedOutro: boolean
+  ): Promise<void> {
     const history = await this.getHistoryForMedia(media_id);
 
     if (season > 0 || episode > 0) {
       const padS = String(season).padStart(2, '0');
       const padE = String(episode).padStart(2, '0');
       const contextTag1 = `S${padS}E${padE}`;
-      const contextTag2 = `S${season}E${episode}`;
-
-      const alreadyFinished = history.some(h =>
-        isEpisodeCompletionStatus(h.status) && h.context &&
-        (h.context.includes(contextTag1) || h.context.includes(contextTag2))
-      );
+      const alreadyFinished = isEpisodeWatched(history, season, episode);
 
       if (!alreadyFinished) {
         const now = new Date().toISOString();
         await this.saveHistory({
-          id: `hist_auto_ep_${Date.now()}`,
+          id: `${reachedOutro ? OUTRO_COMPLETION_HISTORY_PREFIX : 'hist_auto_ep_'}${crypto.randomUUID()}`,
           media_id,
           completed_at: now.split('T')[0],
           status: 'Watched Episode',
@@ -1912,7 +1919,7 @@ export class DatabaseService {
   public async getAllSkipSegmentsForMedia(media_id: string): Promise<MediaSkipSegments[]> {
     if (!this.db) return [];
     const rows = await this.db.select<Record<string, unknown>[]>(
-      'SELECT * FROM media_skip_segments WHERE media_id = ? AND deleted_at IS NULL',
+      'SELECT * FROM media_skip_segments WHERE media_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC',
       [media_id]
     );
     return rows.map(r => this.mapSkipSegments(r));

@@ -4,6 +4,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { LocalFile, Media, MediaHistory, MediaStatus, MediaType } from '../types/media';
 import { useMediaDetail } from '../hooks/useMediaDetail';
 import { calculateResumeTarget } from '../helper/episodeProgress';
+import { getValidOutroStart, isPlaybackCompleted } from '../helper/playbackCompletion';
 import { useDominantColor } from '../helper/useDominantColour';
 import { getMediaTheme, getModalSurfaceStyle, getModalTheme } from '../helper/mediaDetailTheme';
 import { getHighQualityBackdropUrl, getLastWatchedEpisodeArtwork, isEpisodeWatched } from '../helper/episodeProgress';
@@ -298,6 +299,18 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     }
     return map;
   }, [allProgress]);
+
+  const episodeOutros = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const segment of allSkipSegments) {
+      if (segment.status === 'found' && segment.outro) {
+        const key = `${segment.season}_${segment.episode}`;
+        const start = getValidOutroStart(segment.outro.start, episodeProgressMap.get(key)?.duration_seconds ?? 0);
+        if (start !== undefined && !map.has(key)) map.set(key, start);
+      }
+    }
+    return map;
+  }, [allSkipSegments, episodeProgressMap]);
 
   const loadSettings = useCallback(() => {
     dbService.getSettings().then(s => {
@@ -754,12 +767,13 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         p => Number(p.season || 0) === Number(s) && Number(p.episode || 0) === Number(e)
       );
       if (inMem) {
-        return !inMem.is_completed && inMem.position_seconds > 0 ? inMem.position_seconds : 0;
+        return !isPlaybackCompleted(inMem, episodeOutros.get(`${s}_${e}`)) && inMem.position_seconds > 0
+          ? inMem.position_seconds : 0;
       }
       const fromDb = await dbService.getPlaybackProgress(currentMedia.id, s, e).catch(() => null);
       return fromDb && !fromDb.is_completed && fromDb.position_seconds > 0 ? fromDb.position_seconds : 0;
     },
-    [allProgress, currentMedia.id, currentMedia.type]
+    [allProgress, currentMedia.id, currentMedia.type, episodeOutros]
   );
 
   const handleStreamRemoteFile = async (
@@ -2322,7 +2336,11 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                             <div className="mdv-episodes">
                               {season.episodes.map(ep => {
                                 const epKey = `${season.season_number}_${ep.episode_number}`;
-                                const epWatched = isEpisodeWatched(historyList, season.season_number, ep.episode_number);
+                                const epProg = episodeProgressMap.get(epKey);
+                                const outroStart = episodeOutros.get(epKey);
+                                const epWatched = isEpisodeWatched(historyList, season.season_number, ep.episode_number, epProg, outroStart);
+                                const epResumePosition = epProg && !isPlaybackCompleted(epProg, outroStart)
+                                  ? epProg.position_seconds : 0;
 
                                 const episodeFiles = episodeFilesMap.get(epKey) ?? [];
                                 const sortedFiles = episodeFiles.filter(file => file.exists);
@@ -2330,8 +2348,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                 const selectedFileId = selectedEpFiles[epKey] || (sortedFiles[0] ? sortedFiles[0].id : undefined);
                                 const activeEpFile = sortedFiles.find(f => f.id === selectedFileId) || sortedFiles[0];
 
-                                const epProg = episodeProgressMap.get(epKey);
-                                const epPct = epProg && epProg.duration_seconds > 0 ? Math.min(100, Math.round((epProg.position_seconds / epProg.duration_seconds) * 100)) : 0;
+                                const epPct = epProg && epProg.duration_seconds > 0
+                                  ? Math.min(100, Math.round((epResumePosition / epProg.duration_seconds) * 100)) : 0;
 
                                 return (
                                   <div key={ep.episode_number} className="mdv-tile mdv-tile--sm mdv-episode relative group">
@@ -2357,7 +2375,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                             </span>
                                           ) : (
                                             <span className="bg-[#1e212d] text-gray-400 border border-[#2f3448] text-[10px] font-medium px-1.5 py-0.5 rounded shrink-0">
-                                              Unwatched
+                                              {epResumePosition > 0 ? 'In progress' : 'Unwatched'}
                                             </span>
                                           )}
                                         </div>
@@ -2369,7 +2387,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                         <p className="mdv-episode-overview text-xs text-gray-300 line-clamp-2 mt-1">{ep.overview}</p>
                                       )}
 
-                                      {epProg && !epProg.is_completed && epPct > 0 && (
+                                      {epPct > 0 && (
                                         <div className="w-full bg-[#232736] h-1.5 rounded-full overflow-hidden my-1.5">
                                           <div className="bg-[#E27D12] h-full rounded-full" style={{ width: `${epPct}%` }} />
                                         </div>
@@ -2412,14 +2430,13 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                                     if (currentMedia.type === 'VideoGame' || playerModeSetting === 'os_default') {
                                                       handlePlayFile(activeEpFile);
                                                     } else {
-                                                      const epPos = epProg?.position_seconds || 0;
                                                       setActivePlayerSession({
                                                         file: activeEpFile,
                                                         season: season.season_number,
                                                         episode: ep.episode_number,
-                                                        position: epPos,
+                                                        position: epResumePosition,
                                                         title: ep.name || "",
-                                                        previewFrame: epPos > 0 ? getCachedVideoFrame(activeEpFile.path, epPos) : null,
+                                                        previewFrame: epResumePosition > 0 ? getCachedVideoFrame(activeEpFile.path, epResumePosition) : null,
                                                         logoSourceRect: getLogoSourceRect()
                                                       });
                                                     }
@@ -2428,7 +2445,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                                 className="bg-[#E27D12] hover:bg-[#E27D12] text-white font-bold text-xs px-3 py-1 rounded-lg flex items-center space-x-1.5 shadow-sm transition-all cursor-pointer"
                                               >
                                                 <Play className="w-3.5 h-3.5" fill="currentColor" />
-                                                <span>{epProg && !epProg.is_completed && epPct > 0 ? `Resume (${epPct}%)` : 'Play Episode'}</span>
+                                                <span>{epPct > 0 ? `Resume (${epPct}%)` : 'Play Episode'}</span>
                                               </button>
 
                                               {sortedFiles.length > 1 ? (
@@ -2460,7 +2477,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                                   season.season_number,
                                                   ep.episode_number,
                                                   ep.name || '',
-                                                  epProg?.position_seconds || 0
+                                                  epResumePosition
                                                 )
                                               }
                                               className="bg-[#E27D12] hover:bg-[#f08b22] text-white font-bold text-xs px-3 py-1 rounded-lg flex items-center space-x-1.5 shadow-sm transition-all cursor-pointer"
@@ -2485,7 +2502,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                                   season: season.season_number,
                                                   episode: ep.episode_number,
                                                   episodeTitle: ep.name || undefined,
-                                                  position: epProg?.position_seconds || 0,
+                                                  position: epResumePosition,
                                                 })
                                               }
                                               className="p-1.5 rounded-lg bg-[#181a26] hover:bg-[#232736] text-gray-300 hover:text-white border border-[#2d3145] transition-colors cursor-pointer"

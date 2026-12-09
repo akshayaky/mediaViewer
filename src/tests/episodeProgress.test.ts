@@ -3,7 +3,8 @@ import {
   calculateResumeTarget,
   getHighQualityBackdropUrl,
   getLastWatchedEpisodeArtwork,
-  isEpisodeWatched
+  isEpisodeWatched,
+  OUTRO_COMPLETION_HISTORY_PREFIX
 } from '../helper/episodeProgress';
 import { LocalFile, Media, MediaHistory, PlaybackProgress, MediaSkipSegments } from '../types/media';
 
@@ -302,6 +303,28 @@ describe('calculateResumeTarget', () => {
       const target = calculateResumeTarget(media, [ep1File, ep2File], [progress], [], [skipSeg]);
       expect(target?.label).toBe('Resume S01E01');
       expect(target?.position).toBe(920);
+    });
+
+    it('resumes just before the outro despite a legacy automatic watch mark, preserving manual and verified watches', () => {
+      const progress: PlaybackProgress = {
+        id: 'p-1', media_id: media.id, season: 1, episode: 1, position_seconds: 949.8,
+        duration_seconds: 1000, is_completed: true, updated_at: '2026-11-20T10:00:00Z',
+      };
+      const outro: MediaSkipSegments = {
+        id: 'seg-1', external_id: 'ext-1', provider: 'introdb', media_type: 'tv',
+        season: 1, episode: 1, outro: { start: 950, end: 1000 }, status: 'found', updated_at: '',
+      };
+      const manual = watchedEpisode(1, 1, '2026-11-20T10:00:01Z');
+      const automatic = { ...manual, id: 'hist_auto_ep_123', source: 'Player' };
+      const verified = { ...automatic, id: `${OUTRO_COMPLETION_HISTORY_PREFIX}123` };
+
+      expect(isEpisodeWatched([automatic], 1, 1, progress, 950)).toBe(false);
+      expect(isEpisodeWatched([manual], 1, 1, progress, 950)).toBe(true);
+      expect(isEpisodeWatched([verified], 1, 1, progress, 950)).toBe(true);
+      expect(calculateResumeTarget(media, [ep1File, ep2File], [progress], [automatic], [outro]))
+        .toMatchObject({ label: 'Resume S01E01', position: 949.8 });
+      expect(calculateResumeTarget(media, [ep1File, ep2File], [progress], [manual], [outro]))
+        .toMatchObject({ label: 'Play Next S01E02', position: 0 });
     });
 
     it('treats episode at 85% duration as completed if outro begins earlier at 80% (800s)', () => {

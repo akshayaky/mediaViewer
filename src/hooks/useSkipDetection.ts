@@ -29,8 +29,10 @@ export function useSkipDetection({
   showNotice
 }: UseSkipDetectionProps): UseSkipDetectionReturn {
   const [activeSkipSegment, setActiveSkipSegment] = useState<ActiveSkipSegment | null>(null);
-  const [skipSegments, setSkipSegments] = useState<MediaSkipSegments | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [loadedSegments, setLoadedSegments] = useState<{ key: string; segments: MediaSkipSegments | null } | null>(null);
+  const lookupKey = JSON.stringify([media.id, media.type, seasonNumber, episodeNumber]);
+  const skipSegments = loadedSegments?.key === lookupKey ? loadedSegments.segments : null;
+  const isLoading = media.type !== 'VideoGame' && loadedSegments?.key !== lookupKey;
 
   const detectorRef = useRef<SkipPlaybackDetector>(new SkipPlaybackDetector());
 
@@ -58,14 +60,12 @@ export function useSkipDetection({
     detectorRef.current.reset();
     detectorRef.current.setSegments(null, null);
     setActiveSkipSegment(null);
-    setSkipSegments(null);
 
     // Skip games
     if (media.type === 'VideoGame') {
       return;
     }
 
-    setIsLoading(true);
     skipSegmentCache.getOrFetchSkipSegments({
       media,
       season: seasonNumber,
@@ -73,7 +73,7 @@ export function useSkipDetection({
     })
       .then(segments => {
         if (!cancelled) {
-          setSkipSegments(segments);
+          setLoadedSegments({ key: lookupKey, segments });
           detectorRef.current.setSegments(
             segments?.intro || null,
             segments?.recap || null
@@ -82,17 +82,13 @@ export function useSkipDetection({
       })
       .catch(err => {
         console.warn('Failed to load skip segments:', err);
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setIsLoading(false);
-        }
+        if (!cancelled) setLoadedSegments({ key: lookupKey, segments: null });
       });
 
     return () => {
       cancelled = true;
     };
-  }, [media.id, seasonNumber, episodeNumber, media.type]);
+  }, [lookupKey, media.id, seasonNumber, episodeNumber, media.type]);
 
   // Handle time progression
   const handleTimeUpdate = useCallback((currentTime: number) => {

@@ -1,4 +1,7 @@
 import { Media, MediaHistory, MediaStatus, LocalFile, PlaybackProgress, MediaSkipSegments } from '../types/media';
+import { getValidOutroStart, isBeforeOutroAfterFallback, isPlaybackCompleted } from './playbackCompletion';
+
+export const OUTRO_COMPLETION_HISTORY_PREFIX = 'hist_auto_ep_outro_';
 
 export interface WatchedEpisodeArtwork {
   still?: string;
@@ -44,26 +47,22 @@ export function calculateResumeTarget(
         file.episode < episode && (file.end_episode ?? file.episode) >= episode
       );
 
-    // Helper to determine if an episode's playback progress is unfinished
-    const isEpisodeUnfinished = (p: PlaybackProgress): boolean => {
-      if (p.is_completed || p.position_seconds <= 10) return false;
-      const seg = skipSegments?.find(
-        s => (s.season ?? 1) === (p.season ?? 1) && (s.episode ?? 1) === (p.episode ?? 1)
-      );
-      if (seg?.outro?.start && seg.outro.start > 0) {
-        return p.position_seconds < seg.outro.start;
-      }
-      return p.duration_seconds <= 0 || (p.position_seconds / p.duration_seconds < 0.9);
-    };
+    const getOutroStart = (p: PlaybackProgress) =>
+      skipSegments?.find(
+        s => (s.season ?? 1) === (p.season ?? 1) && (s.episode ?? 1) === (p.episode ?? 1) &&
+          s.status === 'found' && getValidOutroStart(s.outro?.start, p.duration_seconds) !== undefined
+      )?.outro?.start;
+    const prematureEpisodes = new Set(allProgress.filter(p => isBeforeOutroAfterFallback(p, getOutroStart(p)))
+      .map(p => `${p.season ?? 1}_${p.episode ?? 1}`));
 
     // 1. Candidate 1: Unfinished in-progress episode
     const inProgressCandidates = allProgress.filter(p => {
-      if (!isEpisodeUnfinished(p)) return false;
+      const outroStart = getOutroStart(p);
+      if (p.position_seconds <= 10 || isPlaybackCompleted(p, outroStart)) return false;
       // If historyList marks this exact episode as watched with a timestamp newer than the progress, ignore it
       if (historyList) {
         const epWatchedRecord = historyList.find(h =>
-          isEpisodeCompletionStatus(h.status) &&
-          isEpisodeWatched([h], p.season ?? 1, p.episode ?? 1)
+          isEpisodeWatched([h], p.season ?? 1, p.episode ?? 1, p, outroStart)
         );
         if (epWatchedRecord) {
           const watchedTime = new Date(epWatchedRecord.updated_at || epWatchedRecord.created_at || epWatchedRecord.completed_at || 0).getTime();
@@ -107,12 +106,7 @@ export function calculateResumeTarget(
 
     // Completed from allProgress
     for (const p of allProgress) {
-      const seg = skipSegments?.find(
-        s => (s.season ?? 1) === (p.season ?? 1) && (s.episode ?? 1) === (p.episode ?? 1)
-      );
-      const isOutroCompleted = seg?.outro?.start && seg.outro.start > 0 && p.position_seconds >= seg.outro.start;
-      const isPercentCompleted = p.duration_seconds > 0 && (p.position_seconds / p.duration_seconds >= 0.9);
-      if (p.is_completed || isOutroCompleted || isPercentCompleted) {
+      if (isPlaybackCompleted(p, getOutroStart(p))) {
         const s = p.season ?? 1;
         const e = p.episode ?? 1;
         if (e < 1) continue;
@@ -132,6 +126,7 @@ export function calculateResumeTarget(
         const parsed = parseEpisodeFromHistoryContext(h.context);
         if (parsed) {
           const key = `${parsed.season}_${parsed.episode}`;
+          if (isUnverifiedPlayerHistory(h) && prematureEpisodes.has(key)) continue;
           const timestamp = new Date(h.updated_at || h.created_at || h.completed_at || 0).getTime();
           const existing = completedMap.get(key);
           if (!existing || timestamp > existing.timestamp) {
@@ -221,13 +216,11 @@ export function calculateResumeTarget(
     // Movie / single file / VideoGame
     const movieProg = allProgress.find(p => p.season === 0 && p.episode === 0) || allProgress[0];
     const activeFile = activeFiles[0];
-    const movieSeg = skipSegments?.find(s => (s.season ?? 0) === 0 && (s.episode ?? 0) === 0);
+    const movieSeg = skipSegments?.find(s => (s.season ?? 0) === 0 && (s.episode ?? 0) === 0 &&
+      s.status === 'found' && getValidOutroStart(s.outro?.start, movieProg?.duration_seconds ?? 0) !== undefined);
 
-    const isMovieUnfinished = movieProg && !movieProg.is_completed && movieProg.position_seconds > 10 && (
-      movieSeg?.outro?.start && movieSeg.outro.start > 0
-        ? movieProg.position_seconds < movieSeg.outro.start
-        : (movieProg.duration_seconds <= 0 || movieProg.position_seconds / movieProg.duration_seconds < 0.9)
-    );
+    const isMovieUnfinished = movieProg && movieProg.position_seconds > 10 &&
+      !isPlaybackCompleted(movieProg, movieSeg?.outro?.start);
 
     if (isMovieUnfinished && movieProg) {
       const mins = Math.floor(movieProg.position_seconds / 60);
@@ -256,7 +249,15 @@ export function isEpisodeCompletionStatus(status: MediaStatus): boolean {
   return status === 'Finished' || status === 'Watched Episode';
 }
 
-export function isEpisodeWatched(historyList: MediaHistory[], seasonNumber: number, episodeNumber: number): boolean {
+function isUnverifiedPlayerHistory(history: MediaHistory): boolean {
+  return history.source === 'Player' && !history.id.startsWith(OUTRO_COMPLETION_HISTORY_PREFIX);
+}
+
+export function isEpisodeWatched(
+  historyList: MediaHistory[], seasonNumber: number, episodeNumber: number,
+  progress?: PlaybackProgress, outroStart?: number | null
+): boolean {
+  const premature = progress && isBeforeOutroAfterFallback(progress, outroStart);
   const episodeTag = new RegExp(
     `(?:^|[^A-Z0-9])S0*${seasonNumber}E0*${episodeNumber}(?!\\d)`,
     'i'
@@ -264,6 +265,7 @@ export function isEpisodeWatched(historyList: MediaHistory[], seasonNumber: numb
 
   return historyList.some(history =>
     isEpisodeCompletionStatus(history.status) &&
+    !(premature && isUnverifiedPlayerHistory(history)) &&
     Boolean(history.context && episodeTag.test(history.context))
   );
 }

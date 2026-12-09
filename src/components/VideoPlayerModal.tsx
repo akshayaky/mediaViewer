@@ -8,6 +8,7 @@ import { localScannerService } from '../services/LocalScannerService';
 import { createMkvAudioTrackExtractor, createMkvSubtitleExtractor, extractMkvAudioTracks, extractMkvSubtitleTracks } from '../services/SubtitleExtraction';
 import { useSkipDetection } from '../hooks/useSkipDetection';
 import { getNextEpisodePromptTime } from '../helper/nextEpisodePrompt';
+import { getValidOutroStart, isPlaybackCompleted } from '../helper/playbackCompletion';
 import { useLogoLuminance } from '../helper/useDominantColour';
 import { TitleBarDragRegion } from './TitleBarDragRegion';
 import { useMobileBackHandler } from '../helper/mobileBackStack';
@@ -723,6 +724,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const {
     activeSkipSegment,
     skipSegments,
+    isLoading: isLoadingSkipSegments,
     handleSkipClick,
     handleTimeUpdate: handleSkipTimeUpdate,
     notifySeek: notifySkipSeek
@@ -757,7 +759,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [autoplayNextSetting, setAutoplayNextSetting] = useState<boolean>(true);
 
   // Save Progress Throttle
-  const lastSavedPosRef = useRef<number>(0);
+  const lastSavedProgressRef = useRef<{ key: string; position: number } | null>(null);
   const completionNotificationKeyRef = useRef<string | null>(null);
 
   const volumeTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -1953,38 +1955,44 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   // Save Progress Function
   const saveProgress = useCallback(async (pos: number, dur: number, forceCompleted: boolean = false) => {
     if (!media.id || dur <= 0) return;
-    if (Math.abs(pos - lastSavedPosRef.current) < 1 && !forceCompleted) return;
-
-    lastSavedPosRef.current = pos;
-    const now = new Date().toISOString();
-    const isCompleted = forceCompleted || (
-      skipSegments?.outro?.start && skipSegments.outro.start > 0
-        ? pos >= skipSegments.outro.start
-        : (dur > 0 && pos / dur >= 0.9)
-    );
     const completionKey = `${media.id}_${seasonNumber}_${episodeNumber}`;
-    const shouldNotifyCompletion = isCompleted && completionNotificationKeyRef.current !== completionKey;
-    if (shouldNotifyCompletion) completionNotificationKeyRef.current = completionKey;
+    const outroStart = getValidOutroStart(skipSegments?.outro?.start, dur);
+    const crossedThreshold = (!isLoadingSkipSegments || outroStart !== undefined) &&
+      isPlaybackCompleted({ position_seconds: pos, duration_seconds: dur, is_completed: false }, outroStart);
+    const key = `${completionKey}:${outroStart}:${isLoadingSkipSegments}:${crossedThreshold}`;
+    const previous = lastSavedProgressRef.current;
+    if (previous?.key === key && Math.abs(pos - previous.position) < 1 && !forceCompleted) return;
 
+    const checkpoint = { key, position: pos };
+    lastSavedProgressRef.current = checkpoint;
+    let notifyingCompletion = false;
     try {
-      await dbService.savePlaybackProgress({
+      const isCompleted = await dbService.savePlaybackProgress({
         id: `prog_${media.id}_${seasonNumber}_${episodeNumber}`,
         media_id: media.id,
         season: media.type === 'TV Series' ? seasonNumber : 0,
         episode: media.type === 'TV Series' ? episodeNumber : 0,
         position_seconds: pos,
         duration_seconds: dur,
-        updated_at: now,
-        is_completed: isCompleted
+        updated_at: new Date().toISOString(),
+        is_completed: forceCompleted
+      }, {
+        outroStart,
+        deferFallback: isLoadingSkipSegments,
       });
-      if (shouldNotifyCompletion) await onPlaybackCompleted?.();
+      if (isCompleted && completionNotificationKeyRef.current !== completionKey) {
+        completionNotificationKeyRef.current = completionKey;
+        notifyingCompletion = true;
+        await onPlaybackCompleted?.();
+      }
     } catch (error) {
-      if (shouldNotifyCompletion && completionNotificationKeyRef.current === completionKey) {
+      if (lastSavedProgressRef.current === checkpoint) lastSavedProgressRef.current = previous;
+      if (notifyingCompletion && completionNotificationKeyRef.current === completionKey) {
         completionNotificationKeyRef.current = null;
       }
       console.error('Failed to save playback progress or refresh episode history:', error);
     }
-  }, [media.id, media.type, seasonNumber, episodeNumber, onPlaybackCompleted, skipSegments?.outro?.start]);
+  }, [media.id, media.type, seasonNumber, episodeNumber, onPlaybackCompleted, skipSegments?.outro?.start, isLoadingSkipSegments]);
 
   const switchEpisode = useCallback(async (file: LocalFile, season: number, episode: number, title: string) => {
     if (!onEpisodeChange) return;
@@ -2094,10 +2102,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     if (dur <= 0) return;
 
     handleSkipTimeUpdate(curTime);
+    if (isLoadingSkipSegments) return;
 
-    const nextEpisodeTriggerTime = getNextEpisodePromptTime(skipSegments?.outro, dur);
+    const outro = getValidOutroStart(skipSegments?.outro?.start, dur) !== undefined ? skipSegments?.outro : null;
+    const nextEpisodeTriggerTime = getNextEpisodePromptTime(outro, dur);
     if (curTime >= nextEpisodeTriggerTime && !showNextCountdown && !countdownCancelled) {
-      saveProgress(curTime, dur, true);
+      void saveProgress(curTime, dur);
 
       if (media.type === 'TV Series' && nextEpInfo) {
         setShowNextCountdown(true);
@@ -2113,7 +2123,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       setShowNextCountdown(false);
       setCountdownCancelled(false);
     }
-  }, [autoplayNextSetting, countdownCancelled, handleSkipTimeUpdate, media.type, nextEpInfo, saveProgress, showNextCountdown, skipSegments?.outro]);
+  }, [autoplayNextSetting, countdownCancelled, handleSkipTimeUpdate, isLoadingSkipSegments,
+    media.type, nextEpInfo, saveProgress, showNextCountdown, skipSegments?.outro]);
 
   const checkPlaybackProgressRef = useRef(checkPlaybackProgress);
   checkPlaybackProgressRef.current = checkPlaybackProgress;
