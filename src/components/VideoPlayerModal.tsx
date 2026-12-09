@@ -11,6 +11,16 @@ import { useSkipDetection } from '../hooks/useSkipDetection';
 import { getNextEpisodePromptTime } from '../helper/nextEpisodePrompt';
 import { getValidOutroStart, isPlaybackCompleted } from '../helper/playbackCompletion';
 import { useLogoLuminance } from '../helper/useDominantColour';
+import {
+  SUBTITLE_DELAY_MIN,
+  SUBTITLE_DELAY_MAX,
+  SUBTITLE_DELAY_STEP,
+  SUBTITLE_DELAY_FINE_STEP,
+  clampSubtitleDelay,
+  formatSubtitleDelay,
+  applyDelayToTextTrack,
+  getActiveSubtitleTextAtTime
+} from '../helper/subtitleDelay';
 import { TitleBarDragRegion } from './TitleBarDragRegion';
 import { useMobileBackHandler } from '../helper/mobileBackStack';
 import { useTvMode } from '../tv/TvModeContext';
@@ -583,6 +593,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const subtitleVerticalPosRef = useRef<number>(subtitleStyle.verticalPosition);
   subtitleVerticalPosRef.current = subtitleStyle.verticalPosition;
   const [subtitleStyleLoaded, setSubtitleStyleLoaded] = useState(false);
+  const [subtitleDelay, setSubtitleDelay] = useState<number>(0);
+  const subtitleDelayRef = useRef<number>(0);
+  subtitleDelayRef.current = subtitleDelay;
+  const originalCueTimingsRef = useRef(new WeakMap<TextTrackCue, { startTime: number; endTime: number }>());
   const [showSubtitleStyleEditor, setShowSubtitleStyleEditor] = useState(false);
   const [showSpeedPicker, setShowSpeedPicker] = useState(false);
   const [showSubtitlePicker, setShowSubtitlePicker] = useState(false);
@@ -1381,6 +1395,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     subtitleAutoSelectionDoneRef.current = false;
     setSubtitleError(null);
     setActiveSubtitleText('');
+    setSubtitleDelay(0);
+    subtitleDelayRef.current = 0;
+    if (useNativePlayer) {
+      void nativePlayerService.setProperty('sub-delay', '0');
+    }
     extractedAudioTracksRef.current = [];
     setAudioTracks([]);
     setSelectedAudioTrackId('');
@@ -1855,6 +1874,46 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     embeddedSubtitleTracks
   ]);
 
+  const applySubtitleDelayToActiveTrack = useCallback((delay: number, targetSelectedId: string = selectedSubtitleId) => {
+    if (useNativePlayer) {
+      void nativePlayerService.setProperty('sub-delay', delay.toFixed(1));
+      return;
+    }
+
+    let activeTrack: TextTrack | null = null;
+    for (const [id, element] of subtitleTrackElementsRef.current) {
+      if (`sidecar:${id}` === targetSelectedId) {
+        activeTrack = element.track;
+        break;
+      }
+    }
+    if (!activeTrack) {
+      const embedded = embeddedSubtitleTracks.find(track => track.id === targetSelectedId);
+      if (embedded) {
+        activeTrack = embedded.track;
+      }
+    }
+
+    if (!activeTrack) return;
+    applyDelayToTextTrack(activeTrack, delay, originalCueTimingsRef.current);
+    const currentTime = videoRef.current?.currentTime ?? 0;
+    setActiveSubtitleText(getActiveSubtitleTextAtTime(activeTrack, currentTime));
+  }, [embeddedSubtitleTracks, selectedSubtitleId, useNativePlayer]);
+
+  const handleSubtitleDelayChange = useCallback((nextDelay: number, showNotice = false) => {
+    const clamped = clampSubtitleDelay(nextDelay);
+    setSubtitleDelay(clamped);
+    subtitleDelayRef.current = clamped;
+    applySubtitleDelayToActiveTrack(clamped);
+    if (showNotice) {
+      showPlaybackNotice(`Subtitle delay: ${formatSubtitleDelay(clamped)}`);
+    }
+  }, [applySubtitleDelayToActiveTrack, showPlaybackNotice]);
+
+  const adjustSubtitleDelay = useCallback((delta: number) => {
+    handleSubtitleDelayChange(subtitleDelayRef.current + delta, true);
+  }, [handleSubtitleDelayChange]);
+
   const applySubtitleSelection = useCallback((selectedId: string) => {
     if (useNativePlayer) {
       const trackId = selectedId === 'off' ? 'no' : selectedId.replace(/^(sidecar|embedded):/, '');
@@ -1868,7 +1927,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     for (const [id, element] of subtitleTrackElementsRef.current) {
       const track = element.track;
       const trackId = `sidecar:${id}`;
-      track.oncuechange = trackId === selectedId
+      const isSelected = trackId === selectedId;
+      track.oncuechange = isSelected
         ? () => {
             const cues = track.activeCues;
             setActiveSubtitleText(cues
@@ -1879,10 +1939,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               : '');
           }
         : null;
-      track.mode = trackId === selectedId ? 'hidden' : 'disabled';
+      track.mode = isSelected ? 'hidden' : 'disabled';
+      if (isSelected) {
+        applyDelayToTextTrack(track, subtitleDelayRef.current, originalCueTimingsRef.current);
+        const currentTime = videoRef.current?.currentTime ?? 0;
+        setActiveSubtitleText(getActiveSubtitleTextAtTime(track, currentTime));
+      }
     }
     for (const { id, track } of embeddedSubtitleTracks) {
-      track.oncuechange = id === selectedId
+      const isSelected = id === selectedId;
+      track.oncuechange = isSelected
         ? () => {
             const cues = track.activeCues;
             setActiveSubtitleText(cues
@@ -1893,7 +1959,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               : '');
           }
         : null;
-      track.mode = id === selectedId ? 'hidden' : 'disabled';
+      track.mode = isSelected ? 'hidden' : 'disabled';
+      if (isSelected) {
+        applyDelayToTextTrack(track, subtitleDelayRef.current, originalCueTimingsRef.current);
+        const currentTime = videoRef.current?.currentTime ?? 0;
+        setActiveSubtitleText(getActiveSubtitleTextAtTime(track, currentTime));
+      }
     }
   }, [embeddedSubtitleTracks, useNativePlayer]);
 
@@ -2553,6 +2624,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             PLAYBACK_SPEEDS.indexOf(playbackSpeed) + 1
           )]);
           break;
+        case '[':
+        case '{':
+          e.preventDefault();
+          adjustSubtitleDelay(e.shiftKey ? -SUBTITLE_DELAY_FINE_STEP : -SUBTITLE_DELAY_STEP);
+          break;
+        case ']':
+        case '}':
+          e.preventDefault();
+          adjustSubtitleDelay(e.shiftKey ? SUBTITLE_DELAY_FINE_STEP : SUBTITLE_DELAY_STEP);
+          break;
         case 'v':
         case 'V':
           if (e.shiftKey) {
@@ -2635,7 +2716,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       window.removeEventListener('tv-back', handleTvBack);
       window.removeEventListener('tv-media-key', handleTvMediaKey);
     };
-  }, [togglePlay, toggleMute, toggleFullscreen, toggleSubtitles, cycleSubtitles, cycleAudio, handleSpeedChange, playbackSpeed, isTvMode, seekByDelta, closeAllPanels, revealControls, isPlaying, nextEpInfo, media.type, pickerSeasons.length, seasonNumber]);
+  }, [togglePlay, toggleMute, toggleFullscreen, toggleSubtitles, cycleSubtitles, cycleAudio, handleSpeedChange, adjustSubtitleDelay, playbackSpeed, isTvMode, seekByDelta, closeAllPanels, revealControls, isPlaying, nextEpInfo, media.type, pickerSeasons.length, seasonNumber]);
 
   const handleExitPlayer = async () => {
     const exitLogoRect = getExitLogoRect();
@@ -4231,6 +4312,54 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                       className="w-full accent-[#E27D12] h-1 bg-white/20 rounded cursor-pointer"
                     />
                   </label>
+
+                  <div className="space-y-1 text-[11px] text-gray-200">
+                    <div className="flex items-center justify-between font-medium">
+                      <span>Delay</span>
+                      <div className="flex items-center gap-2">
+                        {subtitleDelay !== 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleSubtitleDelayChange(0)}
+                            className="text-[10px] font-semibold text-gray-300 hover:text-white transition-colors cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        )}
+                        <span className="text-[#E27D12] tabular-nums">{formatSubtitleDelay(subtitleDelay)}</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => adjustSubtitleDelay(-SUBTITLE_DELAY_STEP)}
+                        aria-label="Decrease subtitle delay"
+                        title="Decrease subtitle delay ([)"
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/20 bg-black/45 text-xs font-bold text-white hover:bg-white/15 cursor-pointer"
+                      >
+                        -
+                      </button>
+                      <input
+                        type="range"
+                        min={SUBTITLE_DELAY_MIN}
+                        max={SUBTITLE_DELAY_MAX}
+                        step={0.1}
+                        value={subtitleDelay}
+                        onChange={event => handleSubtitleDelayChange(Number(event.target.value))}
+                        aria-label="Subtitle delay"
+                        className="w-full accent-[#E27D12] h-1 bg-white/20 rounded cursor-pointer"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => adjustSubtitleDelay(SUBTITLE_DELAY_STEP)}
+                        aria-label="Increase subtitle delay"
+                        title="Increase subtitle delay (])"
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/20 bg-black/45 text-xs font-bold text-white hover:bg-white/15 cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -4614,6 +4743,54 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                       className="w-full accent-[#E27D12] h-2 bg-white/20 rounded cursor-pointer"
                     />
                   </label>
+
+                  <div className="space-y-1.5 text-xs text-gray-300">
+                    <div className="flex items-center justify-between font-semibold text-white">
+                      <span>Delay</span>
+                      <div className="flex items-center gap-2">
+                        {subtitleDelay !== 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleSubtitleDelayChange(0)}
+                            className="text-[11px] font-semibold text-gray-300 hover:text-white transition-colors cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        )}
+                        <span className="text-[#E27D12] tabular-nums">{formatSubtitleDelay(subtitleDelay)}</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => adjustSubtitleDelay(-SUBTITLE_DELAY_STEP)}
+                        aria-label="Decrease subtitle delay"
+                        title="Decrease subtitle delay ([)"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/20 bg-black/60 text-sm font-bold text-white hover:bg-white/15 cursor-pointer"
+                      >
+                        -
+                      </button>
+                      <input
+                        type="range"
+                        min={SUBTITLE_DELAY_MIN}
+                        max={SUBTITLE_DELAY_MAX}
+                        step={0.1}
+                        value={subtitleDelay}
+                        onChange={event => handleSubtitleDelayChange(Number(event.target.value))}
+                        aria-label="Subtitle delay"
+                        className="w-full accent-[#E27D12] h-2 bg-white/20 rounded cursor-pointer"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => adjustSubtitleDelay(SUBTITLE_DELAY_STEP)}
+                        aria-label="Increase subtitle delay"
+                        title="Increase subtitle delay (])"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/20 bg-black/60 text-sm font-bold text-white hover:bg-white/15 cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
