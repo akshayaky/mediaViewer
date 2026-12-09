@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { getModalTheme } from '../helper/mediaDetailTheme';
+import { useBottomSheetDrag } from '../hooks/useBottomSheetDrag';
 import {
   LocalDeviceInfo,
   RemoteMediaFileInfo,
@@ -81,20 +82,18 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
   const [isTriggering, setIsTriggering] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  // Touch swipe-down-to-dismiss state for mobile bottom sheet
-  const [dragOffsetY, setDragOffsetY] = useState(0);
-  const [isDraggingSheet, setIsDraggingSheet] = useState(false);
-  const touchStartYRef = useRef<number | null>(null);
   const scrollBodyRef = useRef<HTMLDivElement>(null);
+  const { dragOffsetY, isDraggingSheet, sheetTouchProps } = useBottomSheetDrag({
+    isOpen,
+    onDismiss: onClose,
+    scrollBodyRef,
+  });
 
   useEffect(() => {
     if (!isOpen) return;
     setActionError(null);
     setShowSourcePicker(false);
     setSelectedTargetId('local');
-    setDragOffsetY(0);
-    setIsDraggingSheet(false);
-    touchStartYRef.current = null;
   }, [isOpen]);
 
   useEffect(() => {
@@ -209,40 +208,6 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
     }
   };
 
-  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (e.touches.length !== 1) return;
-    const scrollEl = scrollBodyRef.current;
-    const targetInsideScroll = scrollEl && scrollEl.contains(e.target as Node);
-    if (targetInsideScroll && scrollEl.scrollTop > 2) {
-      touchStartYRef.current = null;
-      return;
-    }
-    touchStartYRef.current = e.touches[0].clientY;
-    setIsDraggingSheet(true);
-  };
-
-  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (touchStartYRef.current === null) return;
-    const deltaY = e.touches[0].clientY - touchStartYRef.current;
-    if (deltaY > 0) {
-      setDragOffsetY(deltaY);
-    } else {
-      setDragOffsetY(0);
-    }
-  };
-
-  const handleTouchEnd = () => {
-    if (touchStartYRef.current === null) return;
-    touchStartYRef.current = null;
-    setIsDraggingSheet(false);
-    if (dragOffsetY > 90) {
-      setDragOffsetY(0);
-      onClose();
-    } else {
-      setDragOffsetY(0);
-    }
-  };
-
   const actionLabel = (() => {
     const tag = episodeTag ? `${episodeTag} ` : '';
     if (selectedTargetId === 'local') {
@@ -286,10 +251,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
 
       {/* Bottom Sheet on Phone / Modal on Desktop */}
       <div
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchEnd}
+        {...sheetTouchProps}
         className={`relative z-10 w-full sidebar:max-w-md border-t sidebar:border ${modalTheme.divider} rounded-t-3xl sidebar:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh] animate-in slide-in-from-bottom sidebar:fade-in duration-200`}
         style={{
           ...surfaceStyle,

@@ -5,11 +5,12 @@ import { LocalFile, Media, MediaHistory, MediaStatus, MediaType } from '../types
 import { useMediaDetail } from '../hooks/useMediaDetail';
 import { calculateResumeTarget } from '../helper/episodeProgress';
 import { useDominantColor } from '../helper/useDominantColour';
-import { getMediaTheme, getModalSurfaceStyle } from '../helper/mediaDetailTheme';
+import { getMediaTheme, getModalSurfaceStyle, getModalTheme } from '../helper/mediaDetailTheme';
 import { getHighQualityBackdropUrl, getLastWatchedEpisodeArtwork, isEpisodeWatched } from '../helper/episodeProgress';
 import { captureVideoFrameAtTime, getCachedVideoFrame } from '../helper/videoFrameCapture';
 import { dbService } from '../services/DatabaseService';
 import { SIDEBAR_BREAKPOINT } from '../constants/appConstants';
+import { useBottomSheetDrag } from '../hooks/useBottomSheetDrag';
 import { useMobileBackHandler } from '../helper/mobileBackStack';
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
 import './MediaDetailView.css';
@@ -306,6 +307,15 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   // Three dot menu state
   const [showMenu, setShowMenu] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
+  const closeMenuSheet = useCallback(() => setShowMenu(false), []);
+  const {
+    dragOffsetY: menuDragOffsetY,
+    isDraggingSheet: isDraggingMenuSheet,
+    sheetTouchProps: menuSheetTouchProps,
+  } = useBottomSheetDrag({
+    isOpen: isAndroid && showMenu,
+    onDismiss: closeMenuSheet,
+  });
   const [showFixMatchModal, setShowFixMatchModal] = useState(false);
   const [isDeletingMedia, setIsDeletingMedia] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<
@@ -316,7 +326,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   >(null);
 
   useEffect(() => {
-    if (!showMenu) return;
+    if (!showMenu || isAndroid) return;
     const handleOutsideClick = (event: PointerEvent) => {
       if (menuContainerRef.current && !menuContainerRef.current.contains(event.target as Node)) {
         setShowMenu(false);
@@ -1439,76 +1449,102 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
               <MoreVertical className="w-4 h-4 text-white fill-current shrink-0" />
             </button>
 
-            {showMenu && isAndroid && typeof document !== 'undefined' && createPortal(
-              <div
-                role="dialog"
-                aria-modal="true"
-                aria-label="Media options"
-                className="fixed inset-0 z-[130] flex items-end justify-center bg-black/60 backdrop-blur-sm animate-fadeIn"
-                onClick={() => setShowMenu(false)}
-              >
+            {showMenu && isAndroid && typeof document !== 'undefined' && (() => {
+              const modalTheme = getModalTheme(detailAccentColor);
+              const sheetItemClass = modalTheme.isLight
+                ? 'w-full min-h-[48px] rounded-xl px-4 py-3 text-left text-sm font-medium text-[#1f2430] hover:bg-black/5 active:bg-black/10 flex items-center gap-3 disabled:opacity-50'
+                : 'w-full min-h-[48px] rounded-xl px-4 py-3 text-left text-sm font-medium text-gray-100 hover:bg-white/[0.08] active:bg-white/15 flex items-center gap-3 disabled:opacity-50';
+              return createPortal(
                 <div
-                  className="w-full max-w-md rounded-t-3xl border-t border-white/15 bg-[#141722] px-4 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+1rem)] shadow-2xl space-y-1.5"
-                  onClick={(e) => e.stopPropagation()}
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Media options"
+                  className="fixed inset-0 z-[130] flex flex-col justify-end"
                 >
-                  <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/20" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowMenu(false);
-                      handleManualMetadataRefresh();
-                    }}
-                    disabled={isRefreshingMetadata}
-                    className="w-full min-h-[48px] rounded-xl px-4 py-3 text-left text-sm font-medium text-gray-100 hover:bg-white/10 active:bg-white/15 flex items-center gap-3 disabled:opacity-50"
-                  >
-                    <RefreshCw className="w-5 h-5 text-[#E27D12] shrink-0" />
-                    <span>{isRefreshingMetadata ? 'Re-syncing Provider...' : 'Refresh Metadata'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowMenu(false);
-                      setShowFixMatchModal(true);
-                    }}
-                    className="w-full min-h-[48px] rounded-xl px-4 py-3 text-left text-sm font-medium text-gray-100 hover:bg-white/10 active:bg-white/15 flex items-center gap-3"
-                  >
-                    <LinkIcon className="w-5 h-5 text-sky-400 shrink-0" />
-                    <span>Fix Match / Change Metadata</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowMenu(false);
-                      setShowBackdropPicker(true);
-                    }}
-                    className="w-full min-h-[48px] rounded-xl px-4 py-3 text-left text-sm font-medium text-gray-100 hover:bg-white/10 active:bg-white/15 flex items-center gap-3"
-                  >
-                    <Wallpaper className="w-5 h-5 text-sky-400 shrink-0" />
-                    <span>Change Background Image</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowMenu(false);
-                      void handleDeleteMedia();
-                    }}
-                    disabled={isDeletingMedia}
-                    className="w-full min-h-[48px] rounded-xl px-4 py-3 text-left text-sm font-medium text-[#ff5c38] hover:bg-[#ff3D12]/15 active:bg-[#ff3D12]/25 flex items-center gap-3 disabled:opacity-50"
-                  >
-                    <Trash2 className="w-5 h-5 shrink-0" />
-                    <span>{isDeletingMedia ? 'Deleting...' : 'Delete from Library'}</span>
-                  </button>
-                  <button
-                    type="button"
+                  <div
+                    className="fixed inset-0 bg-black/60 backdrop-blur-sm transition-opacity"
+                    style={{ opacity: menuDragOffsetY > 0 ? Math.max(0.2, 1 - menuDragOffsetY / 350) : 1 }}
                     onClick={() => setShowMenu(false)}
-                    className="mt-2 w-full min-h-[48px] rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-center text-sm font-semibold text-white/80 hover:bg-white/10"
+                  />
+                  <div
+                    {...menuSheetTouchProps}
+                    className={`relative z-10 w-full border-t ${modalTheme.divider} rounded-t-3xl shadow-2xl overflow-hidden flex flex-col animate-in slide-in-from-bottom duration-200`}
+                    style={{
+                      ...modalTheme.surfaceStyle,
+                      paddingBottom: 'calc(1rem + var(--sab, 0px))',
+                      transform: menuDragOffsetY > 0 ? `translateY(${menuDragOffsetY}px)` : undefined,
+                      transition: isDraggingMenuSheet ? 'none' : 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1)',
+                    }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
                   >
-                    Cancel
-                  </button>
-                </div>
-              </div>,
-              document.body
-            )}
+                    {/* Drag Handle */}
+                    <div className="flex justify-center pt-2.5 pb-1 touch-none">
+                      <div className={`w-10 h-1 rounded-full ${modalTheme.isLight ? 'bg-black/20' : 'bg-white/25'}`} />
+                    </div>
+
+                    <div className="px-4 pt-2 pb-1 space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMenu(false);
+                          handleManualMetadataRefresh();
+                        }}
+                        disabled={isRefreshingMetadata}
+                        className={sheetItemClass}
+                      >
+                        <RefreshCw className="w-5 h-5 text-[#E27D12] shrink-0" />
+                        <span>{isRefreshingMetadata ? 'Re-syncing Provider...' : 'Refresh Metadata'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMenu(false);
+                          setShowFixMatchModal(true);
+                        }}
+                        className={sheetItemClass}
+                      >
+                        <LinkIcon className="w-5 h-5 text-sky-400 shrink-0" />
+                        <span>Fix Match / Change Metadata</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMenu(false);
+                          setShowBackdropPicker(true);
+                        }}
+                        className={sheetItemClass}
+                      >
+                        <Wallpaper className="w-5 h-5 text-sky-400 shrink-0" />
+                        <span>Change Background Image</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMenu(false);
+                          void handleDeleteMedia();
+                        }}
+                        disabled={isDeletingMedia}
+                        className={`w-full min-h-[48px] rounded-xl px-4 py-3 text-left text-sm font-medium text-[#ff5c38] ${
+                          modalTheme.isLight ? 'hover:bg-black/5 active:bg-black/10' : 'hover:bg-[#ff3D12]/15 active:bg-[#ff3D12]/25'
+                        } flex items-center gap-3 disabled:opacity-50`}
+                      >
+                        <Trash2 className="w-5 h-5 shrink-0" />
+                        <span>{isDeletingMedia ? 'Deleting...' : 'Delete from Library'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowMenu(false)}
+                        className={`mt-2 w-full min-h-[48px] rounded-xl border ${modalTheme.divider} ${modalTheme.placeholderBox} px-4 py-3 text-center text-sm font-semibold ${modalTheme.textHeading} transition-colors`}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                </div>,
+                document.body
+              );
+            })()}
             {showMenu && !isAndroid && (() => {
               const isLightMenu = theme.tone === 'light';
               const menuDivider = isLightMenu ? 'border-t border-black/10' : 'border-t border-white/10';
