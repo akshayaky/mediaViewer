@@ -138,6 +138,13 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
   // Match MediaDetailView's content background & light/dark tone
   const modalTheme = getModalTheme(accentColor);
   const surfaceStyle = modalTheme.surfaceStyle;
+  const unselectedRadioBorder = modalTheme.isLight ? 'border-black/25' : 'border-white/35';
+  const sourceActionText = modalTheme.isLight
+    ? 'text-emerald-900 hover:text-emerald-800'
+    : 'text-emerald-400 hover:text-emerald-300';
+  const selectedSourceStyle = modalTheme.isLight
+    ? 'bg-black/10 font-semibold'
+    : 'bg-white/15 font-semibold';
 
   const activeAccentHex = accentColor || '#E27D12';
 
@@ -316,7 +323,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
               </div>
               <div
                 className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                  selectedTargetId === 'local' ? 'border-emerald-400' : (modalTheme.isLight ? 'border-black/25' : 'border-white/35')
+                  selectedTargetId === 'local' ? 'border-emerald-400' : unselectedRadioBorder
                 }`}
               >
                 {selectedTargetId === 'local' && (
@@ -335,7 +342,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
               <button
                 type="button"
                 onClick={onRefreshPeers}
-                className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-500 hover:text-emerald-400 cursor-pointer"
+                className={`flex items-center gap-1.5 text-[11px] font-medium ${sourceActionText} cursor-pointer`}
               >
                 <span
                   className={`w-2 h-2 rounded-full ${
@@ -375,18 +382,18 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
                       onClick={() => setSelectedTargetId(peer.device.device_id)}
                       className={`w-full flex items-center justify-between gap-3 p-3 rounded-2xl border transition-all text-left ${
                         !isAvailable
-                          ? 'bg-white/[0.03] border-white/5 opacity-50 cursor-not-allowed'
+                          ? `${modalTheme.surface} opacity-50 cursor-not-allowed`
                           : isSelected
                             ? 'bg-emerald-500/15 border-emerald-400/50 cursor-pointer'
-                            : 'bg-white/5 border-white/10 hover:bg-white/10 cursor-pointer'
+                            : `${modalTheme.surface} ${modalTheme.surfaceHover} cursor-pointer`
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <div
                           className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
                             isSelected
-                              ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
-                              : 'bg-white/10 border-white/10 text-white/80'
+                              ? `bg-emerald-500/20 border-emerald-400/40 ${modalTheme.isLight ? modalTheme.textBody : 'text-emerald-300'}`
+                              : `${modalTheme.placeholderBox} ${modalTheme.divider} ${modalTheme.textBody}`
                           }`}
                         >
                           <DeviceIcon name={peer.device.device_name} className="w-5 h-5" />
@@ -398,7 +405,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
                           <div
                             className={`text-xs truncate ${
                               isSelected
-                                ? 'text-emerald-400'
+                                ? (modalTheme.isLight ? 'text-emerald-900' : 'text-emerald-400')
                                 : isAvailable
                                   ? modalTheme.textMuted
                                   : modalTheme.textFaint
@@ -412,7 +419,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
                       {isAvailable && (
                         <div
                           className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                            isSelected ? 'border-emerald-400' : 'border-white/35'
+                            isSelected ? 'border-emerald-400' : unselectedRadioBorder
                           }`}
                         >
                           {isSelected && (
@@ -430,12 +437,12 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
           {/* Stream Source Bar (when playing on This Device and a network source is available) */}
           {selectedTargetId === 'local' && (selectedStreamPeer || (hasLocalFile && peersWithFile.length > 0)) && (
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-white/5 border border-white/10 text-xs">
-                <div className="flex items-center gap-2 min-w-0 text-white/75">
-                  <Server className="w-3.5 h-3.5 shrink-0 text-white/55" />
+              <div className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs ${modalTheme.surface}`}>
+                <div className={`flex items-center gap-2 min-w-0 ${modalTheme.textBody}`}>
+                  <Server className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">
                     Source:{' '}
-                    <span className="font-semibold text-white">
+                    <span className={`font-semibold ${modalTheme.textHeading}`}>
                       {selectedStreamSourceId === '__local__'
                         ? 'This Device (Local)'
                         : selectedStreamPeer
@@ -452,7 +459,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
                   <button
                     type="button"
                     onClick={handleCycleSource}
-                    className="font-semibold text-emerald-400 hover:text-emerald-300 shrink-0 cursor-pointer"
+                    className={`font-semibold ${sourceActionText} shrink-0 cursor-pointer`}
                   >
                     Change
                   </button>
@@ -460,7 +467,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
               </div>
 
               {showSourcePicker && (
-                <div className="p-2 rounded-xl bg-white/5 border border-white/10 space-y-1">
+                <div className={`p-2 rounded-xl border space-y-1 ${modalTheme.surface}`}>
                   {hasLocalFile && (
                     <button
                       type="button"
@@ -470,8 +477,8 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
                       }}
                       className={`w-full text-left px-3 py-2 rounded-lg text-xs cursor-pointer ${
                         selectedStreamSourceId === '__local__'
-                          ? 'bg-white/15 text-white font-semibold'
-                          : 'text-white/70 hover:bg-white/10'
+                          ? `${selectedSourceStyle} ${modalTheme.textHeading}`
+                          : `${modalTheme.textBody} ${modalTheme.surfaceHover}`
                       }`}
                     >
                       This Device (Local file)
@@ -487,8 +494,8 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
                       }}
                       className={`w-full text-left px-3 py-2 rounded-lg text-xs cursor-pointer ${
                         selectedStreamSourceId === peer.device.device_id
-                          ? 'bg-white/15 text-white font-semibold'
-                          : 'text-white/70 hover:bg-white/10'
+                          ? `${selectedSourceStyle} ${modalTheme.textHeading}`
+                          : `${modalTheme.textBody} ${modalTheme.surfaceHover}`
                       }`}
                     >
                       {peer.device.device_name}
@@ -501,7 +508,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
           )}
 
           {actionError && (
-            <div className="px-3 py-2 rounded-xl bg-red-500/15 border border-red-500/30 text-xs text-red-200">
+            <div className={`px-3 py-2 rounded-xl bg-red-500/15 border border-red-500/30 text-xs ${modalTheme.isLight ? 'text-red-950' : 'text-red-200'}`}>
               {actionError}
             </div>
           )}
@@ -513,7 +520,7 @@ export const PlayOnDeviceModal: React.FC<PlayOnDeviceModalProps> = ({
             type="button"
             disabled={!canConfirm}
             onClick={handleConfirm}
-            className={`w-full py-3.5 px-4 rounded-2xl font-bold text-sm ${canConfirm && modalTheme.isLight ? 'text-[#111827]' : 'text-white'} flex items-center justify-center gap-2 transition-all shadow-lg disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer hover:brightness-110 active:scale-[0.99]`}
+            className={`w-full py-3.5 px-4 rounded-2xl font-bold text-sm ${modalTheme.textHeading} flex items-center justify-center gap-2 transition-all shadow-lg disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer hover:brightness-110 active:scale-[0.99]`}
             style={{
               backgroundColor: canConfirm ? activeAccentHex : (modalTheme.isLight ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.12)'),
             }}

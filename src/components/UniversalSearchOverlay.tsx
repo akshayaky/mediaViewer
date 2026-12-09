@@ -347,9 +347,18 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
     }
   }, [activeIndex, isOpen]);
 
-  const executeResult = async (result: SearchResult) => {
+  const executeResult = async (result: SearchResult, openDetails = false) => {
     try {
       setActionError('');
+      if (openDetails) {
+        const media = result.kind === 'external' ? undefined : result.media;
+        if (media) {
+          void dbService.recordMediaEngagement(media.id, 'search_hit');
+          onOpenMedia(media);
+          onClose();
+        }
+        return;
+      }
       if (result.kind === 'media') {
         void dbService.recordMediaEngagement(result.media.id, 'search_hit');
         onOpenMedia(result.media, { play: true });
@@ -406,13 +415,13 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
         const selectedSuggestion = compactSuggestions[activeIndex];
         if (selectedSuggestion) {
           void dbService.recordMediaEngagement(selectedSuggestion.id, 'search_hit');
-          onOpenMedia(selectedSuggestion, { play: true });
+          onOpenMedia(selectedSuggestion, event.shiftKey ? undefined : { play: true });
           onClose();
         }
         return;
       }
       const selected = results[activeIndex];
-      if (selected) void executeResult(selected);
+      if (selected) void executeResult(selected, event.shiftKey);
     } else if (event.key === 'Escape') {
       event.preventDefault();
       onClose();
@@ -753,7 +762,9 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
               moveFocus(e.key === 'ArrowUp' ? 'up' : 'down', modalRef.current ?? undefined);
               return;
             }
-            if (e.key === 'Enter' && (active instanceof HTMLButtonElement || isBoxFocusedInput)) {
+            const isResultButton = active instanceof HTMLButtonElement && resultRefs.current.includes(active);
+            if (e.key === 'Enter' && (active instanceof HTMLButtonElement || isBoxFocusedInput) &&
+              !(e.shiftKey && isResultButton)) {
               return;
             }
           }
@@ -1002,14 +1013,14 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
             });
           })()}
         </div>
-        <div className="flex items-center gap-4 border-t border-white/10 px-5 py-3 text-[11px] text-white/35 rounded-b-2xl">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/10 px-5 py-3 text-[11px] text-white/35 rounded-b-2xl">
           {isTvMode ? (
             <>
               <span>D-Pad Navigate</span><span>OK Open</span><span>Back Close</span>
             </>
           ) : !isAndroid && (
             <>
-              <span>↑↓ Navigate</span><span>↵ Open</span><span>Ctrl+↵ Search online</span><span>Ctrl+Shift+K Expand</span><span>Esc Close</span>
+              <span>↑↓ Navigate</span><span>↵ Play/Open</span><span>Shift+↵ Details</span><span>Ctrl+↵ Search online</span><span>Ctrl+Shift+K Expand</span><span>Esc Close</span>
             </>
           )}
           <span className="ml-auto">Local results first · API fallback</span>
