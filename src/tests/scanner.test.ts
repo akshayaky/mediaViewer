@@ -21,6 +21,16 @@ describe('LocalScannerService', () => {
       expect(parsed.fileType).toBe('tv_episode');
     });
 
+    it('keeps the series name separate from the episode title and release tags', () => {
+      const parsed = service.parseFilePath(
+        "Friends_S08E11_The_One_With_Ross's_Step_Forward_720p_BluRay_2CH.mkv", 'TV Series'
+      );
+      expect(parsed).toMatchObject({ cleanTitle: 'Friends', filenameTitle: 'Friends', season: 8, episode: 11 });
+      expect(parsed.endEpisode).toBeUndefined();
+      expect(service.parseFilePath('Friends_S08E11_720p_BluRay_2CH.mkv', 'TV Series').endEpisode).toBeUndefined();
+      expect(service.parseFilePath('Friends_S08E11_The_2001_Show.mkv', 'TV Series').year).toBeUndefined();
+    });
+
     it('parses anime season and episode numbers without an E separator', () => {
       const parsed = service.parseFilePath('C:\\Media\\Hajime no Ippo S1 - 01 [480p] [Dual] @Anim.mkv', 'TV Series');
       expect(parsed.season).toBe(1);

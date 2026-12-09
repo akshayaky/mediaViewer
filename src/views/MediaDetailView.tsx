@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { isTauri } from '@tauri-apps/api/core';
 import { LocalFile, Media, MediaHistory, MediaStatus, MediaType } from '../types/media';
 import { useMediaDetail } from '../hooks/useMediaDetail';
 import { calculateResumeTarget } from '../helper/episodeProgress';
@@ -9,6 +9,10 @@ import { getMediaTheme, getModalSurfaceStyle, getModalTheme } from '../helper/me
 import { getHighQualityBackdropUrl, getLastWatchedEpisodeArtwork, isEpisodeWatched } from '../helper/episodeProgress';
 import { captureVideoFrameAtTime, getCachedVideoFrame } from '../helper/videoFrameCapture';
 import { dbService } from '../services/DatabaseService';
+import { localFileAccess, localFileStatus, localFileStatusLabel } from '../services/LocalFileAccess';
+import { AmbiguousFileMatch, localScannerService } from '../services/LocalScannerService';
+import { useLibraryScanner } from '../hooks/useLibraryScanner';
+import { LocalScanSummary } from '../components/LocalScanSummary';
 import { SIDEBAR_BREAKPOINT } from '../constants/appConstants';
 import { useBottomSheetDrag } from '../hooks/useBottomSheetDrag';
 import { useMobileBackHandler } from '../helper/mobileBackStack';
@@ -270,7 +274,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const episodeFilesMap = useMemo(() => {
     const map = new Map<string, LocalFile[]>();
     for (const lf of localFiles) {
-      if (!lf.exists || lf.media_id !== currentMedia.id || lf.season === undefined || lf.episode === undefined) continue;
+      if (lf.media_id !== currentMedia.id || lf.season === undefined || lf.episode === undefined) continue;
       const endEp = lf.end_episode !== undefined && lf.end_episode >= lf.episode ? lf.end_episode : lf.episode;
       for (let epNum = lf.episode; epNum <= endEp; epNum++) {
         const key = `${lf.season}_${epNum}`;
@@ -621,10 +625,27 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const [showFilePickerModal, setShowFilePickerModal] = useState(false);
   const [editingLocalFile, setEditingLocalFile] = useState<LocalFile | null>(null);
   const [customPath, setCustomPath] = useState('');
+  const [filePathError, setFilePathError] = useState('');
+  const [isSavingFilePath, setIsSavingFilePath] = useState(false);
+  const [fileMatchToReview, setFileMatchToReview] = useState<AmbiguousFileMatch | null>(null);
+  const [reviewFileId, setReviewFileId] = useState('');
+  const localFilesSectionRef = useRef<HTMLElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const { scanningType, scanProgressCount, scanResult, scanError, pickAndScan, scanWebFiles,
+    reviewMatch, isReviewing } = useLibraryScanner();
+  const folderScanTarget = currentMedia.type === 'TV Series'
+    ? { mediaId: currentMedia.id, preferParsedEpisodes: true }
+    : undefined;
 
-  const activeLocalFile = localFiles.find(lf => lf.exists) || localFiles[0];
-  const isAvailableLocally = localFiles.some(lf => lf.exists);
-  const isLocalMissing = localFiles.length > 0 && !isAvailableLocally;
+  const scanLocalFolder = () => {
+    if (isTauri()) void pickAndScan('folder', currentMedia.type, folderScanTarget);
+    else folderInputRef.current?.click();
+  };
+
+  const activeLocalFile = localFiles.find(lf => lf.exists);
+  const isAvailableLocally = Boolean(activeLocalFile);
+  const unavailableLocalFile = localFiles.find(lf => localFileStatus(lf) === 'missing') ??
+    localFiles.find(lf => !lf.exists);
 
   const [localDeviceInfo, setLocalDeviceInfo] = useState<LocalDeviceInfo | null>(null);
   const [peerAvailabilities, setPeerAvailabilities] = useState<RemotePeerAvailability[]>([]);
@@ -672,11 +693,6 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     },
     []
   );
-
-  const firstRemotePeerWithFile = peerAvailabilities.find(
-    p => p.online && p.files.some(f => Boolean(f.streamUrl))
-  );
-  const firstRemoteFile = firstRemotePeerWithFile?.files.find(f => Boolean(f.streamUrl));
 
   const remoteSyntheticFiles = useMemo<LocalFile[]>(() => {
     const out: LocalFile[] = [];
@@ -831,14 +847,24 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     setRemoteToast(`Playing on ${peer.device.device_name}`);
     setTimeout(() => setRemoteToast(null), 4000);
   };
-  const resumeTarget = getResumeTarget();
-  const remoteResumeTarget = useMemo(() => {
-    if (resumeTarget || remoteSyntheticFiles.length === 0) return null;
-    return calculateResumeTarget(currentMedia, remoteSyntheticFiles, allProgress, historyList, allSkipSegments);
-  }, [resumeTarget, remoteSyntheticFiles, currentMedia, allProgress, historyList, allSkipSegments]);
-  const effectiveResumeTarget = resumeTarget || remoteResumeTarget;
+  const localResumeTarget = getResumeTarget();
+  const effectiveResumeTarget = useMemo(() => {
+    if (!remoteSyntheticFiles.length || (currentMedia.type !== 'TV Series' && localResumeTarget)) {
+      return localResumeTarget;
+    }
+    const availableTarget = calculateResumeTarget(
+      currentMedia, [...localFiles, ...remoteSyntheticFiles], allProgress, historyList, allSkipSegments
+    );
+    return availableTarget?.hasSavedProgress ? availableTarget : localResumeTarget ?? availableTarget;
+  }, [localResumeTarget, remoteSyntheticFiles, localFiles, currentMedia, allProgress, historyList, allSkipSegments]);
+  const resumePeer = effectiveResumeTarget && peerAvailabilities.find(peer =>
+    peer.online && peer.files.some(file => file.streamUrl === effectiveResumeTarget.file.path)
+  );
+  const resumeTarget = resumePeer ? null : effectiveResumeTarget;
   const [isHoveringPlay, setIsHoveringPlay] = useState(false);
-  const [hoverResumeFrame, setHoverResumeFrame] = useState<string | null>(null);
+  const [capturedResumeFrame, setCapturedResumeFrame] = useState<{ path: string; position: number; frame: string } | null>(null);
+  const hoverResumeFrame = capturedResumeFrame && capturedResumeFrame.path === resumeTarget?.file.path &&
+    capturedResumeFrame.position === resumeTarget.position ? capturedResumeFrame.frame : null;
 
   const previewFrameToShow = activePlayerSession?.previewFrame || hoverResumeFrame;
   const isShowingResumePreview = Boolean(
@@ -850,13 +876,14 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
   useEffect(() => {
     if (!resumeTarget || !resumeTarget.hasSavedProgress || resumeTarget.position <= 0 || !resumeTarget.file?.path) {
-      setHoverResumeFrame(null);
+      setCapturedResumeFrame(null);
       return;
     }
     let isCancelled = false;
-    void captureVideoFrameAtTime(resumeTarget.file.path, resumeTarget.position).then(frame => {
+    const { file: { path }, position } = resumeTarget;
+    void captureVideoFrameAtTime(path, position).then(frame => {
       if (!isCancelled && frame) {
-        setHoverResumeFrame(frame);
+        setCapturedResumeFrame({ path, position, frame });
       }
     });
     return () => {
@@ -864,9 +891,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     };
   }, [resumeTarget?.file?.path, resumeTarget?.position, resumeTarget?.hasSavedProgress]);
 
-  const handleTriggerPlay = async (targetFile?: LocalFile, startFromBeginning: boolean = false, episodeTitle?: string) => {
-    const targetSeason = targetFile ? (targetFile.season || 0) : (resumeTarget?.season || 0);
-    const targetEpisode = targetFile ? (targetFile.episode || 0) : (resumeTarget?.episode || 0);
+  const handleTriggerPlay = async (
+    targetFile?: LocalFile, startFromBeginning = false, episodeTitle?: string,
+    episodeContext?: { season?: number; episode?: number }
+  ) => {
+    const targetSeason = targetFile ? (episodeContext?.season ?? targetFile.season ?? 0) : (effectiveResumeTarget?.season ?? 0);
+    const targetEpisode = targetFile ? (episodeContext?.episode ?? targetFile.episode ?? 0) : (effectiveResumeTarget?.episode ?? 0);
     const matchedSeason = currentMedia.seasons?.find(s => Number(s.season_number) === Number(targetSeason));
     const matchedEpisode = matchedSeason?.episodes?.find(e => Number(e.episode_number) === Number(targetEpisode));
     const resolvedFallbackTitle = matchedEpisode?.name;
@@ -904,7 +934,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     if (currentMedia.type === 'VideoGame' || playerModeSetting === 'os_default') {
       await handlePlayFile(target.file);
     } else {
-      const frame = startFromBeginning ? null : (hoverResumeFrame || getCachedVideoFrame(target.file.path, target.position));
+      const isResumePreview = target.file.path === resumeTarget?.file.path && target.position === resumeTarget.position;
+      const frame = startFromBeginning ? null :
+        ((isResumePreview && hoverResumeFrame) || getCachedVideoFrame(target.file.path, target.position));
       const rawRect = (!fillVideoToScreen && frame)
         ? (backdropRef.current?.hasAttribute('data-native-backdrop-scroll')
           ? backdropOverlayRef.current?.getBoundingClientRect() || null
@@ -1195,9 +1227,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   }, [isTvMode]);
 
   const hasAutoFocusedPlayForIdRef = useRef<string | null>(null);
-  const hasPlayButton = Boolean(
-    (activeLocalFile && isAvailableLocally) || (firstRemotePeerWithFile && firstRemoteFile)
-  );
+  const hasPlayButton = Boolean(effectiveResumeTarget);
 
   useEffect(() => {
     if (!isTvMode || isTransitioning || activePlayerSession) return;
@@ -1314,29 +1344,110 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const handleBrowseLocalFile = async () => {
     if (!isTauri()) return;
     try {
-      const selected = await invoke<string | null>('select_local_file', {
-        mediaType: currentMedia.type
-      });
+      const [selected] = await localFileAccess.pickFiles(currentMedia.type, false);
       if (selected) {
         setCustomPath(selected);
+        setFilePathError('');
+        setFileMatchToReview(null);
       }
     } catch (err) {
       console.error('Failed to open native file picker:', err);
+      setFilePathError('Could not open the file picker.');
+    }
+  };
+
+  const closeFileEditor = () => {
+    setShowFilePickerModal(false);
+    setLinkEpTarget(null);
+    setSelectedFileToLink('');
+    setEditingLocalFile(null);
+    setCustomPath('');
+    setFilePathError('');
+    setFileMatchToReview(null);
+    setReviewFileId('');
+  };
+
+  const editFile = (file?: LocalFile) => {
+    setEditingLocalFile(file ?? null);
+    setCustomPath(file?.exists ? file.path : '');
+    setFilePathError('');
+    setFileMatchToReview(null);
+    setShowFilePickerModal(true);
+  };
+
+  const saveFilePath = async () => {
+    if (isSavingFilePath) return;
+    setIsSavingFilePath(true);
+    setFilePathError('');
+    try {
+      if (editingLocalFile) {
+        await updateLocalFilePath(editingLocalFile, customPath);
+      } else if (linkEpTarget && selectedFileToLink) {
+        await linkFileToEpisode(selectedFileToLink, linkEpTarget.season, linkEpTarget.episode);
+      } else {
+        const result = await addCustomFilePath(customPath, linkEpTarget ?? undefined);
+        const [match] = result.ambiguousMatches;
+        if (match) {
+          setFileMatchToReview(match);
+          setReviewFileId('');
+          return;
+        }
+      }
+      closeFileEditor();
+    } catch (error) {
+      setFilePathError(error instanceof Error ? error.message : 'Could not save the file path.');
+    } finally {
+      setIsSavingFilePath(false);
+    }
+  };
+
+  const resolveFilePath = async (candidateId?: string) => {
+    if (!fileMatchToReview || isSavingFilePath) return;
+    setIsSavingFilePath(true);
+    setFilePathError('');
+    try {
+      await localScannerService.resolveAmbiguousMatch(fileMatchToReview, candidateId);
+      window.dispatchEvent(new CustomEvent('library-scanned'));
+      closeFileEditor();
+    } catch (error) {
+      setFilePathError(error instanceof Error ? error.message : 'Could not relink the file.');
+    } finally {
+      setIsSavingFilePath(false);
     }
   };
 
   const handleCustomPathSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!customPath.trim()) return;
-    if (editingLocalFile) {
-      await updateLocalFilePath(editingLocalFile.id, customPath);
-    } else {
-      await addCustomFilePath(customPath);
-    }
-    setShowFilePickerModal(false);
-    setEditingLocalFile(null);
-    setCustomPath('');
+    if (customPath.trim() && !fileMatchToReview) await saveFilePath();
   };
+
+  const filePathFeedback = (
+    <>
+      {filePathError && <p role="alert" className="text-sm text-rose-500">{filePathError}</p>}
+      {fileMatchToReview && (
+        <div className="space-y-2">
+          <p className="text-sm">Confirm which missing file to replace, or add this file separately.</p>
+          <select className="mdv-input" aria-label="Missing file to replace" value={reviewFileId}
+            onChange={event => setReviewFileId(event.target.value)}>
+            <option value="">Choose a missing file</option>
+            {fileMatchToReview.candidates.map(({ file, title }) => (
+              <option key={file.id} value={file.id}>{title} · {file.path}</option>
+            ))}
+          </select>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="mdv-btn mdv-btn-accent mdv-btn-save"
+              disabled={!reviewFileId || isSavingFilePath} onClick={() => void resolveFilePath(reviewFileId)}>
+              Relink file
+            </button>
+            <button type="button" className="mdv-btn mdv-btn-cancel" disabled={isSavingFilePath}
+              onClick={() => void resolveFilePath()}>
+              Add separately
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
 
   const getTypeIcon = () => {
     switch (currentMedia.type) {
@@ -1727,28 +1838,35 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                   <FolderCheck className="mdv-icon-md" />
                   <span>🖥 Available Locally</span>
                 </span>
-              ) : isLocalMissing ? (
-                <span
-                  role="button"
-                  tabIndex={0}
-                  data-tv-focusable="true"
-                  className="mdv-status-badge mdv-status-badge--warn cursor-pointer transition-transform hover:scale-105 hover:brightness-125"
-                  title="Filter by local files: Local file missing"
-                  onClick={e => {
-                    e.stopPropagation();
-                    handleTriggerSearch('local:missing');
-                  }}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      handleTriggerSearch('local:missing');
-                    }
-                  }}
-                >
-                  <FolderX className="mdv-icon-md" />
-                  <span>⚠ Local file missing</span>
-                </span>
               ) : null}
+              {unavailableLocalFile && (
+                <button type="button"
+                  className="mdv-status-badge mdv-status-badge--warn cursor-pointer hover:brightness-125"
+                  title="View unavailable files"
+                  onClick={() => localFilesSectionRef.current?.scrollIntoView({ block: 'start' })}>
+                  <FolderX className="mdv-icon-md" />
+                  <span>{localFileStatus(unavailableLocalFile) === 'missing'
+                    ? 'Local file missing' : localFileStatusLabel[localFileStatus(unavailableLocalFile)]}</span>
+                </button>
+              )}
+              {peerAvailabilities.some(peer => !peer.online) && (
+                <span className="mdv-status-badge mdv-status-badge--warn"
+                  title={peerAvailabilities.filter(peer => !peer.online).map(peer => peer.device.device_name).join(', ')}>
+                  <Cast className="mdv-icon-md" />
+                  <span>Paired device offline</span>
+                </span>
+              )}
+              {(!isTransitioning || useAndroidHeader) && (
+                <button type="button" className="mdv-pill cursor-pointer hover:brightness-125 disabled:opacity-50"
+                  disabled={Boolean(scanningType) || isReviewing}
+                  onClick={() => {
+                    localFilesSectionRef.current?.scrollIntoView({ block: 'start' });
+                    scanLocalFolder();
+                  }}>
+                  <FolderOpen className="mdv-icon-md" />
+                  <span>Scan folder</span>
+                </button>
+              )}
 
               {currentMedia.release_year && (
                 <span
@@ -1994,79 +2112,33 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
             paddingTop: isPlayButtonStuck? undefined  :'1.5rem'
           }}
         >
-          {activeLocalFile && isAvailableLocally ? (
-            <>
-              <button
-                onMouseEnter={() => setIsHoveringPlay(true)}
-                onMouseLeave={() => setIsHoveringPlay(false)}
-                onClick={() => handleTriggerPlay(undefined, false)}
-                className="mdv-btn mdv-btn-play flex items-center space-x-2"
-              >
-                <Play className="mdv-icon-lg" fill="currentColor" />
-                <span>{resumeTarget ? resumeTarget.label.toUpperCase() : `PLAY ${currentMedia.type === 'VideoGame' ? 'GAME' : 'MEDIA'}`}</span>
-              </button>
+          <button
+            onMouseEnter={() => setIsHoveringPlay(true)}
+            onMouseLeave={() => setIsHoveringPlay(false)}
+            onClick={() => void handleTriggerPlay()}
+            className="mdv-btn mdv-btn-play flex items-center space-x-2"
+            title={resumePeer ? `${effectiveResumeTarget?.label} · ${resumePeer.device.device_name}` : effectiveResumeTarget?.title}
+          >
+            <Play className="mdv-icon-lg" fill="currentColor" />
+            <span>{resumePeer ? remotePlayLabel : effectiveResumeTarget?.label.toUpperCase()}</span>
+          </button>
 
-              {/* Only show Start from Beginning when there's saved progress */}
-              {resumeTarget?.hasSavedProgress && currentMedia.type !== 'VideoGame' && (
-                <button
-                  onClick={() => handleTriggerPlay(undefined, true)}
-                  className="pointer-events-auto px-4 py-3 rounded-2xl bg-[var(--mdv-card-bg)] hover:brightness-110 text-[var(--mdv-heading)] font-bold text-xs border border-[var(--mdv-divider)] backdrop-blur-md transition-all cursor-pointer shadow-md"
-                  title="Restart playback from 00:00"
-                >
-                  {useAndroidHeader ? 'Restart' : 'Start from Beginning'}
-                </button>
-              )}
-            </>
-          ) : firstRemotePeerWithFile && firstRemoteFile ? (
-            <>
-              <button
-                onClick={() => {
-                  const targetFile = effectiveResumeTarget?.file || remoteSyntheticFiles[0];
-                  if (targetFile) {
-                    void handleTriggerPlay(
-                      targetFile,
-                      false,
-                      effectiveResumeTarget?.title
-                    );
-                  } else {
-                    void handleStreamRemoteFile(
-                      firstRemotePeerWithFile,
-                      firstRemoteFile,
-                      firstRemoteFile.season || undefined,
-                      firstRemoteFile.episode || undefined
-                    );
-                  }
-                }}
-                className="mdv-btn mdv-btn-play flex items-center space-x-2"
-                title={`${effectiveResumeTarget?.label || remotePlayLabel} · ${firstRemotePeerWithFile.device.device_name}`}
-              >
-                <Play className="mdv-icon-lg" fill="currentColor" />
-                <span>{remotePlayLabel}</span>
-              </button>
-
-              {effectiveResumeTarget?.hasSavedProgress && (
-                <button
-                  onClick={() => {
-                    const targetFile = effectiveResumeTarget.file || remoteSyntheticFiles[0];
-                    if (targetFile) {
-                      void handleTriggerPlay(targetFile, true, effectiveResumeTarget.title);
-                    }
-                  }}
-                  className="pointer-events-auto px-4 py-3 rounded-2xl bg-[var(--mdv-card-bg)] hover:brightness-110 text-[var(--mdv-heading)] font-bold text-xs border border-[var(--mdv-divider)] backdrop-blur-md transition-all cursor-pointer shadow-md"
-                  title="Restart playback from 00:00"
-                >
-                  {useAndroidHeader ? 'Restart' : 'Start from Beginning'}
-                </button>
-              )}
-            </>
-          ) : null}
+          {effectiveResumeTarget?.hasSavedProgress && currentMedia.type !== 'VideoGame' && (
+            <button
+              onClick={() => void handleTriggerPlay(undefined, true)}
+              className="pointer-events-auto px-4 py-3 rounded-2xl bg-[var(--mdv-card-bg)] hover:brightness-110 text-[var(--mdv-heading)] font-bold text-xs border border-[var(--mdv-divider)] backdrop-blur-md transition-all cursor-pointer shadow-md"
+              title="Restart playback from 00:00"
+            >
+              {useAndroidHeader ? 'Restart' : 'Start from Beginning'}
+            </button>
+          )}
 
           {currentMedia.type !== 'VideoGame' && peerAvailabilities.length > 0 && (
             <button
               type="button"
               onClick={() =>
                 setPlayOnDeviceTarget({
-                  file: activeLocalFile && isAvailableLocally ? (effectiveResumeTarget?.file || activeLocalFile) : undefined,
+                  file: resumeTarget?.file,
                   season: effectiveResumeTarget?.season,
                   episode: effectiveResumeTarget?.episode,
                   episodeTitle: effectiveResumeTarget?.title,
@@ -2211,6 +2283,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
               <div className="mdv-seasons">
                 {currentMedia.seasons.map(season => {
                   const isExpanded = expandedSeason === season.season_number;
+                  const unavailableCount = localFiles.filter(file => file.season === season.season_number && !file.exists).length;
                   return (
                     <div key={season.season_number} className="mdv-tile mdv-season">
                       <button
@@ -2225,6 +2298,11 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                             <h3 className="mdv-season-name">{season.name}</h3>
                             <p className="mdv-season-count">
                               {season.episode_count || (season.episodes ? season.episodes.length : 0)} Episodes
+                              {unavailableCount > 0 && (
+                                <span className="ml-2 mdv-tag mdv-tag--warn">
+                                  {unavailableCount} unavailable {unavailableCount === 1 ? 'file' : 'files'}
+                                </span>
+                              )}
                             </p>
                           </div>
                         </div>
@@ -2246,7 +2324,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                 const epKey = `${season.season_number}_${ep.episode_number}`;
                                 const epWatched = isEpisodeWatched(historyList, season.season_number, ep.episode_number);
 
-                                const sortedFiles = episodeFilesMap.get(epKey) || [];
+                                const episodeFiles = episodeFilesMap.get(epKey) ?? [];
+                                const sortedFiles = episodeFiles.filter(file => file.exists);
+                                const unavailableFiles = episodeFiles.filter(file => !file.exists);
                                 const selectedFileId = selectedEpFiles[epKey] || (sortedFiles[0] ? sortedFiles[0].id : undefined);
                                 const activeEpFile = sortedFiles.find(f => f.id === selectedFileId) || sortedFiles[0];
 
@@ -2293,6 +2373,22 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                         <div className="w-full bg-[#232736] h-1.5 rounded-full overflow-hidden my-1.5">
                                           <div className="bg-[#E27D12] h-full rounded-full" style={{ width: `${epPct}%` }} />
                                         </div>
+                                      )}
+
+                                      {unavailableFiles.length > 0 && (
+                                        <ul className="mt-2 space-y-1">
+                                          {unavailableFiles.map(file => (
+                                            <li key={file.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                              <span className="mdv-tag mdv-tag--warn">{localFileStatusLabel[localFileStatus(file)]}</span>
+                                              <span className="min-w-0 break-all text-xs text-[var(--mdv-text-muted)]" title={file.path}>{file.filename}</span>
+                                              <button type="button" className="mdv-btn mdv-btn-configure"
+                                                aria-label={`Locate file for ${season.name}, episode ${ep.episode_number}: ${file.filename}`}
+                                                onClick={() => editFile(file)}>
+                                                Locate file
+                                              </button>
+                                            </li>
+                                          ))}
+                                        </ul>
                                       )}
 
                                       {/* Episode Playback & File Selector Row */}
@@ -2373,12 +2469,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                               <Play className="w-3.5 h-3.5" fill="currentColor" />
                                               <span>Play from Remote</span>
                                             </button>
-                                          ) : (
+                                          ) : episodeFiles.length === 0 ? (
                                             <span className="text-[11px] text-gray-500 flex items-center space-x-1 italic">
                                               <FolderX className="w-3.5 h-3.5" />
                                               <span>No associated local video file</span>
                                             </span>
-                                          )}
+                                          ) : null}
 
                                           {peerAvailabilities.length > 0 && (sortedFiles.length > 0 || (remoteEpPeer && remoteEpFile)) && (
                                             <button
@@ -2434,6 +2530,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                                 onClick={() => {
                                                   setActiveEpMenu(null);
                                                   setLinkEpTarget({ season: season.season_number, episode: ep.episode_number });
+                                                  setFilePathError('');
+                                                  setFileMatchToReview(null);
                                                 }}
                                                 className="w-full text-left px-3 py-2 text-gray-200 hover:bg-[#7A4509]/50 hover:text-[#E27D12] flex items-center space-x-2 transition-colors cursor-pointer border-t border-[#232736]"
                                               >
@@ -2598,30 +2696,45 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         {/* Right Column: Local Files & Availability */}
         <div className="mdv-col mdv-col--side">
           {/* Local Storage & Executable Files */}
-          <section className="mdv-card">
-            <div className="mdv-card-header">
+          <section ref={localFilesSectionRef} className="mdv-card scroll-mt-28">
+            <div className="mdv-card-header flex-wrap">
               <h2 className="mdv-card-title mdv-card-title--sm">
                 <FolderCheck className="mdv-icon-md mdv-icon-accent" />
                 <span>Local System Files</span>
               </h2>
 
-              <button
-                onClick={() => {
-                  setEditingLocalFile(null);
-                  setCustomPath('');
-                  setShowFilePickerModal(true);
-                }}
-                className="mdv-btn mdv-btn-configure"
-              >
-                <Edit3 className="mdv-icon-xs" />
-                <span>Configure Path</span>
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={scanLocalFolder} disabled={Boolean(scanningType) || isReviewing}
+                  className="mdv-btn mdv-btn-configure disabled:opacity-50">
+                  <FolderOpen className="mdv-icon-xs" />
+                  <span>Scan folder</span>
+                </button>
+                <button type="button" onClick={() => editFile()} className="mdv-btn mdv-btn-configure">
+                  <Edit3 className="mdv-icon-xs" />
+                  <span>Configure Path</span>
+                </button>
+              </div>
             </div>
+            {!isTauri() && (
+              <input hidden type="file" multiple ref={input => {
+                folderInputRef.current = input;
+                input?.setAttribute('webkitdirectory', '');
+              }} onChange={event => {
+                const files = Array.from(event.target.files ?? []);
+                if (files.length) void scanWebFiles(files, currentMedia.type, folderScanTarget);
+                event.target.value = '';
+              }} />
+            )}
+            {scanningType && <p role="status" className="mdv-empty">Scanning · {scanProgressCount} files processed</p>}
+            {scanError && <p role="alert" className="text-sm text-rose-500">{scanError}</p>}
+            {scanResult && !scanningType && (
+              <LocalScanSummary result={scanResult.result} busy={isReviewing} onReview={reviewMatch} tone={theme.tone} />
+            )}
 
             {localFiles.length === 0 ? (
               <p className="mdv-empty mdv-empty--sm">No local file detected for this media item.</p>
             ) : (
-              <details className="mdv-dropdown">
+              <details className="mdv-dropdown" open={unavailableLocalFile ? true : undefined}>
                 <summary className="mdv-dropdown-trigger">
                   View Local Files ({localFiles.length})
                 </summary>
@@ -2636,20 +2749,16 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                           {lf.exists ? (
                             <span className="mdv-tag mdv-tag--ok">Available</span>
                           ) : (
-                            <span className="mdv-tag mdv-tag--warn">Missing</span>
+                            <span className="mdv-tag mdv-tag--warn">{localFileStatusLabel[localFileStatus(lf)]}</span>
                           )}
                           <button
                             type="button"
-                            onClick={() => {
-                              setEditingLocalFile(lf);
-                              setCustomPath(lf.path);
-                              setShowFilePickerModal(true);
-                            }}
-                            className="mdv-icon-btn"
-                            title="Edit file path"
-                            aria-label={`Edit ${lf.filename}`}
+                            onClick={() => editFile(lf)}
+                            className={lf.exists ? 'mdv-icon-btn' : 'mdv-btn mdv-btn-configure'}
+                            title={lf.exists ? 'Edit file path' : 'Locate file'}
+                            aria-label={lf.exists ? `Edit ${lf.filename}` : `Locate file: ${lf.filename}`}
                           >
-                            <Edit3 className="mdv-icon-xs" />
+                            {lf.exists ? <Edit3 className="mdv-icon-xs" /> : <span>Locate file</span>}
                           </button>
                           <button
                             type="button"
@@ -2667,6 +2776,13 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                         </div>
                       </div>
 
+                      {currentMedia.type === 'TV Series' && (
+                        <p className="text-xs font-semibold">
+                          {lf.season !== undefined && lf.episode !== undefined
+                            ? `Season ${lf.season} · Episode ${lf.episode}${lf.end_episode && lf.end_episode > lf.episode ? `–${lf.end_episode}` : ''}`
+                            : 'Episode not linked'}
+                        </p>
+                      )}
                       <p className="mdv-file-path">{lf.path}</p>
 
                       {lf.exists && (
@@ -3130,7 +3246,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                 <span>Link Local File to Season {linkEpTarget.season} Episode {linkEpTarget.episode}</span>
               </h3>
               <button
-                onClick={() => setLinkEpTarget(null)}
+                onClick={closeFileEditor}
                 className="text-gray-400 hover:text-white p-1 rounded-lg hover:bg-[#1f222e] transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -3167,7 +3283,10 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                     type="text"
                     placeholder="C:\Media\TV\Show\S01E03.mkv"
                     value={customPath}
-                    onChange={(e) => setCustomPath(e.target.value)}
+                    onChange={(e) => {
+                      setCustomPath(e.target.value);
+                      setFileMatchToReview(null);
+                    }}
                     className="w-full bg-[#1b1d2a] border border-[#2d3145] rounded-xl px-3 py-2 text-xs text-white font-mono"
                   />
                   {isTauri() && (
@@ -3175,7 +3294,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                       type="button"
                       onClick={handleBrowseLocalFile}
                       className="mdv-btn mdv-btn-configure shrink-0"
-                      title="Browse with Windows file picker"
+                  title="Browse for a local file"
                     >
                       <FolderOpen className="mdv-icon-xs" />
                       <span>Browse</span>
@@ -3185,49 +3304,18 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
               </div>
             </div>
 
+            {filePathFeedback}
             <div className="flex items-center justify-end space-x-2 pt-3 border-t border-[#232736]">
               <button
-                onClick={() => {
-                  setLinkEpTarget(null);
-                  setSelectedFileToLink('');
-                  setCustomPath('');
-                }}
+                onClick={closeFileEditor}
                 className="px-4 py-2 rounded-xl border border-[#2d3145] text-gray-300 hover:bg-[#1a1c29] text-xs font-semibold transition-colors cursor-pointer"
               >
                 Cancel
               </button>
 
               <button
-                onClick={async () => {
-                  if (selectedFileToLink) {
-                    await linkFileToEpisode(selectedFileToLink, linkEpTarget.season, linkEpTarget.episode);
-                  } else if (customPath.trim()) {
-                    const now = new Date().toISOString();
-                    const filename = customPath.split(/\\|\//).pop() || customPath;
-                    const ext = filename.split('.').pop() || 'mkv';
-                    const newFile: LocalFile = {
-                      id: `lf_ep_${Date.now()}`,
-                      media_id: currentMedia.id,
-                      path: customPath.trim(),
-                      filename,
-                      extension: ext,
-                      size: 1500000000,
-                      discovered_at: now,
-                      last_seen_at: now,
-                      exists: true,
-                      file_type: 'tv_episode',
-                      launch_info: customPath.trim(),
-                      season: linkEpTarget.season,
-                      episode: linkEpTarget.episode
-                    };
-                    await dbService.saveLocalFile(newFile);
-                    await refreshLocalFiles();
-                  }
-                  setLinkEpTarget(null);
-                  setSelectedFileToLink('');
-                  setCustomPath('');
-                }}
-                disabled={!selectedFileToLink && !customPath.trim()}
+                onClick={() => void saveFilePath()}
+                disabled={isSavingFilePath || Boolean(fileMatchToReview) || (!selectedFileToLink && !customPath.trim())}
                 className="px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-bold text-xs shadow-md transition-all cursor-pointer"
               >
                 Save Link
@@ -3258,7 +3346,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
             void handleTriggerPlay(
               playOnDeviceTarget.file,
               false,
-              playOnDeviceTarget.episodeTitle
+              playOnDeviceTarget.episodeTitle,
+              playOnDeviceTarget
             );
           }}
           onStreamFromPeer={(peer, remoteFile) => {
@@ -3373,7 +3462,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         <div role="dialog" aria-modal="true" data-focus-zone="modal" className="mdv-modal-backdrop">
           <div className="mdv-modal">
             <h3 className="mdv-modal-title">
-              {editingLocalFile ? 'Edit Local File Path' : 'Configure Executable or Video File'}
+              {editingLocalFile ? (editingLocalFile.exists ? 'Edit Local File Path' : 'Locate file') : 'Add local file'}
             </h3>
             <form onSubmit={handleCustomPathSubmit} className="mdv-form">
               <div>
@@ -3386,7 +3475,10 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                     required
                     placeholder={currentMedia.type === 'VideoGame' ? 'D:\\Games\\Game.lnk or .exe' : 'D:\\Movies\\Film.mkv'}
                     value={customPath}
-                    onChange={e => setCustomPath(e.target.value)}
+                    onChange={e => {
+                      setCustomPath(e.target.value);
+                      setFileMatchToReview(null);
+                    }}
                     className="mdv-input mdv-input--mono"
                   />
                   {isTauri() && (
@@ -3394,7 +3486,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                       type="button"
                       onClick={handleBrowseLocalFile}
                       className="mdv-btn mdv-btn-configure shrink-0"
-                      title="Browse with Windows file picker"
+                      title="Browse for a local file"
                     >
                       <FolderOpen className="mdv-icon-xs" />
                       <span>Browse</span>
@@ -3403,20 +3495,18 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                 </div>
               </div>
 
+              {filePathFeedback}
               <div className="mdv-modal-actions">
                 <button
                   type="button"
-                  onClick={() => {
-                    setShowFilePickerModal(false);
-                    setEditingLocalFile(null);
-                    setCustomPath('');
-                  }}
+                  onClick={closeFileEditor}
                   className="mdv-btn mdv-btn-cancel"
                 >
                   Cancel
                 </button>
-                <button type="submit" className="mdv-btn mdv-btn-accent mdv-btn-save">
-                  {editingLocalFile ? 'Save Changes' : 'Save File Path'}
+                <button type="submit" disabled={isSavingFilePath || Boolean(fileMatchToReview)}
+                  className="mdv-btn mdv-btn-accent mdv-btn-save">
+                  {editingLocalFile && !editingLocalFile.exists ? 'Relink file' : 'Save File Path'}
                 </button>
               </div>
             </form>

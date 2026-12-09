@@ -46,7 +46,18 @@ export function getMetadataSearchKey(query: string, options: MetadataSearchOptio
   ]);
 }
 
-export async function addMetadataResultToLibrary(candidate: MetadataSearchResult): Promise<Media> {
+const pendingMetadataImports = new Map<string, Promise<Media>>();
+
+export function addMetadataResultToLibrary(candidate: MetadataSearchResult): Promise<Media> {
+  const key = `${candidate.provider}:${candidate.external_id}`;
+  const pending = pendingMetadataImports.get(key);
+  if (pending) return pending;
+  const operation = importMetadataResult(candidate).finally(() => pendingMetadataImports.delete(key));
+  pendingMetadataImports.set(key, operation);
+  return operation;
+}
+
+async function importMetadataResult(candidate: MetadataSearchResult): Promise<Media> {
   const existing = await dbService.getMediaByExternalId(candidate.provider, candidate.external_id);
   if (existing) return existing;
 
@@ -95,6 +106,6 @@ export async function addMetadataResultToLibrary(candidate: MetadataSearchResult
     created_at: now,
     updated_at: now
   });
-  window.dispatchEvent(new CustomEvent('library-scanned'));
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('library-scanned'));
   return media;
 }

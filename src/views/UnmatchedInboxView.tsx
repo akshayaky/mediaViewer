@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { isTauri } from '@tauri-apps/api/core';
 import { LocalFile, Media, MediaType } from '../types/media';
 import { dbService } from '../services/DatabaseService';
 import { localScannerService } from '../services/LocalScannerService';
+import { localFileAccess } from '../services/LocalFileAccess';
 import { skipSegmentCache } from '../services/skip/SkipSegmentCache';
 import { tmdbProvider } from '../providers/TMDBProvider';
 import { igdbProvider } from '../providers/IGDBProvider';
@@ -427,39 +428,10 @@ export const UnmatchedInboxView: React.FC<UnmatchedInboxViewProps> = ({ onMediaM
                         type="button"
                         onClick={async () => {
                           try {
-                            type AndroidFsUri = { uri: string; documentTopTreeUri: string | null };
-                            const picked = await invoke<AndroidFsUri[]>('plugin:android-fs|show_open_file_picker', {
-                              mimeTypes: mediaType === 'VideoGame' ? ['*/*'] : ['video/*'],
-                              multiple: false,
-                              pickerType: 'FilePicker',
-                              needWritePermission: false,
-                              localOnly: true,
-                              initialLocation: null,
-                            });
-                            if (!picked || picked.length === 0) return;
-                            const uriObj = picked[0];
-                            await invoke<void>('plugin:android-fs|persist_picker_uri_permission', { uri: uriObj });
-                            let newName = file.filename;
-                            let newSize = file.size;
-                            try {
-                              newName = await invoke<string>('plugin:android-fs|get_name', { uri: uriObj.uri });
-                            } catch {
-                              // keep existing filename
-                            }
-                            try {
-                              newSize = await invoke<number>('plugin:android-fs|get_file_byte_length', { uri: uriObj.uri });
-                            } catch {
-                              // keep existing size
-                            }
-                            await dbService.saveLocalFile({
-                              ...file,
-                              path: uriObj.uri,
-                              filename: newName,
-                              size: newSize,
-                              exists: true,
-                              last_seen_at: new Date().toISOString(),
-                            });
-                            setSavedMessage(`Relinked "${newName}".`);
+                            const [path] = await localFileAccess.pickFiles(mediaType, false);
+                            if (!path) return;
+                            await localScannerService.locateFile(file, path);
+                            setSavedMessage(`Relinked "${file.filename}".`);
                             setTimeout(() => setSavedMessage(''), 3000);
                             await refreshFiles();
                           } catch (err) {

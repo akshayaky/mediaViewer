@@ -1,4 +1,5 @@
 mod extension_server;
+mod local_files;
 mod native_player;
 mod stream_server;
 mod sync_server;
@@ -74,11 +75,41 @@ fn select_local_file() -> Result<Option<String>, String> {
     Err("Desktop file picker is unavailable on mobile.".to_string())
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tauri::command]
+async fn select_local_files(app: AppHandle, extensions: Vec<String>, multiple: bool) -> Vec<String> {
+    let filters = extensions.iter().map(String::as_str).collect::<Vec<_>>();
+    let dialog = app.dialog().file().add_filter("Media files", &filters);
+    let selected = if multiple {
+        dialog.blocking_pick_files().unwrap_or_default()
+    } else {
+        dialog.blocking_pick_file().into_iter().collect()
+    };
+    selected.into_iter().filter_map(|file| file.into_path().ok())
+        .map(|path| path.to_string_lossy().into_owned()).collect()
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+fn select_local_files() -> Result<Vec<String>, String> {
+    Err("Use the system document picker on mobile.".to_string())
+}
+
 #[tauri::command]
 async fn scan_directory(
+    app: tauri::AppHandle,
     folder_path: String,
     extensions: Vec<String>,
-) -> Result<Vec<String>, String> {
+    document_top_tree_uri: Option<String>,
+) -> Result<Vec<local_files::DiscoveredPath>, String> {
+    #[cfg(target_os = "android")]
+    if let Some(tree_uri) = document_top_tree_uri {
+        return tauri::async_runtime::spawn_blocking(move || {
+            local_files::scan_document_tree(&app, folder_path, tree_uri, &extensions)
+        }).await.map_err(|error| error.to_string())?;
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = (app, document_top_tree_uri);
     let mut results = Vec::new();
     let ext_set: Vec<String> = extensions.iter().map(|e| e.to_lowercase()).collect();
     let root = Path::new(&folder_path);
@@ -102,7 +133,10 @@ async fn scan_directory(
             let path = entry.path();
             if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
                 if ext_set.contains(&ext.to_lowercase()) {
-                    results.push(path.to_string_lossy().into_owned());
+                    results.push(local_files::DiscoveredPath {
+                        path: path.to_string_lossy().into_owned(),
+                        parse_path: None,
+                    });
                 }
             }
         }
@@ -434,7 +468,9 @@ pub fn run() {
             select_folder,
             select_subtitle_file,
             select_local_file,
+            select_local_files,
             scan_directory,
+            local_files::inspect_local_files,
             get_video_stream_url,
             register_stream_token,
             get_subtitle_url,

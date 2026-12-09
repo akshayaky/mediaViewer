@@ -92,6 +92,8 @@ export interface MediaState {
   most_recent_completion?: string;
 }
 
+export type LocalFileStatus = 'available' | 'missing' | 'disconnected' | 'unavailable';
+
 export interface LocalFile {
   id: string;
   media_id?: string; // Optional until matched
@@ -102,6 +104,9 @@ export interface LocalFile {
   discovered_at: string;
   last_seen_at: string;
   exists: boolean;
+  availability?: LocalFileStatus;
+  size_verified?: boolean;
+  fingerprint?: string;
   file_type: 'movie' | 'tv_episode' | 'game_executable' | 'other';
   launch_info?: string;
   parsed_title?: string;

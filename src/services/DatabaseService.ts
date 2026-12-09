@@ -4,6 +4,7 @@ import {
   MediaHistory,
   MediaState,
   LocalFile,
+  LocalFileStatus,
   SubtitleStyleSettings,
   Availability,
   NotionRawRecord,
@@ -323,6 +324,9 @@ export class DatabaseService {
     await this.addColumnIfNotExists('local_file', 'preferred_subtitle_id', 'TEXT');
     await this.addColumnIfNotExists('local_file', 'preferred_audio_track_id', 'TEXT');
     await this.addColumnIfNotExists('local_file', 'preferred_subtitle_style', 'TEXT');
+    await this.addColumnIfNotExists('local_file', 'availability', 'TEXT');
+    await this.addColumnIfNotExists('local_file', 'size_verified', 'INTEGER');
+    await this.addColumnIfNotExists('local_file', 'fingerprint', 'TEXT');
     await this.addColumnIfNotExists('media_skip_segments', 'recap_start', 'REAL');
     await this.addColumnIfNotExists('media_skip_segments', 'recap_end', 'REAL');
 
@@ -1207,6 +1211,9 @@ export class DatabaseService {
       discovered_at: row.discovered_at as string,
       last_seen_at: row.last_seen_at as string,
       exists: Boolean(row.file_exists),
+      availability: (row.availability as LocalFileStatus | null) ?? undefined,
+      size_verified: row.size_verified == null ? undefined : Boolean(row.size_verified),
+      fingerprint: (row.fingerprint as string | null) ?? undefined,
       file_type: row.file_type as any,
       launch_info: (row.launch_info as string) || undefined,
       season: row.season !== null && row.season !== undefined ? Number(row.season) : undefined,
@@ -1264,17 +1271,42 @@ export class DatabaseService {
     await this.db.execute('UPDATE local_file SET media_id = ? WHERE id = ?', [media_id, file_id]);
   }
 
-  public async updateLocalFilePath(file_id: string, newPath: string): Promise<void> {
+  public async updateLocalFileAvailability(
+    file: LocalFile,
+    status: LocalFileStatus,
+    size?: number,
+    fingerprint?: string
+  ): Promise<void> {
     if (!this.db) return;
-    const trimmedPath = newPath.trim();
-    if (!trimmedPath) return;
-    const filename = trimmedPath.split(/\\|\//).pop() || trimmedPath;
-    const ext = filename.includes('.') ? `.${filename.split('.').pop()!.toLowerCase()}` : '';
-    const now = new Date().toISOString();
     await this.db.execute(
-      `UPDATE local_file SET path = ?, filename = ?, extension = ?, launch_info = ?, last_seen_at = ?, file_exists = 1 WHERE id = ?`,
-      [trimmedPath, filename, ext, trimmedPath, now, file_id]
+      `UPDATE local_file SET availability = ?, file_exists = ?, size = COALESCE(?, size),
+        size_verified = CASE WHEN ? IS NULL THEN size_verified ELSE 1 END,
+        fingerprint = CASE WHEN ? IS NOT NULL THEN ? WHEN ? IS NOT NULL AND size <> ? THEN NULL ELSE fingerprint END,
+        last_seen_at = CASE WHEN ? = 'available' THEN ? ELSE last_seen_at END
+      WHERE id = ? AND path = ?`,
+      [status, status === 'available' ? 1 : 0, size ?? null, size ?? null,
+        fingerprint ?? null, fingerprint ?? null, size ?? null, size ?? null,
+        status, new Date().toISOString(), file.id, file.path]
     );
+  }
+
+  public async relocateLocalFile(
+    file: LocalFile,
+    replacement: { path: string; filename: string; size?: number; fingerprint?: string },
+    requireMissing = false
+  ): Promise<boolean> {
+    if (!this.db) return false;
+    const { path, filename, size, fingerprint } = replacement;
+    const extension = filename.includes('.') ? filename.split('.').pop()!.toLowerCase() : '';
+    const result = await this.db.execute(
+      `UPDATE local_file SET path = ?, filename = ?, extension = ?, launch_info = ?, size = ?,
+        size_verified = ?, fingerprint = ?, last_seen_at = ?, file_exists = 1, availability = 'available'
+      WHERE id = ? AND path = ? AND media_id IS ? AND (? = 0 OR availability = 'missing')
+        AND NOT EXISTS (SELECT 1 FROM local_file other WHERE other.path = ? AND other.id <> ?)`,
+      [path, filename, extension, path, size ?? 0, size == null ? 0 : 1, fingerprint ?? null,
+        new Date().toISOString(), file.id, file.path, file.media_id ?? null, requireMissing ? 1 : 0, path, file.id]
+    );
+    return result.rowsAffected > 0;
   }
 
   public async deleteLocalFile(file_id: string): Promise<void> {
@@ -1380,11 +1412,14 @@ export class DatabaseService {
   public async saveLocalFile(file: LocalFile): Promise<void> {
     if (!this.db) return;
     await this.db.execute(
-      `INSERT INTO local_file (id, media_id, path, filename, extension, size, discovered_at, last_seen_at, file_exists, file_type, launch_info, season, episode, end_episode, parsed_title, parsed_year)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO local_file (id, media_id, path, filename, extension, size, discovered_at, last_seen_at, file_exists, file_type, launch_info, season, episode, end_episode, parsed_title, parsed_year, availability, size_verified, fingerprint)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          media_id=excluded.media_id,
          path=excluded.path,
+         filename=excluded.filename,
+         extension=excluded.extension,
+         size=excluded.size,
          last_seen_at=excluded.last_seen_at,
          file_exists=excluded.file_exists,
          launch_info=excluded.launch_info,
@@ -1392,7 +1427,11 @@ export class DatabaseService {
          episode=excluded.episode,
          end_episode=excluded.end_episode,
          parsed_title=excluded.parsed_title,
-         parsed_year=excluded.parsed_year`,
+         parsed_year=excluded.parsed_year,
+         availability=COALESCE(excluded.availability, local_file.availability),
+         size_verified=COALESCE(excluded.size_verified, local_file.size_verified),
+         fingerprint=CASE WHEN local_file.size = excluded.size
+           THEN COALESCE(excluded.fingerprint, local_file.fingerprint) ELSE excluded.fingerprint END`,
       [
         file.id,
         file.media_id || null,
@@ -1409,7 +1448,10 @@ export class DatabaseService {
         file.episode !== undefined ? file.episode : null,
         file.end_episode !== undefined ? file.end_episode : null,
         file.parsed_title || null,
-        file.parsed_year !== undefined ? file.parsed_year : null
+        file.parsed_year !== undefined ? file.parsed_year : null,
+        file.availability ?? null,
+        file.size_verified == null ? null : (file.size_verified ? 1 : 0),
+        file.fingerprint ?? null
       ]
     );
   }

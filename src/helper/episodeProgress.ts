@@ -38,6 +38,12 @@ export function calculateResumeTarget(
   if (activeFiles.length === 0) return null;
 
   if (media.type === 'TV Series') {
+    const findEpisodeFile = (season: number, episode: number) =>
+      activeFiles.find(file => file.season === season && file.episode === episode) ??
+      activeFiles.find(file => file.season === season && file.episode !== undefined &&
+        file.episode < episode && (file.end_episode ?? file.episode) >= episode
+      );
+
     // Helper to determine if an episode's playback progress is unfinished
     const isEpisodeUnfinished = (p: PlaybackProgress): boolean => {
       if (p.is_completed || p.position_seconds <= 10) return false;
@@ -69,20 +75,23 @@ export function calculateResumeTarget(
     }).sort((a, b) => new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime());
 
     let candidate1: { target: MediaResumeTarget; timestamp: number } | null = null;
-    if (inProgressCandidates.length > 0) {
-      const inProgress = inProgressCandidates[0];
-      const file = activeFiles.find(f => f.season === inProgress.season && f.episode === inProgress.episode) || activeFiles[0];
-      const padS = String(inProgress.season || 1).padStart(2, '0');
-      const padE = String(inProgress.episode || 1).padStart(2, '0');
+    for (const inProgress of inProgressCandidates) {
+      const seasonNumber = inProgress.season ?? 1;
+      const episodeNumber = inProgress.episode ?? 1;
+      if (episodeNumber < 1) continue;
+      const file = findEpisodeFile(seasonNumber, episodeNumber);
+      if (!file) continue;
+      const padS = String(seasonNumber).padStart(2, '0');
+      const padE = String(episodeNumber).padStart(2, '0');
 
-      const season = media.seasons?.find(s => s.season_number === inProgress.season);
-      const episode = season?.episodes?.find(e => e.episode_number === inProgress.episode);
+      const season = media.seasons?.find(s => s.season_number === seasonNumber);
+      const episode = season?.episodes?.find(e => e.episode_number === episodeNumber);
 
       candidate1 = {
         target: {
           file,
-          season: inProgress.season || 1,
-          episode: inProgress.episode || 1,
+          season: seasonNumber,
+          episode: episodeNumber,
           position: inProgress.position_seconds,
           label: `Resume S${padS}E${padE}`,
           hasSavedProgress: true,
@@ -90,6 +99,7 @@ export function calculateResumeTarget(
         },
         timestamp: new Date(inProgress.updated_at || 0).getTime()
       };
+      break;
     }
 
     // 2. Candidate 2: Next unwatched episode based on most recently completed/watched episode
@@ -103,8 +113,9 @@ export function calculateResumeTarget(
       const isOutroCompleted = seg?.outro?.start && seg.outro.start > 0 && p.position_seconds >= seg.outro.start;
       const isPercentCompleted = p.duration_seconds > 0 && (p.position_seconds / p.duration_seconds >= 0.9);
       if (p.is_completed || isOutroCompleted || isPercentCompleted) {
-        const s = p.season || 1;
-        const e = p.episode || 1;
+        const s = p.season ?? 1;
+        const e = p.episode ?? 1;
+        if (e < 1) continue;
         const key = `${s}_${e}`;
         const timestamp = new Date(p.updated_at || 0).getTime();
         const existing = completedMap.get(key);
@@ -138,16 +149,16 @@ export function calculateResumeTarget(
     if (completedEpisodes.length > 0) {
       const lastComp = completedEpisodes[0];
       const nextEp = (lastComp.episode || 1) + 1;
-      const nextS = lastComp.season || 1;
+      const nextS = lastComp.season;
 
-      let nextFile = activeFiles.find(f => f.season === nextS && f.episode === nextEp);
+      let nextFile = findEpisodeFile(nextS, nextEp);
       let targetS = nextS;
       let targetEp = nextEp;
 
       if (!nextFile) {
         targetS = nextS + 1;
         targetEp = 1;
-        nextFile = activeFiles.find(f => f.season === targetS && f.episode === targetEp);
+        nextFile = findEpisodeFile(targetS, targetEp);
       }
 
       if (nextFile) {
@@ -183,12 +194,14 @@ export function calculateResumeTarget(
     if (candidate2) return candidate2.target;
 
     // 3. Fallback: First available episode
-    const sorted = [...activeFiles].sort(
-      (a, b) => (a.season || 0) - (b.season || 0) || (a.episode || 0) - (b.episode || 0)
-    );
+    const sorted = activeFiles.filter(file => file.season !== undefined && file.episode !== undefined && file.episode > 0)
+      .sort((a, b) => (a.season ?? 0) - (b.season ?? 0) || (a.episode ?? 0) - (b.episode ?? 0));
     const first = sorted[0];
-    const s = first.season || 1;
-    const ep = first.episode || 1;
+    if (first?.season === undefined || first.episode === undefined) {
+      return { file: activeFiles[0], season: 0, episode: 0, position: 0, label: 'Play File', hasSavedProgress: false };
+    }
+    const s = first.season;
+    const ep = first.episode;
     const padS = String(s).padStart(2, '0');
     const padE = String(ep).padStart(2, '0');
 

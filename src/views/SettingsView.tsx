@@ -7,6 +7,7 @@ import { AppSettings, MediaCardOrientation, MediaType, TvModePreference, UiPrefe
 import { useNotionImporter } from '../hooks/useNotionImporter';
 import { useNotionSync } from '../hooks/useNotionSync';
 import { useLibraryScanner } from '../hooks/useLibraryScanner';
+import { LocalScanSummary } from '../components/LocalScanSummary';
 import { DEFAULT_FOLDERS } from '../constants/appConstants';
 import {
   Folder,
@@ -246,7 +247,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
   const gamesFolderInputRef = useRef<HTMLInputElement>(null);
 
   // Custom Hooks
-  const { scanningType, scanProgressCount, scanResult, scanError, scanFolder } = useLibraryScanner();
+  const { scanningType, scanProgressCount, scanResult, scanError, scanFolder, isReviewing, reviewMatch } = useLibraryScanner();
   const {
     csvHeaders,
     csvRows,
@@ -329,8 +330,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
     e.preventDefault();
     e.stopPropagation();
     await scanFolder(folderPath, mediaType);
-    setSavedMessage(`Scanned ${mediaType} folder.`);
-    setTimeout(() => setSavedMessage(''), 4000);
   };
 
   const handleSaveApiKeys = async (e: React.FormEvent) => {
@@ -865,7 +864,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
                       <button
                         type="button"
                         onClick={(e) => void handleScanDirectory(e, row.path, row.type)}
-                        disabled={scanningType !== null || (isAndroid && androidSelectedCount === 0)}
+                        disabled={scanningType !== null || isReviewing || (isAndroid && androidSelectedCount === 0)}
                         className={`px-3.5 py-2 rounded-lg text-xs font-semibold border transition-all whitespace-nowrap flex items-center space-x-1.5 cursor-pointer shadow-sm disabled:opacity-50 disabled:cursor-not-allowed ${
                           isCurrentScanning
                             ? 'bg-[#E27D12]/20 text-[#E27D12] border-[#E27D12]/50 animate-pulse'
@@ -904,14 +903,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
             )}
 
             {scanResult && !scanningType && (
-              <div className="mx-5 sm:mx-6 my-4 bg-[#0f241a] border border-emerald-500/40 p-4 rounded-xl text-xs space-y-1.5 animate-fadeIn">
-                <h4 className="font-bold text-emerald-400 flex items-center space-x-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  <span>Library Scan Completed Successfully ({scanResult.type})</span>
-                </h4>
-                <p className="text-gray-300 leading-relaxed">
-                  Scanned & Processed <strong className="text-white">{scanResult.result.totalScanned}</strong> files → Auto-matched & linked <strong className="text-emerald-400">{scanResult.result.autoMatchedCount}</strong> items directly to Media entities. Routed <strong className="text-amber-400">{scanResult.result.unmatchedCount}</strong> unknown/ambiguous files to Unmatched Inbox. Updated <strong className="text-gray-400">{scanResult.result.missingMarkedCount}</strong> offline files.
-                </p>
+              <div className="mx-5 sm:mx-6 my-4">
+                <LocalScanSummary result={scanResult.result} busy={isReviewing} onReview={reviewMatch} />
               </div>
             )}
 

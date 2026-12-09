@@ -4,7 +4,11 @@ import { MetadataSearchOptions, MetadataSearchResult } from '../providers/interf
 import { searchMediaMetadata, getMetadataSearchKey, getMetadataSearchOptions, addMetadataResultToLibrary } from '../services/MediaSearchService';
 import { dbService } from '../services/DatabaseService';
 import { MetadataSearchFilters } from './MetadataSearchFilters';
-import { Search, Loader2, X, Plus, CheckCircle2, Film, Tv, Gamepad2, KeyRound } from 'lucide-react';
+import { Search, Loader2, X, Plus, CheckCircle2, Film, Tv, Gamepad2, KeyRound, FilePlus, FolderSearch } from 'lucide-react';
+import { isTauri } from '@tauri-apps/api/core';
+import { useLibraryScanner } from '../hooks/useLibraryScanner';
+import { LocalScanSummary } from './LocalScanSummary';
+import { mediaFileExtensions } from '../services/LocalFileAccess';
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
 import { HighlightedFilterInput } from './HighlightedFilterInput';
 import { matchesMediaTextFilter, parseMediaTextFilter } from '../services/MediaTextFilter';
@@ -32,6 +36,10 @@ export const AddMediaModal: React.FC<AddMediaModalProps> = ({
 }) => {
   const { isTvMode } = useTvMode();
   const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const filesInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const { scanningType, scanProgressCount, scanResult, scanError, pickAndScan, scanWebFiles,
+    reviewMatch, isReviewing } = useLibraryScanner();
   const [hasRequiredApiKeys, setHasRequiredApiKeys] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [results, setResults] = useState<Record<MediaType, MetadataSearchResult[]>>({} as Record<MediaType, MetadataSearchResult[]>);
@@ -203,7 +211,7 @@ export const AddMediaModal: React.FC<AddMediaModalProps> = ({
             {getTypeIcon()}
             <div>
               <h2 className="text-xl font-bold text-white">Add New {type === 'VideoGame' ? 'Game' : type === 'Film' ? 'Movie' : 'TV Show'}</h2>
-              <p className="text-xs text-gray-400">Search and import from {getProviderLabel()}</p>
+              <p className="text-xs text-gray-400">Add local media or search {getProviderLabel()}</p>
             </div>
           </div>
 
@@ -220,6 +228,51 @@ export const AddMediaModal: React.FC<AddMediaModalProps> = ({
 
         {/* Modal Body */}
         <div className="p-6 space-y-4 flex-1 overflow-y-auto">
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={scanningType !== null || isReviewing}
+              onClick={() => isTauri() ? void pickAndScan('files', type) : filesInputRef.current?.click()}
+              className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm font-semibold text-white hover:bg-white/10 disabled:opacity-50"
+            >
+              <FilePlus className="h-4 w-4" />
+              Add files
+            </button>
+            <button
+              type="button"
+              disabled={scanningType !== null || isReviewing}
+              onClick={() => isTauri() ? void pickAndScan('folder', type) : folderInputRef.current?.click()}
+              className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm font-semibold text-white hover:bg-white/10 disabled:opacity-50"
+            >
+              <FolderSearch className="h-4 w-4" />
+              Scan folder
+            </button>
+            {!isTauri() && (
+              <>
+                <input hidden ref={filesInputRef} type="file" multiple
+                  accept={mediaFileExtensions(type).map(extension => `.${extension}`).join(',')}
+                  onChange={event => {
+                    const files = Array.from(event.target.files ?? []);
+                    if (files.length) void scanWebFiles(files, type);
+                    event.target.value = '';
+                  }}
+                />
+                <input hidden ref={input => {
+                  folderInputRef.current = input;
+                  input?.setAttribute('webkitdirectory', '');
+                }} type="file" multiple onChange={event => {
+                  const files = Array.from(event.target.files ?? []);
+                  if (files.length) void scanWebFiles(files, type);
+                  event.target.value = '';
+                }} />
+              </>
+            )}
+          </div>
+          {scanningType && <p role="status" className="text-xs text-gray-300">Scanning · {scanProgressCount} files processed</p>}
+          {scanError && <p role="alert" className="text-xs text-rose-300">{scanError}</p>}
+          {scanResult && !scanningType && (
+            <LocalScanSummary result={scanResult.result} busy={isReviewing} onReview={reviewMatch} />
+          )}
           {/* Search Form */}
           <form onSubmit={handleSubmit} className="flex space-x-2">
             <div className="relative flex-1">

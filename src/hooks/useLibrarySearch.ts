@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   LocalFile,
+  LocalFileStatus,
   Media,
   MediaEngagementEntry,
   MediaHistory,
@@ -9,6 +10,7 @@ import {
   PlaybackProgress,
 } from '../types/media';
 import { dbService } from '../services/DatabaseService';
+import { localFileStatus, localFileWarning } from '../services/LocalFileAccess';
 import { syncEngine } from '../sync/syncEngine';
 import {
   classifyMediaSearchMatch,
@@ -244,11 +246,9 @@ export function useLibrarySearch({ enabled, query }: UseLibrarySearchOptions): U
       const itemHistories = historiesListByMediaId.get(item.id) || [];
       const itemFiles = filesByMedia.get(item.id) || [];
       const availableFile = itemFiles.find(file => file.exists);
-      const local_status: 'available' | 'missing' | 'none' = availableFile
+      const local_status: LocalFileStatus | 'none' = availableFile
         ? 'available'
-        : itemFiles.length > 0
-          ? 'missing'
-          : 'none';
+        : localFileWarning(itemFiles) ?? 'none';
       const enriched = {
         ...item,
         status: hist?.status,
@@ -297,7 +297,7 @@ export function useLibrarySearch({ enabled, query }: UseLibrarySearchOptions): U
             ? 'TV Series'
             : 'Film';
       const associatedMedia = file.media_id ? mediaById.get(file.media_id) : undefined;
-      const fileLocalStatus: 'available' | 'missing' = file.exists ? 'available' : 'missing';
+      const fileLocalStatus = localFileStatus(file);
       const fileFilterTarget = associatedMedia
         ? {
             ...associatedMedia,

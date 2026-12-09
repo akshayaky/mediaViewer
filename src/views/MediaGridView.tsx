@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { MediaCard } from '../components/MediaCard';
 import { AddMediaModal } from '../components/AddMediaModal';
-import { Media, MediaCardOrientation, MediaGridGroupField, MediaGridPreferences, MediaGridSortField, MediaHistory, MediaType, SelectMediaOptions } from '../types/media';
+import { LocalFile, Media, MediaCardOrientation, MediaGridGroupField, MediaGridPreferences, MediaGridSortField, MediaHistory, MediaType, SelectMediaOptions } from '../types/media';
 import { dbService } from '../services/DatabaseService';
+import { localFileWarning } from '../services/LocalFileAccess';
+import { localScannerService } from '../services/LocalScannerService';
 import { syncEngine } from '../sync/syncEngine';
 import { ArrowDownUp, Building, Search, Filter, Plus, X, RotateCcw, ChevronRight, ChevronUp, LayoutGrid, GalleryHorizontal, RectangleVertical, RectangleHorizontal } from 'lucide-react';
 import { HorizontalDragScroll } from '../components/HorizontalDragScroll';
@@ -123,7 +125,8 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
   const [stateByMediaId, setStateByMediaId] = useState<Record<string, Awaited<ReturnType<typeof dbService.getMediaState>>>>({});
   const [scoreByMediaId, setScoreByMediaId] = useState<Record<string, number | undefined>>({});
   const [historyByMediaId, setHistoryByMediaId] = useState<Record<string, MediaHistory[]>>({});
-  const [localFilesByMediaId, setLocalFilesByMediaId] = useState<Record<string, Array<{ exists: boolean }>>>({});
+  const [localFilesByMediaId, setLocalFilesByMediaId] = useState<Record<string, LocalFile[]>>({});
+  const availabilityCheck = useRef(0);
   const [remoteAvailableIds, setRemoteAvailableIds] = useState<Set<string>>(() =>
     syncEngine.getCachedPeerAvailableMediaIds()
   );
@@ -162,6 +165,7 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
   };
 
   const refreshList = async () => {
+    const check = ++availabilityCheck.current;
     try {
       const [media, allLocalFiles, loadedCompanyLogos, allHistory] = await Promise.all([
         dbService.getAllMedia(),
@@ -169,19 +173,27 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
         dbService.getCompanyLogos(),
         dbService.getAllHistory()
       ]);
+      if (availabilityCheck.current !== check) return;
       const historyMap: Record<string, MediaHistory[]> = {};
       for (const h of allHistory) {
         if (!historyMap[h.media_id]) historyMap[h.media_id] = [];
         historyMap[h.media_id].push(h);
       }
-      const localMap: Record<string, Array<{ exists: boolean }>> = {};
-      for (const file of allLocalFiles) {
-        if (!file.media_id) continue;
-        if (!localMap[file.media_id]) localMap[file.media_id] = [];
-        localMap[file.media_id].push({ exists: file.exists });
-      }
+      const byMedia = (files: LocalFile[]) => {
+        const map: Record<string, LocalFile[]> = {};
+        for (const file of files) {
+          if (file.media_id) (map[file.media_id] ??= []).push(file);
+        }
+        return map;
+      };
       setMediaList(media);
-      setLocalFilesByMediaId(localMap);
+      setLocalFilesByMediaId(byMedia(allLocalFiles));
+      const visibleMedia = new Set(media.filter(item => !typeFilter || item.type === typeFilter).map(item => item.id));
+      void localScannerService.refreshAvailability(allLocalFiles.filter(file => file.media_id && visibleMedia.has(file.media_id)))
+        .then(checked => {
+          if (availabilityCheck.current === check) setLocalFilesByMediaId({ ...byMedia(allLocalFiles), ...byMedia(checked) });
+        })
+        .catch(error => console.warn('Could not verify file availability:', error));
       void syncEngine.queryAllPeersAvailableMediaIds().then(ids => {
         setRemoteAvailableIds(ids);
       }).catch(() => {});
@@ -255,8 +267,11 @@ export const MediaGridView: React.FC<MediaGridViewProps> = ({
       console.error('Failed to load media view preferences:', error);
     });
     window.addEventListener('library-scanned', handleScanned);
+    window.addEventListener('focus', handleScanned);
     return () => {
+      ++availabilityCheck.current;
       window.removeEventListener('library-scanned', handleScanned);
+      window.removeEventListener('focus', handleScanned);
     };
   }, []);
 
@@ -854,6 +869,7 @@ useEffect(() => {
           score={scoreByMediaId[media.id]}
           landscape={useLandscapeCards}
           landscapeImage={landscapeImageByMediaId[media.id]}
+          fileWarning={localFileWarning(localFilesByMediaId[media.id])}
           onClick={(clickedMedia, rect, opts) => {
             const history = historyByMediaId[clickedMedia.id];
             const lastStill = history ? getLastWatchedEpisodeArtwork(clickedMedia, history).still : undefined;

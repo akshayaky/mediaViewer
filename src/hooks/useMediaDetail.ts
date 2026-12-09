@@ -8,6 +8,17 @@ import { artworkCacheProvider } from '../providers/ArtworkCacheProvider';
 import { MetadataSearchResult } from '../providers/interfaces';
 import { searchMediaMetadata } from '../services/MediaSearchService';
 import { calculateResumeTarget } from '../helper/episodeProgress';
+import { localScannerService } from '../services/LocalScannerService';
+
+async function getCheckedLocalFiles(mediaId: string) {
+  const files = await dbService.getLocalFilesForMedia(mediaId);
+  try {
+    return await localScannerService.refreshAvailability(files);
+  } catch (error) {
+    console.warn('Could not check local file availability:', error);
+    return files;
+  }
+}
 
 export function useMediaDetail(initialMedia: Media, isTransitioning = false, initialHistory?: MediaHistory[]) {
   const [currentMedia, setCurrentMedia] = useState<Media>(initialMedia);
@@ -121,7 +132,7 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
       dbService.getMediaById(currentMedia.id),
       dbService.getHistoryForMedia(currentMedia.id),
       dbService.getMediaState(currentMedia.id),
-      dbService.getLocalFilesForMedia(currentMedia.id),
+      getCheckedLocalFiles(currentMedia.id),
       dbService.getAvailabilityForMedia(currentMedia.id),
       dbService.getAllPlaybackProgressForMedia(currentMedia.id),
       dbService.getAllSkipSegmentsForMedia(currentMedia.id)
@@ -280,16 +291,26 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
     });
   }, []);
 
-  const refreshLocalFiles = async () => {
+  const refreshLocalFiles = useCallback(async () => {
     const [files, progress, skipSegs] = await Promise.all([
-      dbService.getLocalFilesForMedia(currentMedia.id),
+      getCheckedLocalFiles(currentMedia.id),
       dbService.getAllPlaybackProgressForMedia(currentMedia.id),
       dbService.getAllSkipSegmentsForMedia(currentMedia.id)
     ]);
     setLocalFiles(files);
     setAllProgress(progress);
     setAllSkipSegments(skipSegs);
-  };
+  }, [currentMedia.id]);
+
+  useEffect(() => {
+    const refresh = () => { void refreshLocalFiles().catch(console.error); };
+    window.addEventListener('focus', refresh);
+    window.addEventListener('library-scanned', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('library-scanned', refresh);
+    };
+  }, [refreshLocalFiles]);
 
   const refreshHistoryAndState = useCallback(async () => {
     const [history, mediaState, progress] = await Promise.all([
@@ -414,7 +435,7 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
   };
 
   const handlePlayFile = async (file?: LocalFile) => {
-    const activeLocalFile = localFiles.find(lf => lf.exists) || localFiles[0];
+    const activeLocalFile = localFiles.find(lf => lf.exists);
     const targetFile = file || activeLocalFile;
     if (!targetFile) return;
 
@@ -461,37 +482,21 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
     await refreshHistoryAndState();
   };
 
-  const addCustomFilePath = async (customPath: string) => {
-    if (!customPath.trim()) return;
-
-    const now = new Date().toISOString();
-    const filename = customPath.split(/\\|\//).pop() || customPath;
-    const ext = filename.split('.').pop() || 'exe';
-
-    const newLocalFile: LocalFile = {
-      id: `lf_custom_${Date.now()}`,
-      media_id: currentMedia.id,
-      path: customPath.trim(),
-      filename,
-      extension: ext,
-      size: 2000000000,
-      discovered_at: now,
-      last_seen_at: now,
-      exists: true,
-      file_type: currentMedia.type === 'VideoGame' ? 'game_executable' : 'movie',
-      launch_info: customPath.trim()
-    };
-
-    await dbService.saveLocalFile(newLocalFile);
+  const addCustomFilePath = async (customPath: string, episode?: { season: number; episode: number }) => {
+    const result = await localScannerService.scanPaths([customPath.trim()], currentMedia.type, undefined, {
+      mediaId: currentMedia.id,
+      ...episode,
+    });
     await refreshLocalFiles();
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('library-scanned'));
     }
+    return result;
   };
 
-  const updateLocalFilePath = async (fileId: string, newPath: string) => {
+  const updateLocalFilePath = async (file: LocalFile, newPath: string) => {
     if (!newPath.trim()) return;
-    await dbService.updateLocalFilePath(fileId, newPath);
+    await localScannerService.locateFile(file, newPath.trim());
     await refreshLocalFiles();
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('library-scanned'));

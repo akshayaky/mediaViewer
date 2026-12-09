@@ -2837,10 +2837,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const headerTitle = media.type === 'TV Series'
     ? `${media.title} `
     : media.title;
-  const subHeader = media.type === 'TV Series'
+  const hasEpisodeContext = media.type === 'TV Series' && episodeNumber > 0;
+  const subHeader = hasEpisodeContext
     ? `S${String(seasonNumber).padStart(2, '0')}E${String(episodeNumber).padStart(2, '0')}${currentEpisodeName ? ` - ${currentEpisodeName}` : ''}`
     : '';
-  const portraitSubHeader = media.type === 'TV Series'
+  const portraitSubHeader = hasEpisodeContext
     ? `S${seasonNumber} E${episodeNumber}${currentEpisodeName ? ` ${currentEpisodeName}` : ''}`
     : '';
   const subtitleBackground = subtitleStyle.background === 'solid'
@@ -3190,7 +3191,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              setSelectedPickerSeason(seasonNumber);
+              setSelectedPickerSeason(hasEpisodeContext ? seasonNumber : media.seasons?.[0]?.season_number ?? seasonNumber);
               togglePlayerPanel('episode');
             }}
             aria-expanded={isEpisodePickerOpen}
@@ -3200,7 +3201,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 : 'gap-1.5 px-3 py-2 text-xs sm:gap-2 sm:px-4 sm:py-2.5 sm:text-sm'
             }`}
           >
-            <span>S{String(seasonNumber).padStart(2, '0')}E{String(episodeNumber).padStart(2, '0')}</span>
+            <span>{hasEpisodeContext ? `S${String(seasonNumber).padStart(2, '0')}E${String(episodeNumber).padStart(2, '0')}` : 'Episodes'}</span>
             <ChevronDown className={`h-4 w-4 transition-transform ${isEpisodePickerOpen ? 'rotate-180' : ''}`} />
           </button>
 

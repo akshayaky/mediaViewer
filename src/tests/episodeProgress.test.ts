@@ -200,6 +200,45 @@ describe('calculateResumeTarget', () => {
     expect(target?.hasSavedProgress).toBe(true);
   });
 
+  it('does not apply a missing episode’s title or progress to an older playable episode', () => {
+    const available = { ...dummyFile, id: 'available', season: 1, episode: 1 };
+    const missing = { ...dummyFile, id: 'missing', season: 1, episode: 2, exists: false };
+    const progress: PlaybackProgress = {
+      id: 'missing-progress', media_id: media.id, season: 1, episode: 2, position_seconds: 150,
+      duration_seconds: 1800, is_completed: false, updated_at: '2026-11-21T11:00:00Z',
+    };
+    expect(calculateResumeTarget(media, [available, missing], [progress])).toMatchObject({
+      file: available, season: 1, episode: 1, position: 0, label: 'Play S01E01',
+      title: 'Episode 1', hasSavedProgress: false,
+    });
+    const earlierProgress = { ...progress, id: 'earlier', episode: 1, position_seconds: 60, updated_at: '2026-11-19T11:00:00Z' };
+    expect(calculateResumeTarget(media, [available, missing], [progress, earlierProgress])).toMatchObject({
+      file: available, episode: 1, position: 60, label: 'Resume S01E01', title: 'Episode 1',
+    });
+  });
+
+  it('uses the matching episode inside an available multi-episode file', () => {
+    const available = { ...dummyFile, id: 'multi', season: 1, episode: 1, end_episode: 2 };
+    const missing = { ...dummyFile, id: 'missing', season: 1, episode: 2, exists: false };
+    const progress: PlaybackProgress = {
+      id: 'progress', media_id: media.id, season: 1, episode: 2, position_seconds: 150,
+      duration_seconds: 1800, is_completed: false, updated_at: '2026-11-21T11:00:00Z',
+    };
+    expect(calculateResumeTarget(media, [missing, available], [progress])).toMatchObject({
+      file: available, season: 1, episode: 2, position: 150, label: 'Resume S01E02', title: 'Episode 2',
+    });
+    const exact = { ...missing, id: 'exact', exists: true };
+    expect(calculateResumeTarget(media, [available, exact], [progress])?.file).toEqual(exact);
+    expect(calculateResumeTarget(media, [available], [{ ...progress, episode: 1, is_completed: true }]))
+      .toMatchObject({ file: available, episode: 2, position: 0, label: 'Play Next S01E02' });
+  });
+
+  it('does not label a file with no episode association as a specific episode', () => {
+    expect(calculateResumeTarget(media, [dummyFile], [])).toMatchObject({
+      file: dummyFile, season: 0, episode: 0, position: 0, label: 'Play File',
+    });
+  });
+
   it('calculates Play Next when an episode was completed', () => {
     const ep1File: LocalFile = { ...dummyFile, id: 'f-1', season: 1, episode: 1, file_type: 'tv_episode' };
     const ep2File: LocalFile = { ...dummyFile, id: 'f-2', season: 1, episode: 2, file_type: 'tv_episode' };

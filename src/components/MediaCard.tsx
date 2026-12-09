@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { LocalFile, Media, MediaState, SelectMediaOptions } from '../types/media';
-import { Film, Tv, Gamepad2, Play, RefreshCw, PauseCircle } from 'lucide-react';
+import { LocalFile, LocalFileStatus, Media, MediaState, SelectMediaOptions } from '../types/media';
+import { Film, Tv, Gamepad2, Play, RefreshCw, PauseCircle, FolderX } from 'lucide-react';
 import { artworkCacheProvider } from '../providers/ArtworkCacheProvider';
 import { dbService } from '../services/DatabaseService';
 import { useTvMode } from '../tv/TvModeContext';
+import { localFileStatusLabel } from '../services/LocalFileAccess';
 
 interface MediaCardProps {
   media: Media;
@@ -11,6 +12,7 @@ interface MediaCardProps {
   score?: number;
   landscape?: boolean;
   landscapeImage?: string;
+  fileWarning?: Exclude<LocalFileStatus, 'available'>;
   onPlayMedia?: (media: Media) => void;
   onClick: (media: Media, clickedCardRect?: DOMRect, options?: SelectMediaOptions) => void;
   onPreviewStart?: (media: Media, rect: DOMRect) => void;
@@ -22,6 +24,7 @@ export const MediaCard = React.memo<MediaCardProps>(({
   state,
   landscape = false,
   landscapeImage,
+  fileWarning,
   onPlayMedia,
   onClick,
   onPreviewStart,
@@ -267,6 +270,12 @@ export const MediaCard = React.memo<MediaCardProps>(({
 
           {/* Status Badge */}
           {renderBadge()}
+          {fileWarning && (
+            <span className="absolute right-2 top-2 z-20 rounded-md border border-amber-400/20 bg-black/70 p-1 text-amber-300"
+              title={localFileStatusLabel[fileWarning]} role="img" aria-label={localFileStatusLabel[fileWarning]}>
+              <FolderX className="h-3.5 w-3.5" />
+            </span>
+          )}
 
           {/* Subtle Bottom Progress Bar */}
           {progressPct > 0 && (

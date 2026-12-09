@@ -1,4 +1,5 @@
-import { Media, MediaType } from '../types/media';
+import { LocalFile, LocalFileStatus, Media, MediaType } from '../types/media';
+import { localFileWarning } from './LocalFileAccess';
 
 export type MediaFilterTarget = Partial<Media> & {
   status?: string;
@@ -6,8 +7,8 @@ export type MediaFilterTarget = Partial<Media> & {
   score?: number;
   last_watched?: string;
   last_watched_played?: string;
-  local_files?: Array<{ exists: boolean }>;
-  local_status?: 'available' | 'missing' | 'none' | 'remote';
+  local_files?: Pick<LocalFile, 'exists' | 'availability'>[];
+  local_status?: LocalFileStatus | 'none' | 'remote';
   remote_available?: boolean;
 };
 
@@ -786,7 +787,7 @@ export function matchesMediaTextFilter(media: MediaFilterTarget, filters: YearFi
         media.local_files
           ? (media.local_files.some(file => file.exists)
               ? 'available'
-              : (media.local_files.length > 0 ? 'missing' : 'none'))
+              : (localFileWarning(media.local_files) ?? 'none'))
           : undefined
       );
       if (!localStatus) return false;
