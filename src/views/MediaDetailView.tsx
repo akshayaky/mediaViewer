@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { isTauri } from '@tauri-apps/api/core';
 import { LocalFile, Media, MediaHistory, MediaStatus, MediaType } from '../types/media';
 import { useMediaDetail } from '../hooks/useMediaDetail';
+import { useCompanionHeadingFont } from '../hooks/useCompanionHeadingFont';
 import { calculateResumeTarget } from '../helper/episodeProgress';
 import { getValidOutroStart, isPlaybackCompleted } from '../helper/playbackCompletion';
 import { useDominantColor } from '../helper/useDominantColour';
@@ -1527,6 +1528,83 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
   const artworkLogo = artwork.logo || currentMedia.logo;
   const logoUrl = artworkLogo === failedLogoUrl ? undefined : artworkLogo;
+  const companionTitleCandidates = useMemo(() => {
+    const list = [currentMedia.title];
+    if (currentMedia.original_title && currentMedia.original_title !== currentMedia.title) {
+      list.push(currentMedia.original_title);
+    }
+    return list;
+  }, [currentMedia.title, currentMedia.original_title]);
+  const companionFont = useCompanionHeadingFont({
+    logoUrl,
+    titleCandidates: companionTitleCandidates,
+  });
+  const companionHeadingProps = (text: string) =>
+    companionFont.isHeadingSupported(text)
+      ? {
+          'data-companion-font': 'true' as const,
+          style: {
+            fontFamily: `"${companionFont.fontFamily}", sans-serif`,
+            ...(companionFont.logoColor ? { color: companionFont.logoColor } : {}),
+          },
+        }
+      : {};
+
+  const renderCompanionHeadingText = (text: string) => {
+    if (!companionFont.isHeadingSupported(text)) {
+      return <span>{text}</span>;
+    }
+    const displayText =
+      companionFont.logoCaseStyle === 'uppercase'
+        ? text.toUpperCase()
+        : companionFont.logoCaseStyle === 'lowercase'
+          ? text.toLowerCase()
+          : text;
+
+    const colors = companionFont.logoColors;
+    if (!colors || colors.length <= 1) {
+      return <span>{displayText}</span>;
+    }
+
+    if (companionFont.logoColorMode === 'per-word') {
+      const tokens = displayText.split(/(\s+)/);
+      let wordIdx = 0;
+      return (
+        <span>
+          {tokens.map((tok, idx) => {
+            if (!/[\p{L}\p{N}]/u.test(tok)) {
+              return <React.Fragment key={idx}>{tok}</React.Fragment>;
+            }
+            const color = colors[wordIdx % colors.length];
+            wordIdx++;
+            return (
+              <span key={idx} style={{ color }}>
+                {tok}
+              </span>
+            );
+          })}
+        </span>
+      );
+    }
+
+    let charIdx = 0;
+    return (
+      <span>
+        {Array.from(displayText).map((ch, idx) => {
+          if (!/[\p{L}\p{N}]/u.test(ch) && !companionFont.letterColors?.[ch]) {
+            return <React.Fragment key={idx}>{ch}</React.Fragment>;
+          }
+          const color = companionFont.letterColors?.[ch] ?? colors[charIdx % colors.length];
+          charIdx++;
+          return (
+            <span key={idx} style={{ color }}>
+              {ch}
+            </span>
+          );
+        })}
+      </span>
+    );
+  };
   const remotePlayLabel = resumePeer && resumePeer.checking ? 'Checking source' : effectiveResumeTarget?.hasSavedProgress ? 'Resume Remote' : 'Play from Remote';
 
   return (
@@ -2228,9 +2306,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         <div className="mdv-col mdv-col--main">
           {/* Overview */}
           <section className="mdv-card">
-            <h2 className="mdv-card-title">
+            <h2 className="mdv-card-title" {...companionHeadingProps('Overview & Synopsis')}>
               <FileText className="mdv-icon-lg mdv-icon-accent" />
-              <span>Overview & Synopsis</span>
+              {renderCompanionHeadingText('Overview & Synopsis')}
             </h2>
             <p className="mdv-synopsis">
               {currentMedia.description || 'No detailed synopsis recorded yet for this entry.'}
@@ -2278,9 +2356,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           {/* Cast Rail */}
           {currentMedia.cast && currentMedia.cast.length > 0 && (
             <section className="mdv-card mdv-card--roomy">
-              <h2 className="mdv-card-title">
+              <h2 className="mdv-card-title" {...companionHeadingProps('Top Cast Members')}>
                 <User className="mdv-icon-lg mdv-icon-accent" />
-                <span>Top Cast Members</span>
+                {renderCompanionHeadingText('Top Cast Members')}
               </h2>
 
               <HorizontalDragScroll className="mdv-cast-rail" dataFocusZone="rail">
@@ -2330,9 +2408,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           {/* TV Series Seasons & Episodes Accordion */}
           {currentMedia.type === 'TV Series' && currentMedia.seasons && currentMedia.seasons.length > 0 && (
             <section className="mdv-card mdv-card--roomy">
-              <h2 className="mdv-card-title">
+              <h2 className="mdv-card-title" {...companionHeadingProps(`Seasons & Episode Guide (${currentMedia.seasons.length} Seasons)`)}>
                 <Layers className="mdv-icon-lg mdv-icon-accent" />
-                <span>Seasons & Episode Guide ({currentMedia.seasons.length} Seasons)</span>
+                {renderCompanionHeadingText(`Seasons & Episode Guide (${currentMedia.seasons.length} Seasons)`)}
               </h2>
 
               <div className="mdv-seasons">
@@ -2621,9 +2699,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
           {/* Derived State & Session Summary */}
           <section className="mdv-card mdv-card--roomy">
-            <h2 className="mdv-card-title">
+            <h2 className="mdv-card-title" {...companionHeadingProps('Derived Library Statistics')}>
               <Tag className="mdv-icon-lg mdv-icon-accent" />
-              <span>Derived Library Statistics</span>
+              {renderCompanionHeadingText('Derived Library Statistics')}
             </h2>
             <div className="mdv-stats">
               <div className="mdv-tile mdv-stat">
@@ -2650,9 +2728,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           {/* History Timeline */}
           <section className="mdv-card mdv-card--roomy">
             <div className="mdv-card-header">
-              <h2 className="mdv-card-title">
+              <h2 className="mdv-card-title" {...companionHeadingProps(`Interaction Journal (${historyList.length})`)}>
                 <History className="mdv-icon-lg mdv-icon-accent" />
-                <span>Interaction Journal ({historyList.length})</span>
+                {renderCompanionHeadingText(`Interaction Journal (${historyList.length})`)}
               </h2>
               <div className="flex items-center gap-2">
                 <button
@@ -2756,9 +2834,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           {/* Local Storage & Executable Files */}
           <section ref={localFilesSectionRef} className="mdv-card scroll-mt-28">
             <div className="mdv-card-header flex-wrap">
-              <h2 className="mdv-card-title mdv-card-title--sm">
+              <h2 className="mdv-card-title mdv-card-title--sm" {...companionHeadingProps('Local System Files')}>
                 <FolderCheck className="mdv-icon-md mdv-icon-accent" />
-                <span>Local System Files</span>
+                {renderCompanionHeadingText('Local System Files')}
               </h2>
 
               <div className="flex flex-wrap gap-2">
@@ -2886,9 +2964,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
           {/* Streaming & Provider Availability */}
           <section className="mdv-card">
-            <h2 className="mdv-card-title mdv-card-title--sm">
+            <h2 className="mdv-card-title mdv-card-title--sm" {...companionHeadingProps('Streaming & Availability')}>
               <Globe className="mdv-icon-md mdv-icon-accent" />
-              <span>Streaming & Availability</span>
+              {renderCompanionHeadingText('Streaming & Availability')}
             </h2>
             {availabilities.length === 0 ? (
               <div className="mdv-tile mdv-tile--sm mdv-availability mdv-availability--empty">
@@ -2926,9 +3004,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         style={{ paddingLeft: isDesktopLayout ? undefined : '1rem' }}
       >
         <section className="mdv-card mdv-card--roomy">
-          <h2 className="mdv-card-title flex items-center space-x-2">
+          <h2 className="mdv-card-title flex items-center space-x-2" {...companionHeadingProps('Related Media, Prequels & Sequels')}>
             <Sparkles className="mdv-icon-lg mdv-icon-accent" />
-            <span>Related Media, Prequels & Sequels</span>
+            {renderCompanionHeadingText('Related Media, Prequels & Sequels')}
           </h2>
 
           {isLoadingRelated ? (

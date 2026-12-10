@@ -7,8 +7,14 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react()],
+  // The compiler is imported lazily inside the extraction worker.
+  optimizeDeps: { include: ["fonteditor-core"] },
   resolve: {
     alias: [
+      ...["logo-engine", "core-engine", "vector-utils", "schema"].map(name => ({
+        find: `@pfs/${name}`,
+        replacement: `${process.cwd()}/studio/${name === "schema" ? "shared" : "packages"}/${name}/src/index.ts`,
+      })),
       {
         find: /^ebml$/,
         replacement: `${process.cwd()}/node_modules/ebml/lib/ebml.esm.js`,

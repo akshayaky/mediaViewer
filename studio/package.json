@@ -1,0 +1,20 @@
+{
+  "name": "procedural-font-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --filter @pfs/desktop dev",
+    "build": "pnpm --filter @pfs/schema build && pnpm --filter @pfs/vector-utils build && pnpm --filter @pfs/core-engine build && pnpm --filter @pfs/logo-engine build && pnpm --filter @pfs/media-integration build && pnpm --filter @pfs/desktop build",
+    "build:schema": "pnpm --filter @pfs/schema build",
+    "build:vector-utils": "pnpm --filter @pfs/vector-utils build",
+    "build:core-engine": "pnpm --filter @pfs/core-engine build",
+    "build:logo-engine": "pnpm --filter @pfs/logo-engine build",
+    "build:desktop": "pnpm --filter @pfs/desktop build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

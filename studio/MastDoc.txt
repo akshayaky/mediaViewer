@@ -1,0 +1,730 @@
+# Project: Procedural Font Studio
+## Master Product & Development Specification
+
+Build a standalone, local-first font creation application that allows users to create complete, installable typefaces from handwriting, mouse/pen drawings, and imported images.
+
+The application's primary differentiator is its **non-AI procedural font reconstruction engine**. Users should be able to provide a small subset of characters and algorithmically generate the remaining glyphs while preserving the original visual style.
+
+No generative AI, machine learning inference, cloud AI APIs, or external AI services should be used anywhere in the application.
+
+The application should be designed as an independent product, with future integration into an existing React + TypeScript + Vite + Tauri 2 media library application.
+
+---
+
+# 1. Product Objectives
+
+The application must support three primary workflows:
+
+1. Handwriting-to-font: Draw characters manually and turn them into a font.
+2. Image-to-font: Import handwritten characters, logos, or lettering images and extract glyphs.
+3. Partial-font reconstruction: Provide a small number of characters and algorithmically extrapolate the remaining alphabet.
+
+The application should prioritize:
+- Accurate preservation of the original style.
+- Editable generated glyphs.
+- Procedural and deterministic generation.
+- Local processing and storage.
+- Standard font export.
+- A beginner-friendly interface without sacrificing advanced controls.
+
+Do not make the application a generic professional font editor. Focus on making font creation and incomplete-glyph reconstruction accessible.
+
+# 2. Technology Stack
+
+Recommended architecture:
+
+Frontend:
+- React
+- TypeScript
+- Vite
+- HTML Canvas
+- SVG
+- Tauri 2 for desktop packaging.
+
+Graphics and vector processing:
+- Paper.js or an equivalent vector manipulation library.
+- Bézier curve representation.
+- SVG path manipulation.
+- OpenCV.js for image processing and segmentation.
+
+Font generation:
+- Python FontTools.
+- UFO or an equivalent intermediate font representation.
+- TTF, OTF and WOFF2 export.
+
+The frontend and font-generation engine should communicate through a clearly defined interface.
+
+Keep the architecture modular so the font engine can eventually be reused independently of the desktop interface.
+
+Do not introduce unnecessary dependencies.
+
+# 3. Application Structure
+
+Create the following main sections:
+
+## A. Dashboard
+- Create new font project.
+- Open existing projects.
+- Recent projects.
+- Project thumbnails and previews.
+- Font metadata.
+- Import existing font projects.
+- Exported fonts history.
+
+## B. Glyph Editor
+- Individual character drawing.
+- Vector editing.
+- Stroke manipulation.
+- Character spacing.
+- Glyph dimensions.
+- Baseline and alignment guides.
+- Undo and redo.
+- Multiple glyph variations.
+
+## C. Image Import
+- Import PNG, JPG, JPEG and SVG.
+- Image cropping.
+- Background removal.
+- Threshold adjustment.
+- Character segmentation.
+- Manual glyph assignment.
+- Vectorization and contour editing.
+
+## D. Reconstruction Studio
+- Analyze supplied glyphs.
+- Display available and missing characters.
+- Generate candidate glyphs.
+- Compare generated characters with reference glyphs.
+- Manually correct generated characters.
+- Display reconstruction confidence and ambiguity.
+
+## E. Font Preview
+- Live text preview.
+- Font size and spacing controls.
+- Uppercase/lowercase previews.
+- Numerals and punctuation.
+- Custom text input.
+- Compare original and reconstructed glyphs.
+- Preview different font weights and variants.
+
+## F. Export
+- TTF
+- OTF
+- WOFF
+- WOFF2
+- SVG glyph export.
+- Project backup and restoration.
+
+# 4. Glyph Input System
+
+Support three input methods.
+
+## A. Mouse and Pen Drawing
+
+Create a drawing canvas with:
+- Mouse input.
+- Stylus input where supported.
+- Pressure sensitivity where supported.
+- Stroke smoothing.
+- Adjustable thickness.
+- Eraser.
+- Undo and redo.
+- Multiple strokes per character.
+- Zoom and pan.
+- Grid and baseline guides.
+
+Allow users to draw:
+- Individual characters.
+- Complete alphabet sheets.
+- Multiple variations of the same character.
+
+Store original drawing information separately from processed vector geometry.
+
+## B. Image Import
+
+Allow users to import images containing handwritten or designed characters.
+
+Implement:
+- Image cropping.
+- Background removal.
+- Grayscale conversion.
+- Thresholding.
+- Noise reduction.
+- Contrast adjustment.
+- Connected-component detection.
+- Contour extraction.
+- Character segmentation.
+- Manual segmentation correction.
+- Character-to-Unicode assignment.
+
+Users must be able to correct automatically detected character boundaries.
+
+Support both:
+- Individual character images.
+- Complete alphabet sheets.
+
+## C. Existing Logo Import
+
+Allow importing movie, television, game and other logo artwork.
+
+The workflow should:
+1. Import the logo.
+2. Extract visible letterforms.
+3. Segment individual characters where possible.
+4. Let users assign characters manually.
+5. Convert the extracted shapes into vector outlines.
+6. Use those glyphs as references for procedural reconstruction.
+
+Recognize that logos frequently contain customized letterforms, overlapping shapes, effects and nonstandard spacing.
+
+Do not assume that every logo can be converted into a complete typeface automatically.
+
+Preserve the original logo artwork independently so it can still be used directly in applications.
+
+# 5. Glyph Representation and Vectorization
+
+Represent glyphs as editable vector paths rather than only raster images.
+
+Support:
+- Bézier curves.
+- Straight line segments.
+- Closed and open paths.
+- Multiple contours.
+- Holes and counters.
+- Stroke width.
+- Stroke direction.
+- Control points.
+- Bounding boxes.
+- Baseline alignment.
+
+Normalize glyphs using:
+- Ascender height.
+- Descender height.
+- Cap height.
+- X-height.
+- Baseline.
+- Left and right side bearings.
+- Relative character width.
+
+Preserve the original drawing as a separate source representation.
+
+Provide editable vector paths after conversion.
+
+# 6. Procedural Font Reconstruction Engine
+
+This is the application's most important component.
+
+Implement a deterministic, non-AI engine that reconstructs missing characters using geometric analysis, reusable components, mathematical relationships and predefined construction rules.
+
+Do not use machine learning or generative models.
+
+## A. Glyph Analysis
+
+Analyze supplied characters to estimate:
+- Average stroke thickness.
+- Letter proportions.
+- Character width.
+- Character height.
+- Slant angle.
+- Corner roundness.
+- Curve characteristics.
+- Stroke direction.
+- Symmetry.
+- Baseline variation.
+- Stroke irregularity.
+- Geometric proportions.
+
+Store these properties as a reusable font style profile.
+
+## B. Stroke Decomposition
+
+Identify and represent reusable stroke components:
+
+- Vertical strokes.
+- Horizontal strokes.
+- Diagonal strokes.
+- Curves.
+- Loops.
+- Arcs.
+- Junctions.
+- Connections.
+- Terminals.
+
+Represent strokes using parameters such as:
+
+- Start position.
+- End position.
+- Control points.
+- Curvature.
+- Thickness.
+- Angle.
+- Pressure profile.
+- Direction.
+
+Allow glyphs to be decomposed into reusable components where appropriate.
+
+Do not force all glyphs into a simplistic stroke-based representation. Preserve complex vector outlines when decomposition would reduce accuracy.
+
+## C. Geometric Construction
+
+Use existing characters and reusable components to construct missing glyphs.
+
+Examples:
+- Construct F using E-like geometry with a missing horizontal component.
+- Construct L using vertical and horizontal strokes.
+- Construct T using vertical and horizontal components.
+- Construct H using two vertical components and a connecting horizontal component.
+- Construct related characters using shared curves and diagonals.
+
+Construction rules must adapt to the extracted style profile.
+
+Avoid producing perfectly geometric characters when the reference handwriting contains irregularities.
+
+## D. Symmetry and Transformation
+
+Implement:
+- Horizontal mirroring.
+- Vertical mirroring where applicable.
+- Rotation where appropriate.
+- Scaling.
+- Translation.
+- Shearing.
+- Controlled transformation of reusable components.
+
+Use symmetry only when it is stylistically and structurally appropriate.
+
+Do not blindly mirror asymmetrical characters.
+
+## E. Interpolation
+
+Support interpolation between related glyphs and geometric components.
+
+Examples:
+- Blend curve shapes.
+- Interpolate stroke thickness.
+- Interpolate character proportions.
+- Blend similar structural features.
+- Adjust transition between related glyph constructions.
+
+Preserve the original glyph's defining characteristics.
+
+## F. Parameter Extrapolation
+
+Estimate missing glyph parameters from supplied examples.
+
+For example:
+- Estimate typical stroke thickness.
+- Estimate diagonal angles.
+- Estimate character width.
+- Estimate curve roundness.
+- Estimate letter slant.
+- Estimate proportions.
+
+Use statistical measurements and geometric relationships, not learned neural representations.
+
+## G. Rule-Based Construction
+
+Create a configurable rule system for constructing characters.
+
+Rules should describe:
+- Required strokes.
+- Relative positioning.
+- Component reuse.
+- Stroke intersections.
+- Curve construction.
+- Proportional constraints.
+- Character-specific exceptions.
+
+Support uppercase, lowercase, numbers and punctuation.
+
+Do not assume that uppercase construction rules can simply be applied to lowercase characters.
+
+## H. Multiple Candidate Generation
+
+When multiple constructions are plausible:
+- Generate multiple candidates.
+- Display them side by side.
+- Explain which geometric rules were used.
+- Allow users to select the closest candidate.
+- Allow manual corrections.
+- Update relevant style parameters based on corrections.
+
+Never silently present an ambiguous reconstruction as an exact result.
+
+## I. Reconstruction Confidence
+
+Every generated glyph should have a confidence or reliability indicator.
+
+Distinguish:
+- Directly supplied glyphs.
+- Geometrically derived glyphs.
+- Interpolated glyphs.
+- Heavily extrapolated glyphs.
+- Manually corrected glyphs.
+
+Confidence should reflect available geometric evidence and construction ambiguity, not claim to measure human visual similarity with certainty.
+
+# 7. Font DNA / Style Preservation
+
+Create a reusable style profile for each font project.
+
+The profile should capture:
+
+- Average stroke thickness.
+- Stroke thickness variation.
+- Letter width distribution.
+- Character height.
+- Slant.
+- Curve roundness.
+- Corner characteristics.
+- Terminal shapes.
+- Baseline irregularity.
+- Stroke irregularity.
+- Asymmetry.
+- Character spacing tendencies.
+
+Every generated glyph should use this profile.
+
+Allow users to modify style parameters globally and regenerate eligible glyphs.
+
+Important: Changes should not overwrite original user-provided glyphs unless explicitly requested.
+
+Allow users to lock individual glyphs or style parameters.
+
+# 8. Natural Handwriting Variation
+
+Support multiple variants of the same glyph.
+
+Allow users to:
+- Draw multiple versions of one character.
+- Generate controlled geometric variations.
+- Adjust variation intensity.
+- Preserve stroke irregularities.
+- Control width and baseline variation.
+- Configure alternate glyph selection.
+
+Support future OpenType features:
+- Stylistic alternates.
+- Contextual alternates.
+- Ligatures.
+- Character substitutions.
+
+Avoid creating random variations that make the typeface inconsistent or illegible.
+
+# 9. Glyph Editing
+
+Provide a dedicated glyph editor.
+
+Features:
+- Direct vector path editing.
+- Add and remove control points.
+- Move and scale components.
+- Adjust curves.
+- Modify stroke thickness.
+- Modify spacing.
+- Compare with original glyphs.
+- Regenerate individual characters.
+- Lock glyphs.
+- Undo and redo.
+- Save versions.
+
+Generated glyphs must always remain editable.
+
+# 10. Font Metrics and Typography
+
+Implement proper typography metrics.
+
+Support:
+- Baseline.
+- Ascender.
+- Descender.
+- Cap height.
+- X-height.
+- Side bearings.
+- Advance width.
+- Kerning.
+- Character spacing.
+- Line spacing.
+
+Provide automatic initial spacing estimates, with manual correction.
+
+Implement pairwise kerning adjustments.
+
+Do not confuse glyph width with visual spacing.
+
+# 11. Live Font Preview
+
+Provide an interactive preview system.
+
+Users should be able to:
+- Enter arbitrary text.
+- Change font size.
+- Adjust tracking.
+- Adjust line height.
+- Preview uppercase and lowercase.
+- Preview numbers and punctuation.
+- Compare original and generated glyphs.
+- View missing glyph fallback behavior.
+- Preview alternate characters.
+
+Use the actual generated font files for preview rather than relying only on SVG approximations.
+
+# 12. Font Generation and Export
+
+Use Python FontTools or an appropriate font-generation library.
+
+Generate standards-compliant:
+- TTF.
+- OTF.
+- WOFF.
+- WOFF2.
+
+Support:
+- Font family name.
+- Font style.
+- Font version.
+- Designer metadata.
+- Copyright information.
+- Unicode mappings.
+- Character coverage validation.
+- Font installation instructions.
+
+Validate exported fonts before presenting them as complete.
+
+Ensure correct glyph mapping, advance widths, outlines and required font tables.
+
+# 13. Project Storage
+
+Use a structured, versioned project format.
+
+Store:
+- Original drawings.
+- Original imported images.
+- Extracted glyphs.
+- Vector paths.
+- Glyph metadata.
+- Style profiles.
+- Reconstruction rules.
+- Generated candidates.
+- Manual corrections.
+- Font metrics.
+- Export settings.
+
+Support:
+- Autosave.
+- Manual save.
+- Project backup.
+- Project restoration.
+- Version history.
+
+Keep all user data local.
+
+Do not require user accounts, cloud storage or external services.
+
+# 14. Media Viewer Integration
+
+The application must remain independent of the media viewer.
+
+However, design an integration interface for a React + TypeScript + Tauri 2 media library.
+
+The media viewer should eventually support:
+
+## A. Media-specific font association
+
+Allow users to associate generated fonts with:
+- Individual movies.
+- Television series.
+- Individual games.
+- Franchises.
+- Custom media collections.
+
+## B. Typography rendering
+
+Use assigned fonts for:
+- Media title headers.
+- Detail-page titles.
+- Hero sections.
+- Custom media-specific labels.
+
+Preserve the media viewer's normal UI typography for everything else.
+
+## C. Font management
+
+Support:
+- Importing generated fonts.
+- Font previews.
+- Font assignment.
+- Font replacement.
+- Font removal.
+- Fallback fonts.
+- Local font caching.
+
+## D. Logo and font distinction
+
+Do not treat every media logo as a font.
+
+Support both:
+1. Original logo artwork rendered as an image or SVG.
+2. Reconstructed typeface used for editable text.
+
+Allow users to choose which approach to use.
+
+## E. Database Integration
+
+Design a schema for:
+- Font projects.
+- Generated font files.
+- Font metadata.
+- Media-to-font associations.
+- Font variants.
+- Fallback settings.
+
+Avoid tightly coupling the standalone application to the media viewer's database.
+
+# 15. User Interface and Experience
+
+The interface should feel like a modern creative desktop application.
+
+Design principles:
+- Dark and light themes.
+- Clean typography.
+- Minimal visual clutter.
+- Clear separation between drawing, reconstruction and preview.
+- Keyboard shortcuts.
+- Drag-and-drop image import.
+- Resizable editing panels.
+- Persistent project state.
+- Clear indication of original versus generated characters.
+
+The glyph grid should be a central navigation element.
+
+Users should immediately understand:
+- Which characters are available.
+- Which are missing.
+- Which were generated.
+- Which need manual correction.
+- Which are ready for export.
+
+Avoid overwhelming beginners with professional typography controls by default. Place advanced settings in expandable panels.
+
+# 16. Non-Functional Requirements
+
+- Fully local operation.
+- No AI or ML inference.
+- No external API dependency.
+- No telemetry by default.
+- Reasonable memory consumption.
+- Efficient vector rendering.
+- Cross-platform architecture where practical.
+- Reliable font exports.
+- Recoverable project files.
+- Modular and testable code.
+
+# 17. Development Roadmap
+
+Implement incrementally.
+
+### Phase 1: Drawing Editor
+- Create project.
+- Draw individual characters.
+- Canvas and SVG conversion.
+- Undo/redo.
+- Save and load projects.
+- Basic glyph grid.
+
+### Phase 2: Basic Font Generation
+- Glyph normalization.
+- Font metrics.
+- Spacing.
+- Basic kerning.
+- TTF export.
+- Live browser preview.
+
+### Phase 3: Procedural Reconstruction
+- Style analysis.
+- Stroke decomposition.
+- Component reuse.
+- Geometric construction.
+- Symmetry and transformations.
+- Interpolation.
+- Parameter extrapolation.
+- Rule-based generation.
+- Multiple candidate selection.
+
+### Phase 4: Image Processing
+- Image import.
+- Segmentation.
+- Background removal.
+- Vectorization.
+- Manual correction.
+- Logo extraction.
+
+### Phase 5: Advanced Typography
+- Multiple glyph variants.
+- Natural variation.
+- Ligatures.
+- Contextual alternates.
+- Advanced spacing.
+- Variable font exploration.
+
+### Phase 6: Media Viewer Integration
+- Font import.
+- Font assignment.
+- Database integration.
+- Media-specific typography.
+- Logo image/SVG support.
+
+# 18. Initial Technical Validation
+
+Before building the complete application, validate the central technical assumption.
+
+Create a prototype that:
+
+1. Accepts 8–10 manually drawn uppercase characters.
+2. Converts them into vector paths.
+3. Extracts geometric and stylistic properties.
+4. Identifies reusable stroke components.
+5. Generates the remaining uppercase characters using procedural rules.
+6. Presents multiple candidates where necessary.
+7. Allows manual corrections.
+8. Exports the complete alphabet as a working TTF.
+9. Displays a preview sentence using the generated font.
+
+Test with at least three distinct styles:
+- Geometric handwriting.
+- Natural connected handwriting.
+- Irregular expressive handwriting.
+
+Evaluate:
+- Visual consistency.
+- Legibility.
+- Reconstruction quality.
+- Number of manual corrections required.
+- Font export validity.
+
+Do not proceed to advanced UI development until this experiment demonstrates that the reconstruction engine is genuinely useful.
+
+# 19. Development Instructions
+
+Work incrementally and maintain a clear architecture.
+
+Before implementing:
+- Define module boundaries.
+- Define glyph data structures.
+- Define the project file format.
+- Define the frontend-to-font-engine communication interface.
+- Identify technical risks.
+
+Do not build all phases at once.
+
+Prioritize the procedural reconstruction engine over decorative UI.
+
+Do not replace difficult reconstruction problems with AI APIs or hardcoded alphabet templates disguised as intelligent generation.
+
+Hardcoded construction rules are acceptable as an initial implementation, but the engine must derive proportions and style characteristics from user-provided glyphs.
+
+Every feature should have a clear test strategy.
+
+Document technical decisions and keep a concise project handover file updated at major milestones.
+
+**First deliverable:** A working technical prototype proving that a small set of hand-drawn glyphs can produce a coherent, editable and installable font without AI.

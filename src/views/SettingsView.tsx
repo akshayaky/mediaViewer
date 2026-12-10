@@ -8,6 +8,10 @@ import { useNotionImporter } from '../hooks/useNotionImporter';
 import { useNotionSync } from '../hooks/useNotionSync';
 import { useLibraryScanner } from '../hooks/useLibraryScanner';
 import { LocalScanSummary } from '../components/LocalScanSummary';
+import {
+  isCompanionHeadingFontEnabled,
+  setCompanionHeadingFontEnabled,
+} from '../hooks/useCompanionHeadingFont';
 import { DEFAULT_FOLDERS } from '../constants/appConstants';
 import {
   Folder,
@@ -783,6 +787,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
                 />
               </SettingsRow>
             )}
+          </SettingsSection>
+
+          {/* Typography & Companion Fonts */}
+          <SettingsSection
+            title="Companion Heading Fonts"
+            description="Generate a matching section-heading font from each movie or show's title logo. Falls back automatically when logo evidence is sparse."
+            icon={<Sparkles className="w-5 h-5 text-[#E27D12]" />}
+          >
+            <SettingsRow
+              title="Enable Logo-to-Font Section Headings"
+              description="Applies generated companion fonts to detail-page section headings (Overview & Synopsis, Top Cast Members, etc.)."
+            >
+              <SettingsToggle
+                checked={isCompanionHeadingFontEnabled()}
+                ariaLabel="Enable Logo-to-Font Section Headings"
+                onChange={checked => {
+                  setCompanionHeadingFontEnabled(checked);
+                  setSavedMessage(
+                    checked
+                      ? 'Companion heading fonts enabled.'
+                      : 'Companion heading fonts disabled (using app default).',
+                  );
+                  setTimeout(() => setSavedMessage(''), 3000);
+                }}
+              />
+            </SettingsRow>
           </SettingsSection>
 
           {/* Section 1: Local Library */}

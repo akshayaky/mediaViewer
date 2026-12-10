@@ -1,0 +1,29 @@
+{
+  "name": "@pfs/logo-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/bundle.mjs",
+    "typecheck": "tsc --noEmit",
+    "benchmark": "node dist/benchmark/runBenchmark.js"
+  },
+  "devDependencies": {
+    "@pfs/core-engine": "workspace:*",
+    "@pfs/schema": "workspace:*",
+    "@pfs/vector-utils": "workspace:*",
+    "rollup": "^4.68.8",
+    "typescript": "^5.5.0"
+  },
+  "dependencies": {
+    "fonteditor-core": "^2.6.3"
+  }
+}

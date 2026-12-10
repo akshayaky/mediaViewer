@@ -11,6 +11,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@pfs/logo-engine": "file:./studio/packages/logo-engine/veyview-bundle",
+    "@pfs/schema": "file:./studio/shared/schema",
     "@tailwindcss/vite": "^4.3.3",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.8.3",
@@ -23,6 +25,7 @@
     "@types/sql.js": "^1.4.11",
     "buffer": "^6.0.3",
     "fast-average-color": "^9.6.0",
+    "fonteditor-core": "^2.6.3",
     "lucide-react": "^1.52.0",
     "papaparse": "^5.7.0",
     "qrcode": "^1.5.4",

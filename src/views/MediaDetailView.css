@@ -893,6 +893,17 @@
 
 .mdv-card-title--sm { font-size: 1rem; }
 
+.mdv-card-title[data-companion-font="true"] {
+  font-weight: 400;
+  font-synthesis: none;
+  font-size: 1.2rem;
+  line-height: 1.25;
+}
+
+.mdv-card-title--sm[data-companion-font="true"] {
+  font-size: 1.0625rem;
+}
+
 .mdv-synopsis {
   margin: 0;
   font-size: 0.875rem;

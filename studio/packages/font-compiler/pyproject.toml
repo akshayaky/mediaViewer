@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "font-compiler"
+version = "0.1.0"
+description = "Procedural Font Studio – TTF/OTF/WOFF2 font compiler"
+requires-python = ">=3.10"
+dependencies = [
+    "fonttools[woff]>=4.46.0",
+    "brotli>=1.1.0",
+]
+
+[project.scripts]
+font-compiler = "font_compiler.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["font_compiler*"]

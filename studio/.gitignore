@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+__pycache__/
+*.pyc
+*.egg-info/
+.env
+.DS_Store
+Thumbs.db
+*.ttf
+*.otf
+*.woff
+*.woff2
+!apps/desktop/public/*.ttf
