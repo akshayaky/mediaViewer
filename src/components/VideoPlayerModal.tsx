@@ -629,6 +629,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [cursorPointerOverride, setCursorPointerOverride] = useState(false);
   const [showSeekLeft, setShowSeekLeft] = useState(false);
   const [showSeekRight, setShowSeekRight] = useState(false);
+  const [seekAmount, setSeekAmount] = useState<number>(10);
+  const seekIndicatorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showVolumeChange, setShowVolumeChange] = useState(false);
   const [playbackNotice, setPlaybackNotice] = useState('');
   const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -651,6 +653,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const playPauseBtnRef = useRef<HTMLButtonElement>(null);
   const backBtnRef = useRef<HTMLButtonElement>(null);
   const episodePickerBtnRef = useRef<HTMLButtonElement>(null);
+  const skipBtnRef = useRef<HTMLButtonElement>(null);
+  const playNowBtnRef = useRef<HTMLButtonElement>(null);
+  const cancelOutroBtnRef = useRef<HTMLButtonElement>(null);
   const activePanelRef = useRef<HTMLDivElement>(null);
   const isScrubbingRef = useRef(false);
   const isPointerOverSeekbarRef = useRef(false);
@@ -760,6 +765,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   useEffect(() => () => {
     if (playbackNoticeTimerRef.current) clearTimeout(playbackNoticeTimerRef.current);
+    if (seekIndicatorTimerRef.current) clearTimeout(seekIndicatorTimerRef.current);
   }, []);
 
   useEffect(() => {
@@ -2306,6 +2312,66 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     };
   }, [showNextCountdown, autoplayNextSetting, countdownSeconds, nextEpInfo, switchEpisode]);
 
+  const cancelNextCountdown = useCallback(() => {
+    if (countdownIntervalRef.current) clearTimeout(countdownIntervalRef.current);
+    setShowNextCountdown(false);
+    setCountdownCancelled(true);
+  }, []);
+
+  const playNextEpisodeNow = useCallback(() => {
+    if (!nextEpInfo) return;
+    if (countdownIntervalRef.current) clearTimeout(countdownIntervalRef.current);
+    setShowNextCountdown(false);
+    void switchEpisode(
+      nextEpInfo.file,
+      nextEpInfo.season,
+      nextEpInfo.episode,
+      getEpisodeTitle(nextEpInfo.file, nextEpInfo.season, nextEpInfo.episode)
+    );
+  }, [getEpisodeTitle, nextEpInfo, switchEpisode]);
+
+  const activeSkipSegmentRef = useRef(activeSkipSegment);
+  activeSkipSegmentRef.current = activeSkipSegment;
+  const handleSkipClickRef = useRef(handleSkipClick);
+  handleSkipClickRef.current = handleSkipClick;
+  const showNextCountdownRef = useRef(showNextCountdown);
+  showNextCountdownRef.current = showNextCountdown;
+  const nextEpInfoRef = useRef(nextEpInfo);
+  nextEpInfoRef.current = nextEpInfo;
+  const cancelNextCountdownRef = useRef(cancelNextCountdown);
+  cancelNextCountdownRef.current = cancelNextCountdown;
+  const playNextEpisodeNowRef = useRef(playNextEpisodeNow);
+  playNextEpisodeNowRef.current = playNextEpisodeNow;
+
+  useEffect(() => {
+    if (!isTvMode || !activeSkipSegment || isAnyPanelOpen) return;
+    const raf = requestAnimationFrame(() => {
+      focusElementSafely(skipBtnRef.current, 'auto');
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [isTvMode, Boolean(activeSkipSegment), activeSkipSegment?.type, isAnyPanelOpen]);
+
+  useEffect(() => {
+    if (!isTvMode || !showNextCountdown || !nextEpInfo || isAnyPanelOpen) return;
+    const raf = requestAnimationFrame(() => {
+      focusElementSafely(playNowBtnRef.current, 'auto');
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [isTvMode, showNextCountdown, nextEpInfo, isAnyPanelOpen]);
+
+  useEffect(() => {
+    if (!isTvMode || isAnyPanelOpen) return;
+    if (!activeSkipSegment && !(showNextCountdown && nextEpInfo)) {
+      if (document.activeElement === document.body || document.activeElement === null) {
+        if (showControlsRef.current && seekInputRef.current) {
+          focusElementSafely(seekInputRef.current, 'auto');
+        } else {
+          containerRef.current?.focus({ preventScroll: true });
+        }
+      }
+    }
+  }, [isTvMode, Boolean(activeSkipSegment), showNextCountdown, nextEpInfo, isAnyPanelOpen]);
+
   // Play / Pause Toggle
   const togglePlay = () => {
     setIsEpisodePickerOpen(false);
@@ -2396,15 +2462,23 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     await applyFullscreen(nextFs);
   }, [isFullscreen, applyFullscreen]);
 
-  const seekByDelta = useCallback((delta: number) => {
-    const video = videoRef.current;
-    revealControls();
+  const triggerSeekIndicator = useCallback((delta: number) => {
+    setSeekAmount(Math.abs(delta));
     setShowSeekLeft(delta < 0);
     setShowSeekRight(delta > 0);
-    setTimeout(() => {
+    if (seekIndicatorTimerRef.current) {
+      clearTimeout(seekIndicatorTimerRef.current);
+    }
+    seekIndicatorTimerRef.current = setTimeout(() => {
       setShowSeekLeft(false);
       setShowSeekRight(false);
+      seekIndicatorTimerRef.current = null;
     }, 800);
+  }, []);
+
+  const seekByDelta = useCallback((delta: number) => {
+    const video = videoRef.current;
+    triggerSeekIndicator(delta);
 
     if (useNativePlayer) {
       const next = Math.max(0, Math.min(durationRef.current || Number.MAX_SAFE_INTEGER, currentTimeRef.current + delta));
@@ -2419,7 +2493,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       setCurrentTime(video.currentTime);
       notifySkipSeek(video.currentTime);
     }
-  }, [notifySkipSeek, revealControls, useNativePlayer]);
+  }, [notifySkipSeek, triggerSeekIndicator, useNativePlayer]);
 
   // Keyboard & TV Remote Shortcuts
   useEffect(() => {
@@ -2465,6 +2539,33 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
         // 2. OSD Hidden (Playback mode)
         if (!showControlsRef.current) {
+          if (showNextCountdownRef.current && nextEpInfoRef.current) {
+            if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'BrowserBack') {
+              e.preventDefault();
+              cancelNextCountdownRef.current();
+              return;
+            }
+            if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && (target === playNowBtnRef.current || target === cancelOutroBtnRef.current)) {
+              e.preventDefault();
+              focusElementSafely(e.key === 'ArrowLeft' ? cancelOutroBtnRef.current : playNowBtnRef.current, 'auto');
+              return;
+            }
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              if (target === cancelOutroBtnRef.current) {
+                cancelNextCountdownRef.current();
+              } else {
+                playNextEpisodeNowRef.current();
+              }
+              return;
+            }
+          } else if (activeSkipSegmentRef.current && e.key === 'Enter') {
+            e.preventDefault();
+            closeAllPanels();
+            handleSkipClickRef.current();
+            return;
+          }
+
           switch (e.key) {
             case 'Enter':
             case ' ':
@@ -2502,6 +2603,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           // 3. OSD Visible (Control navigation mode)
           if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'BrowserBack') {
             e.preventDefault();
+            if (showNextCountdownRef.current && nextEpInfoRef.current) {
+              cancelNextCountdownRef.current();
+              return;
+            }
             setShowControls(false);
             containerRef.current?.focus({ preventScroll: true });
             return;
@@ -2528,18 +2633,49 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             moveFocus(e.key === 'ArrowUp' ? 'up' : 'down', containerRef.current ?? undefined);
             return;
           }
-          if (
-            e.key === 'Enter' &&
-            (target === seekInputRef.current ||
+          if (e.key === 'Enter') {
+            if (target === cancelOutroBtnRef.current) {
+              e.preventDefault();
+              cancelNextCountdownRef.current();
+              return;
+            }
+            if (target === playNowBtnRef.current) {
+              e.preventDefault();
+              playNextEpisodeNowRef.current();
+              return;
+            }
+            if (target === skipBtnRef.current) {
+              e.preventDefault();
+              closeAllPanels();
+              handleSkipClickRef.current();
+              return;
+            }
+            if (
               target === containerRef.current ||
               target === document.body ||
               target === document.documentElement ||
-              !target)
-          ) {
-            e.preventDefault();
-            revealControls();
-            togglePlay();
-            return;
+              !target
+            ) {
+              e.preventDefault();
+              if (showNextCountdownRef.current && nextEpInfoRef.current) {
+                playNextEpisodeNowRef.current();
+                return;
+              }
+              if (activeSkipSegmentRef.current) {
+                closeAllPanels();
+                handleSkipClickRef.current();
+                return;
+              }
+              revealControls();
+              togglePlay();
+              return;
+            }
+            if (target === seekInputRef.current) {
+              e.preventDefault();
+              revealControls();
+              togglePlay();
+              return;
+            }
           }
         }
       }
@@ -2655,7 +2791,27 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           e.preventDefault();
           cycleAudio(e.shiftKey);
           break;
+        case 'Enter':
+          if (!isAnyPanelOpenRef.current && target !== cancelOutroBtnRef.current) {
+            if (showNextCountdownRef.current && nextEpInfoRef.current) {
+              e.preventDefault();
+              playNextEpisodeNowRef.current();
+              return;
+            }
+            if (activeSkipSegmentRef.current) {
+              e.preventDefault();
+              closeAllPanels();
+              handleSkipClickRef.current();
+              return;
+            }
+          }
+          break;
         case 'Escape':
+          if (!isAnyPanelOpenRef.current && showNextCountdownRef.current && nextEpInfoRef.current) {
+            e.preventDefault();
+            cancelNextCountdownRef.current();
+            return;
+          }
           if (!document.fullscreenElement) {
             e.preventDefault();
             handleExitPlayer();
@@ -2668,6 +2824,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       if (isAnyPanelOpenRef.current) {
         closeAllPanels();
         revealControls();
+        return;
+      }
+      if (showNextCountdownRef.current && nextEpInfoRef.current) {
+        cancelNextCountdownRef.current();
         return;
       }
       if (showControlsRef.current) {
@@ -2941,8 +3101,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const handleDoubleTapLeft = () => {
     closeAllPanels();
     revealControls();
-    setShowSeekLeft(true);
-    setTimeout(() => setShowSeekLeft(false), 800);
+    triggerSeekIndicator(-10);
     if (useNativePlayer) {
       const nextTime = Math.max(0, currentTimeRef.current - 10);
       void nativePlayerService.seek(nextTime);
@@ -2958,8 +3117,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const handleDoubleTapRight = () => {
     closeAllPanels();
     revealControls();
-    setShowSeekRight(true);
-    setTimeout(() => setShowSeekRight(false), 800);
+    triggerSeekIndicator(10);
     if (useNativePlayer) {
       const nextTime = Math.min(durationRef.current, currentTimeRef.current + 10);
       void nativePlayerService.seek(nextTime);
@@ -3098,11 +3256,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
       {/* Seek Overlays */}
       <div className="absolute inset-0 pointer-events-none z-20 flex items-center justify-between px-20">
-        <div className={`flex items-center justify-center w-16 h-16 rounded-full bg-white/10 backdrop-blur-sm text-white drop-shadow-lg transition-opacity duration-300 ${showSeekLeft ? 'opacity-100' : 'opacity-0'}`}>
-          <RotateCcw className="h-8 w-8" />
+        <div className={`relative flex items-center justify-center w-16 h-16 rounded-full bg-white/10 backdrop-blur-sm text-white drop-shadow-lg transition-opacity duration-300 ${showSeekLeft ? 'opacity-100' : 'opacity-0'}`}>
+          <RotateCcw className="h-9 w-9" />
+          <span className="absolute mt-[2px] text-[11px] font-bold leading-none select-none">{seekAmount}</span>
         </div>
-        <div className={`flex items-center justify-center w-16 h-16 rounded-full bg-white/10 backdrop-blur-sm text-white drop-shadow-lg transition-opacity duration-300 ${showSeekRight ? 'opacity-100' : 'opacity-0'}`}>
-          <RotateCw  className="h-8 w-8" />
+        <div className={`relative flex items-center justify-center w-16 h-16 rounded-full bg-white/10 backdrop-blur-sm text-white drop-shadow-lg transition-opacity duration-300 ${showSeekRight ? 'opacity-100' : 'opacity-0'}`}>
+          <RotateCw className="h-9 w-9" />
+          <span className="absolute mt-[2px] text-[11px] font-bold leading-none select-none">{seekAmount}</span>
         </div>
       </div>
       {/* Video Element */}
@@ -3671,28 +3831,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
           <div className="flex items-center space-x-2 pt-1">
             <button
-              onClick={() => {
-                if (countdownIntervalRef.current) clearTimeout(countdownIntervalRef.current);
-                setShowNextCountdown(false);
-                setCountdownCancelled(true);
-              }}
-              className="px-3 py-1 rounded-xl border border-white/20 text-gray-300 hover:bg-white/10 text-xs font-semibold cursor-pointer"
+              ref={cancelOutroBtnRef}
+              onClick={cancelNextCountdown}
+              className="px-3 py-1 rounded-xl border border-white/20 text-gray-300 hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-[#E27D12] focus:border-[#E27D12] text-xs font-semibold cursor-pointer"
             >
               Cancel
             </button>
 
             <button
-              onClick={() => {
-                if (countdownIntervalRef.current) clearTimeout(countdownIntervalRef.current);
-                setShowNextCountdown(false);
-                void switchEpisode(
-                  nextEpInfo.file,
-                  nextEpInfo.season,
-                  nextEpInfo.episode,
-                  getEpisodeTitle(nextEpInfo.file, nextEpInfo.season, nextEpInfo.episode)
-                );
-              }}
-              className="px-3.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white text-xs font-bold cursor-pointer flex items-center space-x-1 transition-colors"
+              ref={playNowBtnRef}
+              onClick={playNextEpisodeNow}
+              className="px-3.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 focus:outline-none focus:ring-2 focus:ring-[#E27D12] focus:border-[#E27D12] text-white text-xs font-bold cursor-pointer flex items-center space-x-1 transition-colors"
             >
               <span>Play Now</span>
               <ChevronRight className="w-3.5 h-3.5" />
@@ -3711,7 +3860,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           } z-30 transition-all duration-300 animate-fadeIn opacity-85 hover:opacity-100`}
         >
           <button
-            ref={episodePickerBtnRef}
+            ref={skipBtnRef}
             type="button"
             onClick={() => {
               closeAllPanels();
@@ -3719,7 +3868,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             }}
             className={`flex items-center space-x-1.5 ${
               showPortraitLayout ? 'px-3 py-1.5 text-xs' : 'px-5 py-2.5 text-sm'
-            } rounded-xl bg-[#111319]/55 hover:bg-[#1a1d26]/70 text-white border border-white/20 hover:border-[#E27D12]/70 ring-1 ring-inset ring-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.55)] backdrop-blur-2xl backdrop-saturate-150 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] cursor-pointer font-semibold transition-all group`}
+            } rounded-xl bg-[#111319]/55 hover:bg-[#1a1d26]/70 text-white border border-white/20 hover:border-[#E27D12]/70 focus:outline-none focus:ring-2 focus:ring-[#E27D12] focus:border-[#E27D12] ring-1 ring-inset ring-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.55)] backdrop-blur-2xl backdrop-saturate-150 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] cursor-pointer font-semibold transition-all group`}
             title={`${activeSkipSegment.label} (${formatTime(activeSkipSegment.targetTime)})`}
           >
             <SkipForward className="w-3.5 h-3.5 text-[#E27D12] transition-transform group-hover:scale-110" />
