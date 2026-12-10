@@ -443,6 +443,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       targetLeft = (viewW - targetW) / 2;
     }
 
+    if (Math.abs(targetW - viewW) <= 2 && Math.abs(targetH - viewH) <= 2) {
+      setIsPreviewMorphing(false);
+      return;
+    }
+
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         setMorphRect({ left: targetLeft, top: targetTop, width: targetW, height: targetH });
@@ -3262,7 +3267,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               src={previewFrame}
               alt="Playback preview"
               onLoad={(e) => startPreviewMorph(e.currentTarget)}
-              className="h-full w-full object-cover object-top"
+              className="h-full w-full object-cover object-center"
             />
           </div>
         ) : (

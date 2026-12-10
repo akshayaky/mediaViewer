@@ -1565,14 +1565,15 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
             ) : (
               <div className="mdv-backdrop-fallback" />
             )}
-            {!fillVideoToScreen && previewFrameToShow && resumeTarget && resumeTarget.position > 0 && (
+            {previewFrameToShow && resumeTarget && resumeTarget.position > 0 && (
               <img
                 ref={resumeBackdropImgRef}
                 src={previewFrameToShow}
                 alt="Resume frame preview"
                 decoding="async"
                 onLoad={setBackdropAspectRatio}
-                className={`mdv-backdrop-img transition-opacity duration-300 ease-in-out ${
+                style={!useAndroidHeader ? { height: '100vh' } : undefined}
+                className={`mdv-backdrop-img !object-center transition-opacity duration-300 ease-in-out ${
                   isShowingResumePreview ? 'opacity-100' : 'opacity-0 pointer-events-none'
                 }`}
               />
@@ -1586,17 +1587,6 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           key={artworkSource}
           imageSrc={accentImageSource}
           onColorCalculated={handleDominantColorCalculated}
-        />
-      )}
-
-      {/* Hover preview when in fill-screen mode: matches full screen video player for a seamless transition */}
-      {fillVideoToScreen && previewFrameToShow && resumeTarget && resumeTarget.position > 0 && (
-        <img
-          src={previewFrameToShow}
-          alt="Resume frame preview"
-          className={`fixed inset-0 w-full h-full object-cover object-center pointer-events-none transition-opacity duration-300 ease-in-out z-[1] ${
-            isShowingResumePreview ? 'opacity-100' : 'opacity-0'
-          }`}
         />
       )}
 
