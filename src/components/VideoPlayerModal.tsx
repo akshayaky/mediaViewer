@@ -3653,7 +3653,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               onTouchStart={e => e.stopPropagation()}
               onTouchMove={e => e.stopPropagation()}
               onTouchEnd={e => e.stopPropagation()}
-              className={`absolute flex h-[18rem] max-h-[max(0px,calc(100dvh-12rem-var(--sab,0px)))] w-[calc(100vw-2rem)] max-w-2xl flex-col overflow-hidden rounded-xl border border-white/20 bg-[#111319]/55 shadow-[0_24px_60px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] sm:w-[min(42rem,calc(100vw-2rem))] sidebar:h-[min(36rem,max(0px,calc(100dvh-12rem-var(--sab,0px))))] sidebar:max-h-[max(0px,calc(100dvh-12rem-var(--sab,0px)))] sidebar:flex-row sm:rounded-2xl ${
+              className={`absolute flex h-auto max-h-[max(0px,calc(100dvh-10rem-var(--sab,0px)))] w-[calc(100vw-2rem)] max-w-2xl flex-col overflow-hidden rounded-xl border border-white/20 bg-[#111319]/55 shadow-[0_24px_60px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] sm:w-[min(42rem,calc(100vw-2rem))] sidebar:flex-row sm:rounded-2xl ${
                 showWindowControls ? 'right-[-8rem] top-11' : 'right-0 top-14'
               }`}
               onMouseEnter={() => {
@@ -3708,10 +3708,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                         <button
                           key={ep.episode_number}
                           type="button"
-                          disabled={!matchingFile}
+                          disabled={!matchingFile || isCurrentEpisode}
+                          aria-current={isCurrentEpisode ? 'true' : undefined}
                           data-current-episode={isCurrentEpisode}
                           onClick={() => {
-                            if (matchingFile) {
+                            if (matchingFile && !isCurrentEpisode) {
                               void switchEpisode(matchingFile, season, episode, ep.name || getEpisodeTitle(matchingFile, season, episode));
                               setIsEpisodePickerOpen(false);
                             }
@@ -3719,8 +3720,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                           className={`flex min-w-0 flex-[0_0_calc(33.333%_-_0.167rem)] flex-col gap-1 rounded-lg p-1 text-left transition-colors sidebar:w-full sidebar:flex-none sidebar:flex-row sidebar:gap-3 sidebar:rounded-xl sidebar:p-2 ${
                             matchingFile
                               ? isCurrentEpisode
-                                ? 'bg-white/15'
-                                : 'hover:bg-white/10'
+                                ? 'bg-white/15 cursor-default'
+                                : 'hover:bg-white/10 cursor-pointer'
                               : 'opacity-50 cursor-not-allowed'
                           }`}
                         >
@@ -3729,10 +3730,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                               <img
                                 src={ep.still_path || media.backdrop || media.poster}
                                 alt=""
-                                className={`h-full w-full object-cover transition-transform duration-200 ${matchingFile ? 'group-hover/image:scale-105' : ''}`}
+                                className={`h-full w-full object-cover transition-transform duration-200 ${matchingFile && !isCurrentEpisode ? 'group-hover/image:scale-105' : ''}`}
                               />
                             )}
-                            {matchingFile && (
+                            {matchingFile && !isCurrentEpisode && (
                               <span className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover/image:bg-black/45 group-focus-visible/image:bg-black/45">
                                 <Play className="h-5 w-5 scale-75 fill-current text-white opacity-0 drop-shadow transition-all group-hover/image:scale-100 group-hover/image:opacity-100 group-focus-visible/image:scale-100 group-focus-visible/image:opacity-100" />
                               </span>
@@ -3783,13 +3784,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                       <button
                         key={file.id}
                         type="button"
+                        disabled={isCurrentEpisode}
+                        aria-current={isCurrentEpisode ? 'true' : undefined}
                         data-current-episode={isCurrentEpisode}
                         onClick={() => {
-                          void switchEpisode(file, season, episode, getEpisodeTitle(file, season, episode));
-                          setIsEpisodePickerOpen(false);
+                          if (!isCurrentEpisode) {
+                            void switchEpisode(file, season, episode, getEpisodeTitle(file, season, episode));
+                            setIsEpisodePickerOpen(false);
+                          }
                         }}
                         className={`flex min-w-0 flex-[0_0_calc(33.333%_-_0.167rem)] flex-col gap-1 rounded-lg p-1 text-left transition-colors sidebar:w-full sidebar:flex-none sidebar:flex-row sidebar:gap-3 sidebar:rounded-xl sidebar:p-2 ${
-                          isCurrentEpisode ? 'bg-white/15' : 'hover:bg-white/10'
+                          isCurrentEpisode ? 'bg-white/15 cursor-default' : 'hover:bg-white/10 cursor-pointer'
                         }`}
                       >
                         <span className="group/image relative h-20 w-full shrink-0 overflow-hidden rounded-md bg-black/40 sidebar:h-20 sidebar:w-32 sidebar:rounded-lg">
@@ -3797,12 +3802,14 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                             <img
                               src={details?.still_path || media.backdrop || media.poster}
                               alt=""
-                              className="h-full w-full object-cover transition-transform duration-200 group-hover/image:scale-105"
+                              className={`h-full w-full object-cover transition-transform duration-200 ${!isCurrentEpisode ? 'group-hover/image:scale-105' : ''}`}
                             />
                           )}
-                          <span className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover/image:bg-black/45 group-focus-visible/image:bg-black/45">
-                            <Play className="h-5 w-5 scale-75 fill-current text-white opacity-0 drop-shadow transition-all group-hover/image:scale-100 group-hover/image:opacity-100 group-focus-visible/image:scale-100 group-focus-visible/image:opacity-100" />
-                          </span>
+                          {!isCurrentEpisode && (
+                            <span className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover/image:bg-black/45 group-focus-visible/image:bg-black/45">
+                              <Play className="h-5 w-5 scale-75 fill-current text-white opacity-0 drop-shadow transition-all group-hover/image:scale-100 group-hover/image:opacity-100 group-focus-visible/image:scale-100 group-focus-visible/image:opacity-100" />
+                            </span>
+                          )}
                           {epProg && !epProg.is_completed && epPct > 0 && (
                             <span className="absolute bottom-0 inset-x-0 h-1 bg-black/60 z-10">
                               <span className="block bg-[#E27D12] h-full" style={{ width: `${epPct}%` }} />
