@@ -124,6 +124,26 @@
   transition: background-color 0.5s;
 }
 
+.mdv-page :is(.mdv-header, .mdv-hero, .mdv-play-row, .mdv-main, .mdv-related) {
+  transition: opacity 0s;
+}
+
+.mdv-page[data-preview-hover="true"] :is(.mdv-header, .mdv-hero, .mdv-play-row, .mdv-main, .mdv-related) {
+  opacity: 0;
+  transition: opacity 1.5s ease-in-out 0.35s;
+}
+
+.mdv-page[data-preview-hover="instant"] :is(.mdv-header, .mdv-hero, .mdv-play-row, .mdv-main, .mdv-related) {
+  opacity: 0;
+  transition: opacity 0.75s ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mdv-page[data-preview-hover="true"] :is(.mdv-header, .mdv-hero, .mdv-play-row, .mdv-main, .mdv-related) {
+    transition: opacity 0s;
+  }
+}
+
 .mdv-detail-scroll-container {
   overflow-y: scroll;
   overflow-x: hidden;

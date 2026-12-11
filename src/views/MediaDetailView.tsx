@@ -916,17 +916,129 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   );
   const resumeTarget = resumePeer ? null : effectiveResumeTarget;
   const [isHoveringPlay, setIsHoveringPlay] = useState(false);
+  const [hoveredEpisodePlay, setHoveredEpisodePlay] = useState<{
+    season: number;
+    episode: number;
+    filePath?: string;
+    position: number;
+  } | null>(null);
   const [capturedResumeFrame, setCapturedResumeFrame] = useState<{ path: string; position: number; frame: string } | null>(null);
+  const [capturedHoveredEpisodeFrame, setCapturedHoveredEpisodeFrame] = useState<{
+    path: string;
+    position: number;
+    frame: string;
+  } | null>(null);
+  const [displayedEpisodeCover, setDisplayedEpisodeCover] = useState<string | null>(null);
+  const [isInstantPreviewFade, setIsInstantPreviewFade] = useState(false);
+  const lastPreviewHoverEndRef = useRef<number | null>(null);
+
   const hoverResumeFrame = capturedResumeFrame && capturedResumeFrame.path === resumeTarget?.file.path &&
     capturedResumeFrame.position === resumeTarget.position ? capturedResumeFrame.frame : null;
 
-  const previewFrameToShow = activePlayerSession?.previewFrame || hoverResumeFrame;
+  const hoveredEpisodeResumeFrame =
+    hoveredEpisodePlay &&
+    hoveredEpisodePlay.position > 0 &&
+    hoveredEpisodePlay.filePath &&
+    capturedHoveredEpisodeFrame &&
+    capturedHoveredEpisodeFrame.path === hoveredEpisodePlay.filePath &&
+    capturedHoveredEpisodeFrame.position === hoveredEpisodePlay.position
+      ? capturedHoveredEpisodeFrame.frame
+      : null;
+
+  const getEpisodeCoverUrl = useCallback((seasonNumber?: number, episodeNumber?: number): string | null => {
+    if (currentMedia.type !== 'TV Series' || !seasonNumber || !episodeNumber) return null;
+    const season = currentMedia.seasons?.find(s => Number(s.season_number) === Number(seasonNumber));
+    const episode = season?.episodes?.find(e => Number(e.episode_number) === Number(episodeNumber));
+    const rawStill = episode?.still_path;
+    if (!rawStill) return null;
+    const hqStill = getHighQualityBackdropUrl(rawStill) || rawStill;
+    return failedBackdropSources.includes(hqStill) ? null : hqStill;
+  }, [currentMedia.type, currentMedia.seasons, failedBackdropSources]);
+
+  const activeHoverEpisodeCover = useMemo(() => {
+    if (hoveredEpisodePlay && hoveredEpisodePlay.position <= 0) {
+      return getEpisodeCoverUrl(hoveredEpisodePlay.season, hoveredEpisodePlay.episode);
+    }
+    if (
+      isHoveringPlay &&
+      effectiveResumeTarget &&
+      !effectiveResumeTarget.hasSavedProgress &&
+      effectiveResumeTarget.position <= 0 &&
+      effectiveResumeTarget.season > 0 &&
+      effectiveResumeTarget.episode > 0
+    ) {
+      return getEpisodeCoverUrl(effectiveResumeTarget.season, effectiveResumeTarget.episode);
+    }
+    return null;
+  }, [hoveredEpisodePlay, isHoveringPlay, effectiveResumeTarget, getEpisodeCoverUrl]);
+
+  useEffect(() => {
+    if (activeHoverEpisodeCover) {
+      setDisplayedEpisodeCover(activeHoverEpisodeCover);
+    }
+  }, [activeHoverEpisodeCover]);
+
+  useEffect(() => {
+    setIsHoveringPlay(false);
+    setHoveredEpisodePlay(null);
+    setDisplayedEpisodeCover(null);
+    setIsInstantPreviewFade(false);
+    lastPreviewHoverEndRef.current = null;
+  }, [currentMedia.id]);
+
+  const previewFrameToShow =
+    activePlayerSession?.previewFrame ||
+    hoveredEpisodeResumeFrame ||
+    (resumeTarget && resumeTarget.position > 0 ? hoverResumeFrame : null);
   const isShowingResumePreview = Boolean(
-    (isHoveringPlay || Boolean(activePlayerSession?.previewFrame)) &&
-    previewFrameToShow &&
-    resumeTarget &&
-    resumeTarget.position > 0
+    activePlayerSession?.previewFrame ||
+    hoveredEpisodeResumeFrame ||
+    (isHoveringPlay && hoverResumeFrame && resumeTarget && resumeTarget.position > 0)
   );
+  const isHoveringBackdropPreview = Boolean(
+    !activePlayerSession &&
+    (
+      Boolean(activeHoverEpisodeCover) ||
+      Boolean(hoveredEpisodeResumeFrame) ||
+      (isHoveringPlay && Boolean(hoverResumeFrame) && Boolean(resumeTarget && resumeTarget.position > 0))
+    )
+  );
+
+  const handlePreviewHoverStart = useCallback(() => {
+    const now = Date.now();
+    const withinWindow =
+      lastPreviewHoverEndRef.current !== null && now - lastPreviewHoverEndRef.current <= 2000;
+    setIsInstantPreviewFade(withinWindow);
+  }, []);
+
+  const handlePreviewHoverEnd = useCallback(() => {
+    if (isHoveringBackdropPreview) {
+      lastPreviewHoverEndRef.current = Date.now();
+    }
+    setIsInstantPreviewFade(false);
+  }, [isHoveringBackdropPreview]);
+
+  useEffect(() => {
+    if (!hoveredEpisodePlay || hoveredEpisodePlay.position <= 0 || !hoveredEpisodePlay.filePath) {
+      setCapturedHoveredEpisodeFrame(null);
+      return;
+    }
+    const { filePath, position } = hoveredEpisodePlay;
+    const cached = getCachedVideoFrame(filePath, position);
+    if (cached) {
+      setCapturedHoveredEpisodeFrame({ path: filePath, position, frame: cached });
+      return;
+    }
+    let isCancelled = false;
+    void captureVideoFrameAtTime(filePath, position).then(frame => {
+      if (!isCancelled && frame) {
+        setCapturedHoveredEpisodeFrame({ path: filePath, position, frame });
+      }
+    });
+    return () => {
+      isCancelled = true;
+    };
+  }, [hoveredEpisodePlay?.filePath, hoveredEpisodePlay?.position]);
 
   useEffect(() => {
     if (!resumeTarget || !resumeTarget.hasSavedProgress || resumeTarget.position <= 0 || !resumeTarget.file?.path) {
@@ -1614,6 +1726,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       data-tone={theme.tone}
       data-android-header={useAndroidHeader || undefined}
       data-android-logo={useAndroidHeader && logoUrl ? true : undefined}
+      data-preview-hover={isHoveringBackdropPreview ? (isInstantPreviewFade ? 'instant' : 'true') : undefined}
       style={{
         ...theme.cssVars,
         backgroundColor: detailAccentColor || currentMedia.accent_color || '#423e3f'
@@ -1643,7 +1756,26 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
             ) : (
               <div className="mdv-backdrop-fallback" />
             )}
-            {previewFrameToShow && resumeTarget && resumeTarget.position > 0 && (
+            {displayedEpisodeCover && (
+              <img
+                src={displayedEpisodeCover}
+                alt="Episode cover preview"
+                decoding="async"
+                onLoad={setBackdropAspectRatio}
+                onError={() => {
+                  setFailedBackdropSources(failedSources =>
+                    failedSources.includes(displayedEpisodeCover)
+                      ? failedSources
+                      : [...failedSources, displayedEpisodeCover]
+                  );
+                  setDisplayedEpisodeCover(null);
+                }}
+                className={`mdv-backdrop-img transition-opacity duration-300 ease-in-out ${
+                  activeHoverEpisodeCover ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                }`}
+              />
+            )}
+            {previewFrameToShow && (
               <img
                 ref={resumeBackdropImgRef}
                 src={previewFrameToShow}
@@ -2246,8 +2378,14 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           }}
         >
           <button
-            onMouseEnter={() => setIsHoveringPlay(true)}
-            onMouseLeave={() => setIsHoveringPlay(false)}
+            onMouseEnter={() => {
+              handlePreviewHoverStart();
+              setIsHoveringPlay(true);
+            }}
+            onMouseLeave={() => {
+              handlePreviewHoverEnd();
+              setIsHoveringPlay(false);
+            }}
             onClick={() => void handleTriggerPlay()}
             className="mdv-btn mdv-btn-play flex items-center space-x-2"
             title={resumePeer ? `${effectiveResumeTarget?.label} · ${resumePeer.device.device_name}` : effectiveResumeTarget?.title}
@@ -2543,6 +2681,19 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                           {sortedFiles.length > 0 ? (
                                             <>
                                               <button
+                                                onMouseEnter={() => {
+                                                  handlePreviewHoverStart();
+                                                  setHoveredEpisodePlay({
+                                                    season: season.season_number,
+                                                    episode: ep.episode_number,
+                                                    filePath: activeEpFile.path,
+                                                    position: epResumePosition
+                                                  });
+                                                }}
+                                                onMouseLeave={() => {
+                                                  handlePreviewHoverEnd();
+                                                  setHoveredEpisodePlay(null);
+                                                }}
                                                 onClick={() => 
                                                   {
                                                     // handleTriggerPlay(activeEpFile, false, ep.name)
@@ -2589,6 +2740,18 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                           ) : remoteEpPeer && remoteEpFile ? (
                                             <button
                                               type="button"
+                                              onMouseEnter={() => {
+                                                handlePreviewHoverStart();
+                                                setHoveredEpisodePlay({
+                                                  season: season.season_number,
+                                                  episode: ep.episode_number,
+                                                  position: epResumePosition
+                                                });
+                                              }}
+                                              onMouseLeave={() => {
+                                                handlePreviewHoverEnd();
+                                                setHoveredEpisodePlay(null);
+                                              }}
                                               onClick={() =>
                                                 handleStreamRemoteFile(
                                                   remoteEpPeer,
