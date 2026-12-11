@@ -22,6 +22,10 @@ import {
   applyDelayToTextTrack,
   getActiveSubtitleTextAtTime
 } from '../helper/subtitleDelay';
+import {
+  computeSubtitleBottomPercent,
+  computeNativeSubPos
+} from '../helper/subtitlePosition';
 import { TitleBarDragRegion } from './TitleBarDragRegion';
 import { useMobileBackHandler } from '../helper/mobileBackStack';
 import { useTvMode } from '../tv/TvModeContext';
@@ -217,9 +221,6 @@ const normalizeSubtitleStyle = (value: unknown): SubtitleStyleSettings => {
       : DEFAULT_SUBTITLE_STYLE.verticalPosition
   };
 };
-
-const getNativeSubPos = (verticalPosition: number, controlsVisible: boolean): string =>
-  String(100 - Math.max(verticalPosition, controlsVisible ? 16 : 0));
 
 interface NativeAudioTrack {
   label?: string;
@@ -676,6 +677,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyleSettings>(DEFAULT_SUBTITLE_STYLE);
   const subtitleVerticalPosRef = useRef<number>(subtitleStyle.verticalPosition);
   subtitleVerticalPosRef.current = subtitleStyle.verticalPosition;
+  const videoViewportRef = useRef<HTMLDivElement>(null);
+  const bottomLogoRef = useRef<HTMLDivElement>(null);
+  const subtitleOverlayRef = useRef<HTMLDivElement>(null);
+  const [subtitleBottomPct, setSubtitleBottomPct] = useState<number>(() =>
+    Math.max(DEFAULT_SUBTITLE_STYLE.verticalPosition, 2)
+  );
+  const [subtitleLayoutTick, setSubtitleLayoutTick] = useState(0);
   const [subtitleStyleLoaded, setSubtitleStyleLoaded] = useState(false);
   const [subtitleDelay, setSubtitleDelay] = useState<number>(0);
   const subtitleDelayRef = useRef<number>(0);
@@ -1333,7 +1341,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     }
     // 'scale' respects author-styled subtitles (ASS/SSA), while applying appearance settings to plain text (SRT/VTT)
     void nativePlayerService.setProperty('sub-ass-override', 'scale');
-    void nativePlayerService.setProperty('sub-pos', getNativeSubPos(style.verticalPosition, showControlsRef.current));
+    void nativePlayerService.setProperty('sub-pos', getResolvedNativeSubPosRef.current(style.verticalPosition, showControlsRef.current));
   }, [useNativePlayer]);
 
   useEffect(() => {
@@ -1400,14 +1408,64 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     applyNativeSubtitleStyle(subtitleStyle);
   }, [subtitleStyleLoaded, subtitleStyle, activeFile.id, applyNativeSubtitleStyle, showPortraitLayout]);
 
-  // Shift subtitles up when on-screen controls are active so controls don't occlude them;
+  const getResolvedNativeSubPos = useCallback((verticalPosition: number, controlsVisible: boolean): string => {
+    const viewportRect = videoViewportRef.current?.getBoundingClientRect() ?? null;
+    const seekbarRect = seekbarContainerRef.current?.getBoundingClientRect() ?? null;
+    const logoRect = !showPortraitLayoutRef.current
+      ? bottomLogoRef.current?.getBoundingClientRect() ?? null
+      : null;
+    return computeNativeSubPos(verticalPosition, controlsVisible, viewportRect, seekbarRect, logoRect);
+  }, []);
+  const getResolvedNativeSubPosRef = useRef(getResolvedNativeSubPos);
+  getResolvedNativeSubPosRef.current = getResolvedNativeSubPos;
+
+  // Shift subtitles up when on-screen controls are active only if the seekbar or logo would overlap;
   // Shift subtitles back down when on-screen controls hide
   useEffect(() => {
     if (useNativePlayer) {
       void nativePlayerService.setProperty('sub-use-margins', 'no');
-      void nativePlayerService.setProperty('sub-pos', getNativeSubPos(subtitleStyle.verticalPosition, showControls));
+      void nativePlayerService.setProperty('sub-pos', getResolvedNativeSubPos(subtitleStyle.verticalPosition, showControls));
     }
-  }, [showControls, subtitleStyle.verticalPosition, useNativePlayer]);
+  }, [showControls, subtitleStyle.verticalPosition, useNativePlayer, showPortraitLayout, subtitleLayoutTick, getResolvedNativeSubPos]);
+
+  useLayoutEffect(() => {
+    const viewportRect = videoViewportRef.current?.getBoundingClientRect() ?? null;
+    const subRect = subtitleOverlayRef.current?.getBoundingClientRect() ?? null;
+    const seekbarRect = seekbarContainerRef.current?.getBoundingClientRect() ?? null;
+    const logoRect = !showPortraitLayout
+      ? bottomLogoRef.current?.getBoundingClientRect() ?? null
+      : null;
+    const nextPct = computeSubtitleBottomPercent(
+      subtitleStyle.verticalPosition,
+      showControls && Boolean(activeSubtitleText),
+      viewportRect,
+      subRect,
+      seekbarRect,
+      logoRect
+    );
+    setSubtitleBottomPct(prev => (prev === nextPct ? prev : nextPct));
+  }, [
+    activeSubtitleText,
+    showControls,
+    subtitleStyle.verticalPosition,
+    subtitleStyle.fontSize,
+    subtitleStyle.fontFamily,
+    showPortraitLayout,
+    isNarrowScreen,
+    effectiveLogoUrl,
+    logoFailed,
+    subtitleLayoutTick
+  ]);
+
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      setSubtitleLayoutTick(t => t + 1);
+    });
+    if (videoViewportRef.current) observer.observe(videoViewportRef.current);
+    if (bottomLogoRef.current) observer.observe(bottomLogoRef.current);
+    return () => observer.disconnect();
+  }, [showPortraitLayout]);
 
   // Adjust video pan & scan (fill vs fit screen)
   const prevFillRef = useRef(fillVideoToScreen);
@@ -1814,7 +1872,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 void nativePlayerService.setProperty('video-align-y', '0.0');
                 void nativePlayerService.setProperty('panscan', (!showPortraitLayoutRef.current && fillVideoToScreenRef.current) ? '1.0' : '0.0');
                 void nativePlayerService.setProperty('sub-use-margins', 'no');
-                void nativePlayerService.setProperty('sub-pos', getNativeSubPos(subtitleVerticalPosRef.current, showControlsRef.current));
+                void nativePlayerService.setProperty('sub-pos', getResolvedNativeSubPosRef.current(subtitleVerticalPosRef.current, showControlsRef.current));
                 void nativePlayerService.setProperty('sub-delay', subtitleDelayRef.current.toFixed(1));
                 void nativePlayerService.setVolume(volumeRef.current * 100);
                 void nativePlayerService.setMute(isMutedRef.current || volumeRef.current === 0);
@@ -3325,6 +3383,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
       {/* Video Viewport Container */}
       <div
+        ref={videoViewportRef}
         onTouchStart={handleVideoTouchStart}
         onTouchMove={handleVideoTouchMove}
         onTouchEnd={handleVideoTouchEnd}
@@ -3569,10 +3628,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       
       {activeSubtitleText && (
         <div
+          ref={subtitleOverlayRef}
           aria-live="off"
           className="pointer-events-none absolute left-1/2 z-20 max-w-[85vw] -translate-x-1/2 whitespace-pre-line rounded px-3 py-1.5 text-center font-semibold leading-relaxed"
           style={{
-            bottom: `${Math.max(subtitleStyle.verticalPosition, showControls ? (showPortraitLayout ? 22 : 18) : 2)}%`,
+            bottom: `${subtitleBottomPct}%`,
             backgroundColor: subtitleBackground,
             color: subtitleStyle.textColor,
             fontFamily: subtitleStyle.fontFamily,
@@ -3903,7 +3963,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             p-6 flex items-center justify-between transition-opacity duration-300 z-10 
             ${showControls ? 'opacity-100' : 'opacity-0'}`}
         >
-          <div className="flex flex-col space-y-1 text-white truncate max-w-2xl">
+          <div ref={bottomLogoRef} className="flex flex-col space-y-1 text-white truncate max-w-2xl">
             <div className="flex items-center gap-3">
               {effectiveLogoUrl && !logoFailed ? (
                 <img
