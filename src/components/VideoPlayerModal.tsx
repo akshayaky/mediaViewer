@@ -52,7 +52,8 @@ import {
   Settings2,
   Crop,
   Film,
-  FolderOpen
+  FolderOpen,
+  Keyboard
 } from 'lucide-react';
 
 const DEFAULT_SUBTITLE_STYLE: SubtitleStyleSettings = {
@@ -109,6 +110,83 @@ const SUBTITLE_FONT_FAMILIES = [
 ];
 
 const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+const VIDEO_PLAYER_SHORTCUT_GROUPS: {
+  title: string;
+  items: { keys: string[]; description: string }[];
+}[] = [
+  {
+    title: 'Playback',
+    items: [
+      { keys: ['Space', 'K'], description: 'Play / Pause' },
+      { keys: ['←', '→'], description: 'Seek -10s / +10s' },
+      { keys: ['Shift', '←/→'], description: 'Fine seek -5s / +5s' },
+      { keys: ['-', '+'], description: 'Decrease / Increase speed' },
+      { keys: [',', '.'], description: 'Decrease / Increase speed (alt)' },
+      { keys: ['Enter'], description: 'Skip intro / Play next' }
+    ]
+  },
+  {
+    title: 'Audio & Subtitles',
+    items: [
+      { keys: ['↑', '↓'], description: 'Volume up / down' },
+      { keys: ['M'], description: 'Mute / Unmute' },
+      { keys: ['V'], description: 'Cycle subtitles' },
+      { keys: ['Shift', 'V'], description: 'Toggle subtitles on / off' },
+      { keys: ['[', ']'], description: 'Subtitle delay -0.5s / +0.5s' },
+      { keys: ['Shift', '[/]'], description: 'Fine subtitle delay -0.1s / +0.1s' },
+      { keys: ['B'], description: 'Cycle audio track' },
+      { keys: ['Shift', 'B'], description: 'Previous audio track' }
+    ]
+  },
+  {
+    title: 'View & Controls',
+    items: [
+      { keys: ['C'], description: 'Toggle fill to screen' },
+      { keys: ['F'], description: 'Toggle fullscreen' },
+      { keys: ['Ctrl', '/'], description: 'Keyboard shortcuts (or ?)' },
+      { keys: ['Esc'], description: 'Close panel / Exit player' }
+    ]
+  }
+];
+
+const renderShortcutGroups = (compact: boolean) => (
+  <div className={compact ? 'space-y-3' : 'space-y-4'}>
+    {VIDEO_PLAYER_SHORTCUT_GROUPS.map(group => (
+      <div key={group.title} className="space-y-1.5">
+        <div className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
+          {group.title}
+        </div>
+        <div className="space-y-1">
+          {group.items.map(item => (
+            <div
+              key={item.description}
+              className={`flex items-center justify-between gap-3 ${
+                compact ? 'text-[11px]' : 'text-xs'
+              }`}
+            >
+              <span className="text-gray-200">{item.description}</span>
+              <div className="flex shrink-0 items-center gap-1">
+                {item.keys.map((keyLabel, index) => (
+                  <React.Fragment key={`${item.description}-${keyLabel}-${index}`}>
+                    {index > 0 && (
+                      <span className="text-[10px] text-gray-500">
+                        {item.keys[0] === 'Shift' || item.keys[0] === 'Ctrl' ? '+' : '/'}
+                      </span>
+                    )}
+                    <kbd className="inline-flex min-w-[1.35rem] items-center justify-center rounded border border-white/20 bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
+                      {keyLabel}
+                    </kbd>
+                  </React.Fragment>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    ))}
+  </div>
+);
 
 const normalizeSubtitleStyle = (value: unknown): SubtitleStyleSettings => {
   const style = typeof value === 'object' && value !== null
@@ -606,6 +684,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [showSpeedPicker, setShowSpeedPicker] = useState(false);
   const [showSubtitlePicker, setShowSubtitlePicker] = useState(false);
   const [showAudioPicker, setShowAudioPicker] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [audioTracks, setAudioTracks] = useState<{ id: string; label: string }[]>([]);
   const extractedAudioTracksRef = useRef<{ id: string; label: string }[]>([]);
   const [selectedAudioTrackId, setSelectedAudioTrackId] = useState<string>('');
@@ -664,7 +743,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const previewSessionRef = useRef<VideoFramePreviewSession | null>(null);
   const latestHoverSeekTimeRef = useRef<number | null>(null);
 
-  const isAnyPanelOpen = isEpisodePickerOpen || showSpeedPicker || showSubtitlePicker || showSubtitleStyleEditor || showAudioPicker;
+  const isAnyPanelOpen = isEpisodePickerOpen || showSpeedPicker || showSubtitlePicker || showSubtitleStyleEditor || showAudioPicker || showShortcuts;
   const isAnyPanelOpenRef = useRef(false);
   isAnyPanelOpenRef.current = isAnyPanelOpen;
 
@@ -674,6 +753,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     setShowSubtitlePicker(false);
     setShowSubtitleStyleEditor(false);
     setShowAudioPicker(false);
+    setShowShortcuts(false);
   }, []);
 
   useEffect(() => {
@@ -723,15 +803,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   const episodeListRef = useRef<HTMLDivElement>(null);
 
-  const togglePlayerPanel = (
-    panel: 'episode' | 'speed' | 'subtitle' | 'subtitleStyle' | 'audio'
+  const togglePlayerPanel = useCallback((
+    panel: 'episode' | 'speed' | 'subtitle' | 'subtitleStyle' | 'audio' | 'shortcuts'
   ) => {
     setIsEpisodePickerOpen(current => panel === 'episode' ? !current : false);
     setShowSpeedPicker(current => panel === 'speed' ? !current : false);
     setShowSubtitlePicker(current => panel === 'subtitle' ? !current : false);
     setShowSubtitleStyleEditor(current => panel === 'subtitleStyle' ? !current : false);
     setShowAudioPicker(current => panel === 'audio' ? !current : false);
-  };
+    setShowShortcuts(current => panel === 'shortcuts' ? !current : false);
+  }, []);
 
   const showPlaybackNotice = useCallback((message: string) => {
     setPlaybackNotice(message);
@@ -2769,15 +2850,28 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           toggleMute();
           break;
         case ',':
+        case '-':
+          if (e.ctrlKey || e.metaKey || e.altKey) break;
           e.preventDefault();
           handleSpeedChange(PLAYBACK_SPEEDS[Math.max(0, PLAYBACK_SPEEDS.indexOf(playbackSpeed) - 1)]);
           break;
         case '.':
+        case '+':
+        case '=':
+          if (e.ctrlKey || e.metaKey || e.altKey) break;
           e.preventDefault();
           handleSpeedChange(PLAYBACK_SPEEDS[Math.min(
             PLAYBACK_SPEEDS.length - 1,
             PLAYBACK_SPEEDS.indexOf(playbackSpeed) + 1
           )]);
+          break;
+        case '?':
+        case '/':
+          if (e.key === '?' || e.shiftKey || e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            revealControls();
+            togglePlayerPanel('shortcuts');
+          }
           break;
         case '[':
         case '{':
@@ -2821,6 +2915,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           }
           break;
         case 'Escape':
+          if (isAnyPanelOpenRef.current) {
+            e.preventDefault();
+            closeAllPanels();
+            return;
+          }
           if (!isAnyPanelOpenRef.current && showNextCountdownRef.current && nextEpInfoRef.current) {
             e.preventDefault();
             cancelNextCountdownRef.current();
@@ -2895,7 +2994,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       window.removeEventListener('tv-back', handleTvBack);
       window.removeEventListener('tv-media-key', handleTvMediaKey);
     };
-  }, [togglePlay, toggleMute, toggleFullscreen, toggleSubtitles, cycleSubtitles, cycleAudio, handleSpeedChange, adjustSubtitleDelay, playbackSpeed, isTvMode, seekByDelta, closeAllPanels, revealControls, isPlaying, nextEpInfo, media.type, pickerSeasons.length, seasonNumber]);
+  }, [togglePlay, toggleMute, toggleFullscreen, toggleSubtitles, cycleSubtitles, cycleAudio, handleSpeedChange, adjustSubtitleDelay, playbackSpeed, isTvMode, seekByDelta, closeAllPanels, togglePlayerPanel, revealControls, isPlaying, nextEpInfo, media.type, pickerSeasons.length, seasonNumber]);
 
   const handleExitPlayer = async () => {
     const exitLogoRect = getExitLogoRect();
@@ -3742,7 +3841,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           closeAllPanels();
           handleExitPlayer();
         }}
-        title="Back to Details"
+        title="Back to Details (Esc)"
         className={`mdv-btn mdv-btn-glass mdv-back-btn absolute z-[60] cursor-pointer group flex items-center transition-[width,opacity] duration-300 ease-in-out overflow-hidden whitespace-nowrap hover:backdrop-blur-md ${
           showControls ? 'opacity-100' : 'pointer-events-none opacity-0'
         } ${
@@ -3832,7 +3931,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             showPortraitLayout
               ? 'bottom-12 right-2 p-3 max-w-[240px] text-xs'
               : 'bottom-24 right-8 p-5 max-w-sm'
-          } bg-[#111319]/55 border border-white/20 ring-1 ring-inset ring-white/15 backdrop-blur-2xl backdrop-saturate-150 rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.6)] [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] space-y-2 z-30 animate-fadeIn`}
+          } bg-[#111319] border border-white/20 ring-1 ring-inset ring-white/15 rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.6)] [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] space-y-2 z-30 animate-fadeIn`}
         >
           <div className="flex items-center space-x-2 text-[#E27D12] font-bold text-xs">
             <SkipForward className="w-3.5 h-3.5" />
@@ -3883,7 +3982,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             className={`flex items-center space-x-1.5 ${
               showPortraitLayout ? 'px-3 py-1.5 text-xs' : 'px-5 py-2.5 text-sm'
             } rounded-xl bg-[#111319]/55 hover:bg-[#1a1d26]/70 text-white border border-white/20 hover:border-[#E27D12]/70 focus:outline-none focus:ring-2 focus:ring-[#E27D12] focus:border-[#E27D12] ring-1 ring-inset ring-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.55)] backdrop-blur-2xl backdrop-saturate-150 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] cursor-pointer font-semibold transition-all group`}
-            title={`${activeSkipSegment.label} (${formatTime(activeSkipSegment.targetTime)})`}
+            title={`${activeSkipSegment.label} (${formatTime(activeSkipSegment.targetTime)}) (Enter)`}
           >
             <SkipForward className="w-3.5 h-3.5 text-[#E27D12] transition-transform group-hover:scale-110" />
             <span>{activeSkipSegment.label}</span>
@@ -4067,7 +4166,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 </button>
 
                 {!showPortraitLayout && isHoveringNextEp && (
-                  <div className="pointer-events-none absolute bottom-full left-0 z-40 mb-3 w-64 overflow-hidden rounded-2xl border border-white/20 bg-[#111319]/55 p-2 shadow-[0_20px_50px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)]">
+                  <div className="pointer-events-none absolute bottom-full left-0 z-40 mb-3 w-64 overflow-hidden rounded-2xl border border-white/20 bg-[#111319] p-2 shadow-[0_20px_50px_rgba(0,0,0,0.6)] ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)]">
                     <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black/60">
                       {(nextEpDetails?.still_path || media.backdrop || media.poster) ? (
                         <img
@@ -4087,7 +4186,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     </div>
                     <div className="px-1 pt-2 pb-0.5">
                       <p className="text-[11px] font-semibold text-[#E27D12]">
-                        Season {nextEpInfo.season} • Episode {nextEpInfo.episode} (S{String(nextEpInfo.season).padStart(2, '0')}E{String(nextEpInfo.episode).padStart(2, '0')})
+                        Season {nextEpInfo.season} • Episode {nextEpInfo.episode}
                       </p>
                       <p className="mt-0.5 truncate text-xs font-bold text-white">
                         {getEpisodeTitle(nextEpInfo.file, nextEpInfo.season, nextEpInfo.episode)}
@@ -4107,7 +4206,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   toggleMute();
                 }}
                 className={`group text-white cursor-pointer ${showPortraitLayout ? 'p-1' : 'p-1.5'}`}
-                title={isMuted || volume === 0 ? 'Unmute' : 'Mute'}
+                title={isMuted || volume === 0 ? 'Unmute (M)' : 'Mute (M)'}
               >
                 {isMuted || volume === 0
                   ? <VolumeX className={`${showPortraitLayout ? 'w-4 h-4' : 'w-6 h-6'} transition-transform group-hover:scale-110 group-focus-visible:scale-110`} />
@@ -4162,7 +4261,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             {/* Playback Speed Selector */}
             <div
               className={`relative flex shrink-0 items-center justify-center text-white ${showSpeedPicker ? 'z-[60]' : 'z-20'}`}
-              title={`Playback speed: ${playbackSpeed}x`}
+              title={`Playback speed: ${playbackSpeed}x (-/+)`}
             >
               <button
                 type="button"
@@ -4210,7 +4309,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             {/* Subtitles Selector */}
             <div
               className={`relative flex shrink-0 items-center justify-center text-white ${showSubtitlePicker ? 'z-[60]' : 'z-20'}`}
-              title={subtitleError || 'Subtitle track'}
+              title={subtitleError || 'Subtitle track (V · Shift+V toggle)'}
             >
               <button
                 type="button"
@@ -4331,7 +4430,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   data-focus-zone="modal"
                   role="dialog"
                   aria-modal="true"
-                  className="absolute bottom-full right-0 z-50 mb-3 w-64 sm:w-72 max-w-[calc(100vw-1.5rem)] max-h-[min(19rem,calc(100dvh-9rem))] overflow-y-auto overscroll-contain space-y-2 rounded-xl border border-white/20 bg-[#111319]/55 p-3 text-white shadow-[0_20px_50px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)]"
+                  className="absolute bottom-full right-0 z-50 mb-3 w-64 sm:w-72 max-w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-9rem)] overflow-y-auto overscroll-contain space-y-2 rounded-xl border border-white/20 bg-[#111319]/55 p-3 text-white shadow-[0_20px_50px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)]"
                   aria-label="Subtitle appearance settings"
                   onClick={event => event.stopPropagation()}
                 >
@@ -4535,7 +4634,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             {/* Audio Track Selector */}
             <div
               className={`relative flex shrink-0 items-center justify-center text-white ${showAudioPicker ? 'z-[60]' : 'z-20'}`}
-              title={audioTrackSupport === false ? 'Audio track switching is not supported by this video runtime.' : 'Audio track'}
+              title={audioTrackSupport === false ? 'Audio track switching is not supported by this video runtime.' : 'Audio tracks (B)'}
             >
               <button
                 type="button"
@@ -4546,7 +4645,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 className={`group text-gray-300 hover:text-white cursor-pointer flex items-center justify-center ${
                   showPortraitLayout ? 'p-1' : 'p-2'
                 }`}
-                title="Audio tracks"
+                title={audioTrackSupport === false ? 'Audio track switching is not supported by this video runtime.' : 'Audio tracks (B)'}
               >
                 <AudioLines className={`${showPortraitLayout ? 'w-4 h-4' : 'w-5 h-5'} ${
                   audioTracks.length > 1 ? 'text-[#E27D12]' : selectedAudioTrackId ? 'text-white' : 'text-gray-400'
@@ -4611,6 +4710,49 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               >
                 <Crop className="w-5 h-5 transition-transform group-hover:scale-110 group-focus-visible:scale-110" />
               </button>
+            )}
+
+            {/* Keyboard Shortcuts */}
+            {!showPortraitLayout && (
+              <div className={`relative flex shrink-0 items-center ${showShortcuts ? 'z-[60]' : 'z-20'}`}>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    togglePlayerPanel('shortcuts');
+                  }}
+                  aria-label="Keyboard shortcuts"
+                  aria-expanded={showShortcuts}
+                  title="Keyboard shortcuts (Ctrl+/ or ?)"
+                  className={`group p-2 cursor-pointer transition-colors ${showShortcuts ? 'text-[#E27D12]' : 'text-gray-300 hover:text-white'}`}
+                >
+                  <Keyboard className="w-5 h-5 transition-transform group-hover:scale-110 group-focus-visible:scale-110" />
+                </button>
+
+                {showShortcuts && (
+                  <div
+                    ref={activePanelRef}
+                    data-focus-zone="modal"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Keyboard shortcuts"
+                    className="absolute bottom-full right-0 z-[60] mb-3 w-80 max-w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-9rem)] overflow-y-auto overscroll-contain space-y-3 rounded-xl border border-white/20 bg-[#111319]/55 p-3.5 text-white shadow-[0_20px_50px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)]"
+                    onClick={event => event.stopPropagation()}
+                  >
+                    <div className="flex items-center justify-between border-b border-white/15 pb-2">
+                      <h2 className="text-xs font-bold text-white">Keyboard Shortcuts</h2>
+                      <button
+                        type="button"
+                        onClick={() => setShowShortcuts(false)}
+                        className="text-[11px] font-semibold text-[#E27D12] hover:text-white transition-colors cursor-pointer"
+                      >
+                        Done
+                      </button>
+                    </div>
+                    {renderShortcutGroups(true)}
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Fullscreen Toggle */}
@@ -5004,6 +5146,22 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     ))
                   )}
                 </div>
+              </div>
+            )}
+
+            {showShortcuts && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+                  <h2 className="text-base font-bold text-white">Keyboard Shortcuts</h2>
+                  <button
+                    type="button"
+                    onClick={() => setShowShortcuts(false)}
+                    className="text-xs font-semibold text-[#E27D12] hover:text-white transition-colors cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
+                {renderShortcutGroups(false)}
               </div>
             )}
           </div>
