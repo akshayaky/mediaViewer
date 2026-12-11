@@ -15,6 +15,7 @@ import { syncEngine } from '../sync/syncEngine';
 import {
   classifyMediaSearchMatch,
   computeSingleFilterGhostCompletion,
+  findMatchedTagKeyword,
   getMatchScore,
   matchesMediaTextFilter,
   parseMediaTextFilter,
@@ -199,6 +200,7 @@ export function useLibrarySearch({ enabled, query }: UseLibrarySearchOptions): U
     const castSet = new Set<string>();
     const publisherSet = new Set<string>();
     const developerSet = new Set<string>();
+    const tagSet = new Set<string>();
 
     for (const item of media) {
       if (item.cast) {
@@ -208,12 +210,18 @@ export function useLibrarySearch({ enabled, query }: UseLibrarySearchOptions): U
       }
       if (item.publisher) publisherSet.add(item.publisher.trim());
       if (item.developer) developerSet.add(item.developer.trim());
+      if (item.keywords) {
+        for (const kw of item.keywords) {
+          if (kw) tagSet.add(kw.trim());
+        }
+      }
     }
 
     return {
       cast: Array.from(castSet),
       publisher: Array.from(publisherSet),
       developer: Array.from(developerSet),
+      tag: Array.from(tagSet),
     };
   }, [media]);
 
@@ -262,12 +270,14 @@ export function useLibrarySearch({ enabled, query }: UseLibrarySearchOptions): U
       if (!matchesMediaTextFilter(enriched, parsedQuery.filters)) continue;
 
       const state = dbService.deriveMediaState(item.id, itemHistories);
+      const matchedTagKeyword = findMatchedTagKeyword(item.keywords, parsedQuery.filters);
       if (!normalizedQuery) {
         matchingMedia.push({
           kind: 'media',
           media: item,
           score: 0,
           file: availableFile,
+          matchedKeyword: matchedTagKeyword,
           state,
           history: itemHistories,
         });
@@ -279,7 +289,7 @@ export function useLibrarySearch({ enabled, query }: UseLibrarySearchOptions): U
             media: item,
             score: match.score,
             file: availableFile,
-            matchedKeyword: match.matchedKeyword,
+            matchedKeyword: match.matchedKeyword ?? matchedTagKeyword,
             matchedPublisher: match.matchedPublisher,
             state,
             history: itemHistories,

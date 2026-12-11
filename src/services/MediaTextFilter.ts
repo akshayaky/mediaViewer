@@ -27,7 +27,8 @@ export type YearFilter =
   | { kind: 'runtime'; operator: NumericOperator; minimum: number; maximum?: number }
   | { kind: 'added'; operator: NumericOperator; minimum: number; maximum?: number }
   | { kind: 'watched'; operator: NumericOperator; minimum: number; maximum?: number }
-  | { kind: 'local'; value: 'available' | 'missing' | 'none' | 'remote' };
+  | { kind: 'local'; value: 'available' | 'missing' | 'none' | 'remote' }
+  | { kind: 'tag'; tag: string };
 
 export type MediaFilter = YearFilter;
 
@@ -160,6 +161,14 @@ export const SEARCH_FILTER_DEFINITIONS: SearchFilterDefinition[] = [
     examples: ['local:available', 'local:remote', 'local:missing', 'local:none'],
     options: ['available', 'remote', 'missing', 'none'],
     scopes: ['library']
+  },
+  {
+    key: 'tag',
+    syntax: 'tag:',
+    label: 'Tag',
+    description: 'Filter by tag or keyword',
+    examples: ['tag:time-travel', 'tag:"post-apocalyptic"'],
+    scopes: ['library']
   }
 ];
 
@@ -167,11 +176,15 @@ const TYPE_FILTERS: Record<string, MediaType[]> = {
   movie: ['Film'],
   film: ['Film'],
   show: ['TV Series'],
+  tvshow: ['TV Series'],
+  'tv-show': ['TV Series'],
   series: ['TV Series'],
   tv: ['TV Series'],
   tvseries: ['TV Series'],
+  'tv-series': ['TV Series'],
   game: ['VideoGame'],
   videogame: ['VideoGame'],
+  'video-game': ['VideoGame'],
   video: ['Film', 'TV Series']
 };
 
@@ -207,7 +220,9 @@ export const KNOWN_FILTER_PREFIXES = [
   'runtime',
   'added',
   'watched',
-  'local'
+  'local',
+  'tag',
+  'tags'
 ];
 
 export const LANGUAGE_CODE_TO_NAME: Record<string, string> = {
@@ -630,6 +645,11 @@ function parseFilterToken(token: string): YearFilter | null {
     return matched ? { kind: 'local', value: matched } : null;
   }
 
+  if (prefix === 'tag' || prefix === 'tags') {
+    const tagName = stripQuotes(rawValue).replace(/-/g, ' ').trim();
+    return tagName ? { kind: 'tag', tag: tagName } : null;
+  }
+
   return null;
 }
 
@@ -654,8 +674,8 @@ export function parseMediaTextFilter(text: string): ParsedMediaTextFilter {
       filters.push(filter);
       tokens.push({ text: token, status: 'valid' });
     } else {
-      // If token is a slash discovery trigger: e.g. "/" or "/gen", don't treat it as search query
-      if (/^\/[a-zA-Z0-9_-]*$/.test(token)) {
+      // If token is a slash discovery trigger: e.g. "/" or "/gen" or "/>2020", don't treat it as search query
+      if (/^\/[a-zA-Z0-9_<>-]*$/.test(token)) {
         tokens.push({ text: token, status: 'query' });
         continue;
       }
@@ -794,12 +814,38 @@ export function matchesMediaTextFilter(media: MediaFilterTarget, filters: YearFi
       return localStatus === filter.value;
     }
 
+    if (filter.kind === 'tag') {
+      const mediaTags = media.keywords || [];
+      const filterTag = normalizeForSearch(filter.tag);
+      return mediaTags.some(tag =>
+        normalizeForSearch(tag).includes(filterTag)
+      );
+    }
+
     return true;
   });
 }
 
+export function findMatchedTagKeyword(
+  keywords: string[] | undefined,
+  filters: YearFilter[]
+): string | undefined {
+  if (!keywords || keywords.length === 0) return undefined;
+  const tagFilters = filters.filter((f): f is Extract<YearFilter, { kind: 'tag' }> => f.kind === 'tag');
+  if (tagFilters.length === 0) return undefined;
+
+  for (const tf of tagFilters) {
+    const filterTag = normalizeForSearch(tf.tag);
+    const matched =
+      keywords.find(kw => normalizeForSearch(kw) === filterTag) ??
+      keywords.find(kw => normalizeForSearch(kw).includes(filterTag));
+    if (matched) return matched;
+  }
+  return undefined;
+}
+
 export interface SingleFilterGhostCompletion {
-  kind: 'cast' | 'publisher' | 'developer';
+  kind: 'cast' | 'publisher' | 'developer' | 'tag';
   partial: string;
   remainingText: string;
   completedToken: string;
@@ -812,12 +858,13 @@ export function computeSingleFilterGhostCompletion(
     cast: string[];
     publisher: string[];
     developer: string[];
+    tag?: string[];
   }
 ): SingleFilterGhostCompletion | null {
-  const match = /(?:^|\s)(cast|publisher|developer):([^\s"]*)$/i.exec(query);
+  const match = /(?:^|\s)(cast|publisher|developer|tag):([^\s"]*)$/i.exec(query);
   if (!match) return null;
 
-  const kind = match[1].toLowerCase() as 'cast' | 'publisher' | 'developer';
+  const kind = match[1].toLowerCase() as 'cast' | 'publisher' | 'developer' | 'tag';
   const partial = match[2];
   if (!partial) return null;
 
@@ -825,7 +872,7 @@ export function computeSingleFilterGhostCompletion(
   const seen = new Set<string>();
   const prefixMatches: string[] = [];
 
-  for (const rawName of candidatesByKind[kind]) {
+  for (const rawName of candidatesByKind[kind] || []) {
     const formatted = rawName.trim().replace(/\s+/g, '-');
     if (!formatted) continue;
     const lowerFormatted = formatted.toLocaleLowerCase();
@@ -850,4 +897,149 @@ export function computeSingleFilterGhostCompletion(
     completedToken: `${kind}:${matchedFormatted}`,
     tokenStartIndex
   };
+}
+
+export interface SlashFilterValueOption {
+  value: string;
+  label?: string;
+}
+
+export interface SlashFilterMatch {
+  definition: SearchFilterDefinition;
+  matchedOptions: string[];
+}
+
+const NUMERIC_FILTER_KEYS = new Set(['rating', 'year', 'runtime', 'added', 'watched']);
+
+function findMatchingOptionValues(
+  def: SearchFilterDefinition,
+  query: string,
+  valueOptionsByKey?: Record<string, SlashFilterValueOption[]>
+): string[] {
+  const baseOptions: SlashFilterValueOption[] =
+    valueOptionsByKey?.[def.key] ?? (def.options ?? []).map(v => ({ value: v }));
+  const rawOptions: SlashFilterValueOption[] =
+    def.key === 'type'
+      ? [
+          ...baseOptions,
+          ...Object.keys(TYPE_FILTERS)
+            .filter(alias => !baseOptions.some(opt => opt.value.toLowerCase() === alias))
+            .map(alias => ({ value: alias }))
+        ]
+      : baseOptions;
+
+  const exactMatches: string[] = [];
+  const startsWithMatches: string[] = [];
+  const includesMatches: string[] = [];
+  const seen = new Set<string>();
+
+  for (const opt of rawOptions) {
+    const valLower = opt.value.toLowerCase();
+    const labelLower = opt.label?.toLowerCase() ?? '';
+    if (valLower === query || labelLower === query) {
+      if (!seen.has(opt.value)) {
+        seen.add(opt.value);
+        exactMatches.push(opt.value);
+      }
+    } else if (valLower.startsWith(query) || labelLower.startsWith(query)) {
+      if (!seen.has(opt.value)) {
+        seen.add(opt.value);
+        startsWithMatches.push(opt.value);
+      }
+    } else if (valLower.includes(query) || labelLower.includes(query)) {
+      if (!seen.has(opt.value)) {
+        seen.add(opt.value);
+        includesMatches.push(opt.value);
+      }
+    }
+  }
+
+  return [...exactMatches, ...startsWithMatches, ...includesMatches];
+}
+
+function isNumericSlashQuery(q: string): boolean {
+  return (
+    /^\d+$/.test(q) ||
+    /^[<>]\d*(?:\.\d+)?$/.test(q) ||
+    /^\d+(?:\.\d+)?-\d*(?:\.\d+)?$/.test(q)
+  );
+}
+
+function isSingleDigitNumericQuery(q: string): boolean {
+  if (q === '>' || q === '<') return true;
+  const numbers = q.match(/\d+(?:\.\d+)?/g);
+  if (!numbers || numbers.length === 0) return false;
+  return numbers.every(num => num.split('.')[0].length === 1);
+}
+
+export function filterSlashSearchDefinitions(
+  definitions: SearchFilterDefinition[],
+  slashQuery: string,
+  valueOptionsByKey?: Record<string, SlashFilterValueOption[]>
+): SlashFilterMatch[] {
+  const q = slashQuery.trim().toLowerCase();
+
+  if (!q) {
+    return definitions.map(definition => ({
+      definition,
+      matchedOptions: (definition.options ?? []).slice(0, 6)
+    }));
+  }
+
+  if (isNumericSlashQuery(q)) {
+    const isSingleDigit = isSingleDigitNumericQuery(q);
+    const numericDefs = definitions.filter(
+      def => NUMERIC_FILTER_KEYS.has(def.key) && (isSingleDigit || def.key !== 'rating')
+    );
+
+    if (isSingleDigit) {
+      numericDefs.sort((a, b) => {
+        if (a.key === 'rating' && b.key !== 'rating') return -1;
+        if (b.key === 'rating' && a.key !== 'rating') return 1;
+        return 0;
+      });
+    }
+
+    return numericDefs.map(definition => {
+      const numericKind = definition.key as 'year' | 'rating' | 'runtime' | 'added' | 'watched';
+      const isDirectNumeric = parseNumericFilter(q, numericKind) !== null;
+      const matchingOpts = findMatchingOptionValues(definition, q, valueOptionsByKey);
+      if (isDirectNumeric) {
+        const merged = [q, ...matchingOpts.filter(opt => opt.toLowerCase() !== q)];
+        return {
+          definition,
+          matchedOptions: merged.slice(0, 6)
+        };
+      }
+      return {
+        definition,
+        matchedOptions:
+          matchingOpts.length > 0
+            ? matchingOpts.slice(0, 6)
+            : (definition.options ?? []).slice(0, 6)
+      };
+    });
+  }
+
+  const results: SlashFilterMatch[] = [];
+  for (const definition of definitions) {
+    const matchesDef =
+      definition.key.toLowerCase().startsWith(q) ||
+      definition.syntax.toLowerCase().startsWith(q) ||
+      definition.label.toLowerCase().split(' ').some(word => word.startsWith(q));
+
+    const matchingOpts = findMatchingOptionValues(definition, q, valueOptionsByKey);
+
+    if (matchesDef || matchingOpts.length > 0) {
+      results.push({
+        definition,
+        matchedOptions:
+          matchingOpts.length > 0
+            ? matchingOpts.slice(0, 6)
+            : (definition.options ?? []).slice(0, 6)
+      });
+    }
+  }
+
+  return results;
 }

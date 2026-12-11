@@ -44,6 +44,7 @@ describe('Universal Search Filters & Discovery', () => {
     expect(keys).toContain('added');
     expect(keys).toContain('watched');
     expect(keys).toContain('local');
+    expect(keys).toContain('tag');
 
     // External scope contains only supported external filters
     const externalDefs = SEARCH_FILTER_DEFINITIONS.filter(d => d.scopes.includes('external'));
@@ -52,7 +53,7 @@ describe('Universal Search Filters & Discovery', () => {
 
     // Library scope contains all filters
     const libraryDefs = SEARCH_FILTER_DEFINITIONS.filter(d => d.scopes.includes('library'));
-    expect(libraryDefs.length).toBe(13);
+    expect(libraryDefs.length).toBe(14);
   });
 
   it('filters available definitions when typing after slash', () => {

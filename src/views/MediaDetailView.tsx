@@ -3274,6 +3274,38 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           )}
         </section>
       </div>
+      {/* Tags Section */}
+      {currentMedia.keywords && currentMedia.keywords.length > 0 && (
+        <div
+          className="mdv-related mdv-sidebar-aware max-w-7xl mx-auto px-6 pb-12"
+          data-sidebar-aware
+          style={{ paddingLeft: isDesktopLayout ? undefined : '1rem' }}
+        >
+          <section className="mdv-card mdv-card--roomy">
+            <h2 className="mdv-card-title flex items-center space-x-2" {...companionHeadingProps('Tags')}>
+              <Tag className="mdv-icon-lg mdv-icon-accent" />
+              {renderCompanionHeadingText('Tags')}
+            </h2>
+            <div className="mdv-genres pt-2">
+              {currentMedia.keywords.map(tag => (
+                <button
+                  key={tag}
+                  type="button"
+                  data-tv-focusable="true"
+                  className="mdv-genre cursor-pointer transition-transform hover:scale-105 hover:brightness-125"
+                  title={`Filter by tag: ${tag}`}
+                  onClick={e => {
+                    e.stopPropagation();
+                    handleTriggerSearch(`tag:${tag.trim().replace(/\s+/g, '-')}`);
+                  }}
+                >
+                  {tag}
+                </button>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
       </>
       )}
 

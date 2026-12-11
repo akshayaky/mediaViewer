@@ -10,6 +10,7 @@ import React, {
   type CSSProperties
 } from 'react';
 import {
+  filterSlashSearchDefinitions,
   parseMediaTextFilter,
   SEARCH_FILTER_DEFINITIONS,
   SearchFilterDefinition
@@ -188,9 +189,9 @@ export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFi
       return SEARCH_FILTER_DEFINITIONS.filter(def => def.scopes.includes(scope));
     }, [customFilters, scope]);
 
-    // Check if the input ends with a slash command trigger: e.g. "/genre" or "/" or "title /"
+    // Check if the input ends with a slash command trigger: e.g. "/genre" or "/" or "title /" or "/>2020"
     const slashMatch = useMemo(() => {
-      const match = /(?:^|\s)\/([a-zA-Z0-9_-]*)$/.exec(value);
+      const match = /(?:^|\s)\/([a-zA-Z0-9_<>-]*)$/.exec(value);
       if (!match) return null;
       return {
         prefix: match[1].toLowerCase(),
@@ -220,18 +221,19 @@ export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFi
       };
     }, [value, availableFilters]);
 
-    // Filter definitions displayed in discovery dropdown
-    const filteredDefinitions = useMemo(() => {
-      if (!slashMatch) return availableFilters;
-      const q = slashMatch.prefix;
-      if (!q) return availableFilters;
-      return availableFilters.filter(
-        def =>
-          def.key.toLowerCase().startsWith(q) ||
-          def.syntax.toLowerCase().startsWith(q) ||
-          def.label.toLowerCase().split(' ').some(word => word.startsWith(q))
+    // Filter definitions and matched values displayed in discovery dropdown
+    const filteredSlashMatches = useMemo(() => {
+      return filterSlashSearchDefinitions(
+        availableFilters,
+        slashMatch?.prefix ?? '',
+        FILTER_VALUE_OPTIONS
       );
     }, [availableFilters, slashMatch]);
+
+    const filteredDefinitions = useMemo(
+      () => filteredSlashMatches.map(m => m.definition),
+      [filteredSlashMatches]
+    );
 
     // Options displayed in values dropdown
     const filteredValueOptions = useMemo(() => {
@@ -510,9 +512,17 @@ export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFi
           if (event.key === 'Enter' || event.key === 'Tab') {
             event.preventDefault();
             event.stopPropagation();
-            const selected = filteredDefinitions[activeDiscoveryIndex];
-            if (selected) {
-              insertFilter(selected.syntax);
+            const selectedMatch = filteredSlashMatches[activeDiscoveryIndex];
+            if (selectedMatch) {
+              const q = slashMatch?.prefix ?? '';
+              const firstOpt = selectedMatch.matchedOptions[0];
+              const directOption =
+                q &&
+                firstOpt &&
+                (selectedMatch.matchedOptions.length === 1 || firstOpt.toLowerCase() === q)
+                  ? firstOpt
+                  : undefined;
+              insertFilter(selectedMatch.definition.syntax, directOption);
             }
             return;
           }
@@ -555,7 +565,8 @@ export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFi
         activeValueIndex,
         insertValue,
         isDiscoveryOpen,
-        filteredDefinitions,
+        filteredSlashMatches,
+        slashMatch,
         activeDiscoveryIndex,
         insertFilter,
         ghostSuffix,
@@ -685,13 +696,13 @@ export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFi
               </div>
             )}
 
-            {filteredDefinitions.length === 0 ? (
+            {filteredSlashMatches.length === 0 ? (
               <div className="px-3 py-4 text-center text-xs text-gray-400">
                 No matching filters found for &quot;/{slashMatch?.prefix}&quot;
               </div>
             ) : (
               <div className="divide-y divide-white/5">
-                {filteredDefinitions.map((def, index) => {
+                {filteredSlashMatches.map(({ definition: def, matchedOptions }, index) => {
                   const isSelected = activeDiscoveryIndex === index;
                   return (
                     <div
@@ -718,10 +729,10 @@ export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFi
                       <p className="mt-1 text-[11px] text-gray-400">{def.description}</p>
 
                       {/* Quick Option Pills */}
-                      {def.options && def.options.length > 0 && (
+                      {matchedOptions.length > 0 && (
                         <div className="mt-1.5 flex flex-wrap items-center gap-1">
                           <span className="text-[10px] text-gray-500">Values:</span>
-                          {def.options.slice(0, 6).map(opt => (
+                          {matchedOptions.map(opt => (
                             <button
                               key={opt}
                               type="button"

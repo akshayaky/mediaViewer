@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { Media } from '../types/media';
-import { matchesMediaTextFilter, parseMediaTextFilter } from '../services/MediaTextFilter';
+import {
+  filterSlashSearchDefinitions,
+  findMatchedTagKeyword,
+  matchesMediaTextFilter,
+  parseMediaTextFilter,
+  SEARCH_FILTER_DEFINITIONS
+} from '../services/MediaTextFilter';
 
 const media = (type: Media['type'], release_year: number, language?: string): Media => ({
   id: `${type}-${release_year}`,
@@ -172,5 +178,111 @@ describe('advanced media text filters', () => {
     expect(matchesMediaTextFilter({ ...noFilesMedia, remote_available: true }, remoteFilters)).toBe(true);
     expect(matchesMediaTextFilter({ ...noFilesMedia, remote_available: false }, remoteFilters)).toBe(false);
     expect(matchesMediaTextFilter({ ...availableMedia, remote_available: false }, remoteFilters)).toBe(false);
+  });
+
+  it('supports tag filters matching media keywords', () => {
+    const sciFiFilm = {
+      ...media('Film', 2014),
+      keywords: ['time travel', 'space exploration', 'wormhole']
+    };
+    const dramaFilm = {
+      ...media('Film', 2014),
+      keywords: ['courtroom', 'biography']
+    };
+
+    const parsed = parseMediaTextFilter('tag:time-travel');
+    expect(parsed.filters).toEqual([{ kind: 'tag', tag: 'time travel' }]);
+    expect(parsed.tokens.map(t => [t.text, t.status])).toEqual([['tag:time-travel', 'valid']]);
+    expect(matchesMediaTextFilter(sciFiFilm, parsed.filters)).toBe(true);
+    expect(matchesMediaTextFilter(dramaFilm, parsed.filters)).toBe(false);
+
+    const quoted = parseMediaTextFilter('tags:"space exploration"');
+    expect(matchesMediaTextFilter(sciFiFilm, quoted.filters)).toBe(true);
+    expect(findMatchedTagKeyword(sciFiFilm.keywords, parsed.filters)).toBe('time travel');
+    expect(findMatchedTagKeyword(sciFiFilm.keywords, quoted.filters)).toBe('space exploration');
+  });
+
+  it('supports all type aliases in type: filter and slash discovery', () => {
+    expect(matchesMediaTextFilter(media('Film', 2020), parseMediaTextFilter('type:film').filters)).toBe(true);
+    expect(matchesMediaTextFilter(media('TV Series', 2020), parseMediaTextFilter('type:tvshow').filters)).toBe(true);
+    expect(matchesMediaTextFilter(media('TV Series', 2020), parseMediaTextFilter('type:series').filters)).toBe(true);
+    expect(matchesMediaTextFilter(media('VideoGame', 2020), parseMediaTextFilter('type:videogame').filters)).toBe(true);
+
+    const libraryDefs = SEARCH_FILTER_DEFINITIONS.filter(d => d.scopes.includes('library'));
+    const typeValueOptions = {
+      type: [
+        { value: 'movie', label: 'Movie' },
+        { value: 'show', label: 'TV Show' },
+        { value: 'game', label: 'Video Game' }
+      ]
+    };
+
+    for (const alias of ['film', 'game', 'videogame', 'tvshow', 'show', 'series']) {
+      const matches = filterSlashSearchDefinitions(libraryDefs, alias, typeValueOptions);
+      expect(matches[0].definition.key).toBe('type');
+      expect(matches[0].matchedOptions[0]).toBe(alias);
+    }
+  });
+
+  it('matches slash commands against filter values and numeric digit/comparison/range rules', () => {
+    const libraryDefs = SEARCH_FILTER_DEFINITIONS.filter(d => d.scopes.includes('library'));
+
+    const movieMatches = filterSlashSearchDefinitions(libraryDefs, 'movie');
+    expect(movieMatches.map(m => m.definition.key)).toEqual(['type']);
+    expect(movieMatches[0].matchedOptions).toEqual(['movie']);
+
+    const gameMatches = filterSlashSearchDefinitions(libraryDefs, 'game');
+    expect(gameMatches.map(m => m.definition.key)).toEqual(['type']);
+    expect(gameMatches[0].matchedOptions).toEqual(['game', 'videogame', 'video-game']);
+
+    const actionMatches = filterSlashSearchDefinitions(libraryDefs, 'action');
+    expect(actionMatches.map(m => m.definition.key)).toEqual(['genre']);
+    expect(actionMatches[0].matchedOptions).toEqual(['Action']);
+
+    const plannedMatches = filterSlashSearchDefinitions(libraryDefs, 'planned');
+    expect(plannedMatches.map(m => m.definition.key)).toEqual(['status']);
+    expect(plannedMatches[0].matchedOptions).toEqual(['planned']);
+
+    const singleDigitMatches = filterSlashSearchDefinitions(libraryDefs, '5');
+    expect(singleDigitMatches.map(m => m.definition.key)).toEqual([
+      'rating',
+      'year',
+      'runtime',
+      'added',
+      'watched'
+    ]);
+    expect(singleDigitMatches[0].matchedOptions).toEqual(['5']);
+
+    const multiDigitMatches = filterSlashSearchDefinitions(libraryDefs, '2024');
+    expect(multiDigitMatches.map(m => m.definition.key)).toEqual([
+      'year',
+      'runtime',
+      'added',
+      'watched'
+    ]);
+    expect(multiDigitMatches.some(m => m.definition.key === 'rating')).toBe(false);
+    expect(multiDigitMatches[0].matchedOptions[0]).toBe('2024');
+
+    const gtYearMatches = filterSlashSearchDefinitions(libraryDefs, '>2020');
+    expect(gtYearMatches.map(m => m.definition.key)).toEqual([
+      'year',
+      'runtime',
+      'added',
+      'watched'
+    ]);
+    expect(gtYearMatches[0].matchedOptions[0]).toBe('>2020');
+
+    const ltRatingMatches = filterSlashSearchDefinitions(libraryDefs, '<5');
+    expect(ltRatingMatches[0].definition.key).toBe('rating');
+    expect(ltRatingMatches[0].matchedOptions[0]).toBe('<5');
+
+    const rangeYearMatches = filterSlashSearchDefinitions(libraryDefs, '2010-2020');
+    expect(rangeYearMatches.map(m => m.definition.key)).toEqual([
+      'year',
+      'runtime',
+      'added',
+      'watched'
+    ]);
+    expect(rangeYearMatches[0].matchedOptions[0]).toBe('2010-2020');
   });
 });

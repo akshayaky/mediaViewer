@@ -10,6 +10,7 @@ import { createMkvAudioTrackExtractor, createMkvSubtitleExtractor, extractMkvAud
 import { useSkipDetection } from '../hooks/useSkipDetection';
 import { getNextEpisodePromptTime } from '../helper/nextEpisodePrompt';
 import { getValidOutroStart, isPlaybackCompleted } from '../helper/playbackCompletion';
+import { buildSeekbarSections, getSeekbarSectionAtTime } from '../helper/seekbarSections';
 import { useLogoLuminance } from '../helper/useDominantColour';
 import {
   SUBTITLE_DELAY_MIN,
@@ -845,6 +846,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     onSeek: handleSkipSeek,
     showNotice: showPlaybackNotice
   });
+
+  const seekbarSections = useMemo(
+    () => buildSeekbarSections(skipSegments, duration),
+    [skipSegments, duration]
+  );
+
+  const hoveredSection = useMemo(
+    () => (hoverSeekState ? getSeekbarSectionAtTime(seekbarSections, hoverSeekState.time) : null),
+    [hoverSeekState, seekbarSections]
+  );
+
+  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
 
   useEffect(() => () => {
     if (playbackNoticeTimerRef.current) clearTimeout(playbackNoticeTimerRef.current);
@@ -4063,55 +4076,105 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     <span className="text-xs font-medium">Preview unavailable</span>
                   </div>
                 )}
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-2.5 pb-1.5 pt-5 text-center font-mono text-xs font-bold tracking-wide text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
-                  {formatTime(hoverSeekState.time)}
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent px-2.5 pb-1.5 pt-6 text-center drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+                  {hoveredSection?.label && (
+                    <div className="mb-0.5 text-[11px] font-semibold uppercase tracking-wider text-[#E27D12]">
+                      {hoveredSection.label}
+                    </div>
+                  )}
+                  <div className="font-mono text-xs font-bold tracking-wide text-white">
+                    {formatTime(hoverSeekState.time)}
+                  </div>
                 </div>
               </div>
             </div>
           )}
 
-          <input
-            ref={seekInputRef}
-            data-player-slider="true"
-            data-tv-no-horizontal="true"
-            type="range"
-            onClick={(e) => {
-              if (isTvMode && e.detail === 0) {
+          <div className="relative flex w-full items-center">
+            {seekbarSections.length > 0 && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 flex h-1.5 group-hover:h-2.5 items-center gap-[2px] transition-all"
+              >
+                {seekbarSections.map((section) => {
+                  const sectionDuration = Math.max(0.001, section.end - section.start);
+                  const playedFraction = Math.min(1, Math.max(0, (currentTime - section.start) / sectionDuration));
+                  const isHoveredSection = hoveredSection?.id === section.id;
+                  const unplayedColor =
+                    section.type === 'intro'
+                      ? 'rgba(226, 125, 18, 0.38)'
+                      : section.type === 'recap'
+                        ? 'rgba(56, 189, 248, 0.38)'
+                        : section.type === 'outro'
+                          ? 'rgba(168, 85, 247, 0.38)'
+                          : 'rgba(255, 255, 255, 0.3)';
+
+                  return (
+                    <div
+                      key={section.id}
+                      style={{
+                        flexGrow: section.end - section.start,
+                        flexBasis: 0,
+                        minWidth: section.type !== 'content' ? '3px' : undefined,
+                        background: `linear-gradient(to right, #E27D12 0%, #E27D12 ${playedFraction * 100}%, ${unplayedColor} ${playedFraction * 100}%, ${unplayedColor} 100%)`
+                      }}
+                      className={`h-full rounded-full transition-transform duration-150 ${
+                        isHoveredSection ? 'scale-y-[1.45]' : ''
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            )}
+
+            <input
+              ref={seekInputRef}
+              data-player-slider="true"
+              data-tv-no-horizontal="true"
+              type="range"
+              onClick={(e) => {
+                if (isTvMode && e.detail === 0) {
+                  e.stopPropagation();
+                  revealControls();
+                  togglePlay();
+                }
+              }}
+              min={0}
+              max={duration || 100}
+              value={currentTime}
+              onPointerDown={(e) => {
                 e.stopPropagation();
-                revealControls();
-                togglePlay();
+                if (isAnyPanelOpen) closeAllPanels();
+                handleSliderPointerDown(e.currentTarget, true);
+                if (!showPortraitLayout) {
+                  updateHoverSeekPreview(e.clientX, e.currentTarget.getBoundingClientRect());
+                }
+              }}
+              onPointerUp={(e) => {
+                blurPlayerSlider(e.currentTarget, true);
+              }}
+              onMouseUp={(e) => {
+                blurPlayerSlider(e.currentTarget, true);
+              }}
+              onTouchEnd={(e) => {
+                blurPlayerSlider(e.currentTarget, true);
+              }}
+              onChange={(e) => {
+                if (isAnyPanelOpen) closeAllPanels();
+                handleSeek(e);
+              }}
+              style={
+                seekbarSections.length > 0
+                  ? { background: 'transparent' }
+                  : {
+                      background: `linear-gradient(to right, #E27D12 0%, #E27D12 ${progressPercent}%, rgba(255, 255, 255, 0.3) ${progressPercent}%, rgba(255, 255, 255, 0.3) 100%)`
+                    }
               }
-            }}
-            min={0}
-            max={duration || 100}
-            value={currentTime}
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              if (isAnyPanelOpen) closeAllPanels();
-              handleSliderPointerDown(e.currentTarget, true);
-              if (!showPortraitLayout) {
-                updateHoverSeekPreview(e.clientX, e.currentTarget.getBoundingClientRect());
-              }
-            }}
-            onPointerUp={(e) => {
-              blurPlayerSlider(e.currentTarget, true);
-            }}
-            onMouseUp={(e) => {
-              blurPlayerSlider(e.currentTarget, true);
-            }}
-            onTouchEnd={(e) => {
-              blurPlayerSlider(e.currentTarget, true);
-            }}
-            onChange={(e) => {
-              if (isAnyPanelOpen) closeAllPanels();
-              handleSeek(e);
-            }}
-            style={{
-                  background: `linear-gradient(to right, #E27D12  0%, #E27D12  ${(currentTime/ duration) * 100 }%, 
-                  rgba(255, 255, 255, 0.3) ${((currentTime/ duration)* 100)}%, rgba(255, 255, 255, 0.3) 100%)`
-                }}
-            className="w-full h-1.5 bg-white/20 hover:h-2.5 rounded-lg appearance-none cursor-pointer accent-[#E27D12] transition-all"
-          />
+              className={`relative z-10 w-full h-1.5 group-hover:h-2.5 rounded-lg appearance-none cursor-pointer accent-[#E27D12] transition-all ${
+                seekbarSections.length > 0 ? 'bg-transparent' : 'bg-white/20'
+              }`}
+            />
+          </div>
         </div>
 
         {/* Controls Row */}
