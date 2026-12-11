@@ -1,7 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import {
-  SUBTITLE_DELAY_MAX,
-  SUBTITLE_DELAY_MIN,
   applyDelayToTextTrack,
   clampSubtitleDelay,
   formatSubtitleDelay,
@@ -20,14 +18,16 @@ function createMockTrack(cues: Array<{ startTime: number; endTime: number; text:
 }
 
 describe('subtitleDelay helpers', () => {
-  it('clamps and rounds subtitle delay values including negative values', () => {
+  it('normalizes and rounds subtitle delay values without a 30s limit', () => {
     expect(clampSubtitleDelay(0)).toBe(0);
     expect(clampSubtitleDelay(-0)).toBe(0);
     expect(clampSubtitleDelay(0.1 + 0.2)).toBe(0.3);
     expect(clampSubtitleDelay(-0.1 - 0.2)).toBe(-0.3);
-    expect(clampSubtitleDelay(99)).toBe(SUBTITLE_DELAY_MAX);
-    expect(clampSubtitleDelay(-99)).toBe(SUBTITLE_DELAY_MIN);
+    expect(clampSubtitleDelay(99)).toBe(99);
+    expect(clampSubtitleDelay(-99)).toBe(-99);
+    expect(clampSubtitleDelay(120.44)).toBe(120.4);
     expect(clampSubtitleDelay(Number.NaN)).toBe(0);
+    expect(clampSubtitleDelay(Number.POSITIVE_INFINITY)).toBe(0);
   });
 
   it('formats positive, negative, and zero subtitle delays', () => {
@@ -35,6 +35,8 @@ describe('subtitleDelay helpers', () => {
     expect(formatSubtitleDelay(-0)).toBe('0.0s');
     expect(formatSubtitleDelay(0.5)).toBe('+0.5s');
     expect(formatSubtitleDelay(-1.5)).toBe('-1.5s');
+    expect(formatSubtitleDelay(99)).toBe('+99.0s');
+    expect(formatSubtitleDelay(-99)).toBe('-99.0s');
   });
 
   it('shifts TextTrack cues positively and negatively without losing original timings', () => {

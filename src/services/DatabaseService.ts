@@ -347,6 +347,7 @@ export class DatabaseService {
     await this.addColumnIfNotExists('local_file', 'preferred_subtitle_id', 'TEXT');
     await this.addColumnIfNotExists('local_file', 'preferred_audio_track_id', 'TEXT');
     await this.addColumnIfNotExists('local_file', 'preferred_subtitle_style', 'TEXT');
+    await this.addColumnIfNotExists('local_file', 'preferred_subtitle_delay', 'REAL');
     await this.addColumnIfNotExists('local_file', 'availability', 'TEXT');
     await this.addColumnIfNotExists('local_file', 'size_verified', 'INTEGER');
     await this.addColumnIfNotExists('local_file', 'fingerprint', 'TEXT');
@@ -1342,10 +1343,11 @@ export class DatabaseService {
     subtitleId?: string;
     audioTrackId?: string;
     subtitleStyle?: SubtitleStyleSettings;
+    subtitleDelay?: number;
   }> {
     if (!this.db || !localFileId) return {};
     const rows = await this.db.select<Record<string, any>[]>(
-      'SELECT preferred_subtitle_id, preferred_audio_track_id, preferred_subtitle_style FROM local_file WHERE id = ?',
+      'SELECT preferred_subtitle_id, preferred_audio_track_id, preferred_subtitle_style, preferred_subtitle_delay FROM local_file WHERE id = ?',
       [localFileId]
     );
     const row = rows[0];
@@ -1358,10 +1360,17 @@ export class DatabaseService {
         parsedStyle = undefined;
       }
     }
+    const rawDelay = row.preferred_subtitle_delay;
+    const parsedDelay = typeof rawDelay === 'number' && Number.isFinite(rawDelay)
+      ? rawDelay
+      : typeof rawDelay === 'string' && rawDelay.trim() !== '' && Number.isFinite(Number(rawDelay))
+        ? Number(rawDelay)
+        : undefined;
     return {
       subtitleId: typeof row.preferred_subtitle_id === 'string' ? row.preferred_subtitle_id : undefined,
       audioTrackId: typeof row.preferred_audio_track_id === 'string' ? row.preferred_audio_track_id : undefined,
-      subtitleStyle: parsedStyle
+      subtitleStyle: parsedStyle,
+      subtitleDelay: parsedDelay
     };
   }
 
@@ -1371,6 +1380,7 @@ export class DatabaseService {
       subtitleId?: string;
       audioTrackId?: string;
       subtitleStyle?: SubtitleStyleSettings;
+      subtitleDelay?: number;
     }
   ): Promise<void> {
     if (!this.db || !localFileId) return;
@@ -1388,6 +1398,10 @@ export class DatabaseService {
     if (prefs.subtitleStyle !== undefined) {
       setClauses.push('preferred_subtitle_style = ?');
       params.push(JSON.stringify(prefs.subtitleStyle));
+    }
+    if (prefs.subtitleDelay !== undefined && Number.isFinite(prefs.subtitleDelay)) {
+      setClauses.push('preferred_subtitle_delay = ?');
+      params.push(prefs.subtitleDelay);
     }
 
     if (setClauses.length === 0) return;

@@ -617,7 +617,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     subtitleId?: string;
     audioTrackId?: string;
     subtitleStyle?: SubtitleStyleSettings;
+    subtitleDelay?: number;
   }>({});
+  const applySubtitleDelayToActiveTrackRef = useRef<(delay: number, targetSelectedId?: string) => void>(() => {});
   const subtitleStyleRef = useRef<SubtitleStyleSettings>(subtitleStyle);
   subtitleStyleRef.current = subtitleStyle;
   const [audioTrackSupport, setAudioTrackSupport] = useState<boolean | null>(null);
@@ -1270,6 +1272,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       }
       setFillSettingsLoaded(true);
       setSubtitleStyle(normalizeSubtitleStyle(filePrefs.subtitleStyle ?? s.player_subtitle_style));
+      const loadedDelay = typeof filePrefs.subtitleDelay === 'number' && Number.isFinite(filePrefs.subtitleDelay)
+        ? clampSubtitleDelay(filePrefs.subtitleDelay)
+        : 0;
+      setSubtitleDelay(loadedDelay);
+      subtitleDelayRef.current = loadedDelay;
+      applySubtitleDelayToActiveTrackRef.current(loadedDelay);
       setSubtitleStyleLoaded(true);
       setAudioSettingsLoaded(true);
     }).catch(error => {
@@ -1713,6 +1721,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 void nativePlayerService.setProperty('panscan', (!showPortraitLayoutRef.current && fillVideoToScreenRef.current) ? '1.0' : '0.0');
                 void nativePlayerService.setProperty('sub-use-margins', 'no');
                 void nativePlayerService.setProperty('sub-pos', getNativeSubPos(subtitleVerticalPosRef.current, showControlsRef.current));
+                void nativePlayerService.setProperty('sub-delay', subtitleDelayRef.current.toFixed(1));
                 void nativePlayerService.setVolume(volumeRef.current * 100);
                 void nativePlayerService.setMute(isMutedRef.current || volumeRef.current === 0);
               } catch (loadErr) {
@@ -1910,16 +1919,21 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     const currentTime = videoRef.current?.currentTime ?? 0;
     setActiveSubtitleText(getActiveSubtitleTextAtTime(activeTrack, currentTime));
   }, [embeddedSubtitleTracks, selectedSubtitleId, useNativePlayer]);
+  applySubtitleDelayToActiveTrackRef.current = applySubtitleDelayToActiveTrack;
 
   const handleSubtitleDelayChange = useCallback((nextDelay: number, showNotice = false) => {
     const clamped = clampSubtitleDelay(nextDelay);
     setSubtitleDelay(clamped);
     subtitleDelayRef.current = clamped;
     applySubtitleDelayToActiveTrack(clamped);
+    savedFilePrefsRef.current = { ...savedFilePrefsRef.current, subtitleDelay: clamped };
+    void dbService.saveLocalFilePlaybackPreferences(activeFile.id, { subtitleDelay: clamped }).catch(err => {
+      console.error('Failed to save file subtitle delay:', err);
+    });
     if (showNotice) {
       showPlaybackNotice(`Subtitle delay: ${formatSubtitleDelay(clamped)}`);
     }
-  }, [applySubtitleDelayToActiveTrack, showPlaybackNotice]);
+  }, [activeFile.id, applySubtitleDelayToActiveTrack, showPlaybackNotice]);
 
   const adjustSubtitleDelay = useCallback((delta: number) => {
     handleSubtitleDelayChange(subtitleDelayRef.current + delta, true);
@@ -4495,8 +4509,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                       </button>
                       <input
                         type="range"
-                        min={SUBTITLE_DELAY_MIN}
-                        max={SUBTITLE_DELAY_MAX}
+                        min={Math.min(SUBTITLE_DELAY_MIN, subtitleDelay)}
+                        max={Math.max(SUBTITLE_DELAY_MAX, subtitleDelay)}
                         step={0.1}
                         value={subtitleDelay}
                         onChange={event => handleSubtitleDelayChange(Number(event.target.value))}
@@ -4926,8 +4940,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                       </button>
                       <input
                         type="range"
-                        min={SUBTITLE_DELAY_MIN}
-                        max={SUBTITLE_DELAY_MAX}
+                        min={Math.min(SUBTITLE_DELAY_MIN, subtitleDelay)}
+                        max={Math.max(SUBTITLE_DELAY_MAX, subtitleDelay)}
                         step={0.1}
                         value={subtitleDelay}
                         onChange={event => handleSubtitleDelayChange(Number(event.target.value))}

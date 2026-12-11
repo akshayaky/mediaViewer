@@ -1,3 +1,4 @@
+/** Default slider bounds in seconds; actual delay is unbounded. */
 export const SUBTITLE_DELAY_MIN = -30;
 export const SUBTITLE_DELAY_MAX = 30;
 export const SUBTITLE_DELAY_STEP = 0.5;
@@ -8,11 +9,10 @@ export interface CueTiming {
   endTime: number;
 }
 
-/** Clamps subtitle delay in seconds to [-30, 30] and rounds to 0.1s precision. */
+/** Normalizes subtitle delay in seconds to 0.1s precision without clamping. */
 export function clampSubtitleDelay(delaySeconds: number): number {
   if (!Number.isFinite(delaySeconds)) return 0;
-  const clamped = Math.min(SUBTITLE_DELAY_MAX, Math.max(SUBTITLE_DELAY_MIN, delaySeconds));
-  const rounded = Math.round(clamped * 10) / 10;
+  const rounded = Math.round(delaySeconds * 10) / 10;
   return rounded === 0 ? 0 : rounded;
 }
 

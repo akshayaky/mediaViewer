@@ -57,7 +57,7 @@ describe('Local file recovery', () => {
       duration_seconds: 3400, updated_at: timestamp, is_completed: false,
     });
     await dbService.saveCustomSubtitleForFile(original.id, 'C:\\Subtitles\\Fixture.srt');
-    await dbService.saveLocalFilePlaybackPreferences(original.id, { subtitleId: 'english' });
+    await dbService.saveLocalFilePlaybackPreferences(original.id, { subtitleId: 'english', subtitleDelay: -42.5 });
 
     const result = await scanner.scanPaths([newPath, newPath], 'Film');
     expect(result).toMatchObject({ relinkedCount: 1, totalScanned: 1, unmatchedCount: 0, ambiguousMatches: [] });
@@ -69,7 +69,7 @@ describe('Local file recovery', () => {
     expect(await dbService.getHistoryForMedia(film.id)).toEqual([expect.objectContaining({ id: 'history' })]);
     expect(await dbService.getPlaybackProgress(film.id, 0, 0)).toMatchObject({ position_seconds: 150 });
     expect(await dbService.getCustomSubtitlesForFile(original.id)).toEqual(['C:\\Subtitles\\Fixture.srt']);
-    expect(await dbService.getLocalFilePlaybackPreferences(original.id)).toMatchObject({ subtitleId: 'english' });
+    expect(await dbService.getLocalFilePlaybackPreferences(original.id)).toMatchObject({ subtitleId: 'english', subtitleDelay: -42.5 });
 
     const retry = await scanner.scanPaths([newPath], 'Film');
     expect(retry).toMatchObject({ alreadyLinkedCount: 1, relinkedCount: 0, newMediaCount: 0 });
