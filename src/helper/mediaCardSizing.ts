@@ -37,3 +37,17 @@ export function getPortraitGridColumnCount(
     Math.max(columnsForMaximum, Math.round((containerWidth + gap) / (preferred + gap)))
   );
 }
+
+export function getLandscapeGridColumnCount(
+  containerWidth: number,
+  gap: number,
+  viewportWidth: number,
+  isTvMode = false
+): number {
+  if (containerWidth <= 0) return isTvMode ? 3 : 2;
+  const minimum = isTvMode ? 280 : 220;
+  const maximum = isTvMode ? 420 : 400;
+  const preferred = Math.min(maximum, Math.max(minimum, viewportWidth * (isTvMode ? 0.24 : 0.18)));
+  const cardBasis = isTvMode ? preferred : Math.min(containerWidth * 0.5 - 10, preferred);
+  return Math.max(1, Math.floor((containerWidth + gap) / (cardBasis + gap)));
+}

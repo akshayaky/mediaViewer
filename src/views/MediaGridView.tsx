@@ -12,7 +12,7 @@ import { useSidebarPadding } from '../hooks/useSidebarPadding';
 import { getLastWatchedEpisodeArtwork } from '../helper/episodeProgress';
 import { classifyMediaSearchMatch, matchesMediaTextFilter, MediaSearchMatch, parseMediaTextFilter, resolveCompanyLogo } from '../services/MediaTextFilter';
 import { HighlightedFilterInput } from '../components/HighlightedFilterInput';
-import { getMediaCardMaxWidth, getMediaCardWidth, getPortraitGridColumnCount } from '../helper/mediaCardSizing';
+import { getLandscapeGridColumnCount, getMediaCardMaxWidth, getMediaCardWidth, getPortraitGridColumnCount } from '../helper/mediaCardSizing';
 import { useIsVirtualKeyboardOpen, useMobileBackHandler } from '../helper/mobileBackStack';
 import { useTvMode } from '../tv/TvModeContext';
 import { useTvBackHandler } from '../tv/useTvNavigation';
@@ -786,18 +786,20 @@ useEffect(() => {
       }
     });
 
-    return Array.from(groups.entries())
-      .sort(([, a], [, b]) => {
-       const comparison = compareValues(a.value, b.value);
-       return (gridPreferences.groupDescending ? -1 : 1) * comparison;
-      })
-      .map(([key, group]): MediaGridGroup => ({
-        key,
-        label: group.label,
-        logoUrl: gridPreferences.groupBy === 'publisher' ? getPublisherLogo(group.label, group.items) : undefined,
-        isPublisherHeader: gridPreferences.groupBy === 'publisher' && Boolean(group.value),
-        items: group.items
-      }));
+    const entries = Array.from(groups.entries());
+    if (!parsedTextFilter.query) {
+      entries.sort(([, a], [, b]) => {
+        const comparison = compareValues(a.value, b.value);
+        return (gridPreferences.groupDescending ? -1 : 1) * comparison;
+      });
+    }
+    return entries.map(([key, group]): MediaGridGroup => ({
+      key,
+      label: group.label,
+      logoUrl: gridPreferences.groupBy === 'publisher' ? getPublisherLogo(group.label, group.items) : undefined,
+      isPublisherHeader: gridPreferences.groupBy === 'publisher' && Boolean(group.value),
+      items: group.items
+    }));
   })();
 
   const cardOrientation = typeFilter ? orientationByType[typeFilter] || 'portrait' : 'portrait';
@@ -809,10 +811,17 @@ useEffect(() => {
     : typeof window !== 'undefined' && window.innerWidth >= 640
       ? 16
       : 8;
+  const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 0;
   const portraitGridColumnCount = getPortraitGridColumnCount(
     mediaGridWidth,
     rowGap,
-    typeof window !== 'undefined' ? window.innerWidth : 0,
+    viewportWidth,
+    isTvMode
+  );
+  const landscapeGridColumnCount = getLandscapeGridColumnCount(
+    mediaGridWidth,
+    rowGap,
+    viewportWidth,
     isTvMode
   );
   const isGroupedScroll = gridPreferences.groupBy !== 'none' && gridPreferences.groupLayout === 'scroll';
@@ -850,7 +859,10 @@ useEffect(() => {
         </HorizontalDragScroll>
       );
     }
-    const useCenteredPortraitFlex = !useLandscapeCards && isUngrouped;
+    const columnCount = useLandscapeCards ? landscapeGridColumnCount : portraitGridColumnCount;
+    const hasMultipleRows = group.items.length > columnCount;
+    const shouldCenterGrid = isUngrouped && hasMultipleRows;
+    const useCenteredPortraitFlex = !useLandscapeCards && shouldCenterGrid;
     const portraitFlexWidth = `calc((100% - ${(portraitGridColumnCount - 1) * rowGap}px) / ${portraitGridColumnCount})`;
     const cards = group.items.map(media => (
       <div
@@ -888,7 +900,7 @@ useEffect(() => {
       <div
         className={`mt-2 gap-2 sm:gap-4 md:gap-5 ${
           useLandscapeCards
-            ? `flex flex-wrap ${isUngrouped ? 'justify-center' : 'justify-start'}`
+            ? `flex flex-wrap ${shouldCenterGrid ? 'justify-center' : 'justify-start'}`
             : useCenteredPortraitFlex
               ? 'flex flex-wrap justify-center'
               : 'grid'
