@@ -438,7 +438,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   return (
     <div
-      className="min-h-full space-y-6 mx-auto"
+      className="min-h-full space-y-6 mx-auto overflow-x-clip"
     style={{
       backgroundImage: 'radial-gradient(ellipse 85% 48% at 50% 0%, rgba(var(--hero-accent-rgb), 0.11), transparent 78%)'
     }}>

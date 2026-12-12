@@ -1,8 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useLayoutEffect, useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { LocalFile, LocalFileStatus, Media, MediaState, SelectMediaOptions } from '../types/media';
 import { Film, Tv, Gamepad2, Play, RefreshCw, PauseCircle, FolderX } from 'lucide-react';
 import { artworkCacheProvider } from '../providers/ArtworkCacheProvider';
 import { dbService } from '../services/DatabaseService';
+import { useHorizontalDragScrollGlow } from './HorizontalDragScroll';
 import { useTvMode } from '../tv/TvModeContext';
 import { getGenreTitleFontFamily } from '../helper/genreTitleFont';
 import { localFileStatusLabel } from '../services/LocalFileAccess';
@@ -187,6 +189,29 @@ export const MediaCard = React.memo<MediaCardProps>(({
   };
 
   const isFinePointer = typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches;
+  const glowContext = useHorizontalDragScrollGlow();
+  const [portalGlowBounds, setPortalGlowBounds] = useState<{
+    contentLeft: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!(isHovered || isFocused) || !cardImageUrl || !glowContext?.glowLayerEl || !glowContext.scrollEl || !cardRef.current) {
+      setPortalGlowBounds(null);
+      return;
+    }
+    const cardRect = cardRef.current.getBoundingClientRect();
+    const layerRect = glowContext.glowLayerEl.getBoundingClientRect();
+    const scrollLeft = glowContext.scrollEl.scrollLeft;
+    setPortalGlowBounds({
+      contentLeft: cardRect.left - layerRect.left + scrollLeft,
+      top: cardRect.top - layerRect.top,
+      width: cardRect.width,
+      height: cardRect.height,
+    });
+  }, [isHovered, isFocused, cardImageUrl, glowContext]);
 
   const handleActivateCard = (el: HTMLDivElement) => {
     const rect = el.getBoundingClientRect();
@@ -233,13 +258,35 @@ export const MediaCard = React.memo<MediaCardProps>(({
     >
       {/* Backlight Glow Effect */}
       {(isHovered || isFocused) && cardImageUrl && (
-        <div className="mdv-card-glow absolute -inset-4 blur-3xl pointer-events-none z-0">
-          <img
-            src={cardImageUrl}
-            alt=""
-            className="w-full h-full object-cover saturate-200"
-          />
-        </div>
+        glowContext?.glowLayerEl ? (
+          portalGlowBounds ? createPortal(
+            <div
+              className="mdv-card-glow absolute blur-3xl pointer-events-none z-0"
+              style={{
+                left: portalGlowBounds.contentLeft - 16,
+                top: portalGlowBounds.top - 16,
+                width: portalGlowBounds.width + 32,
+                height: portalGlowBounds.height + 32,
+                transform: 'translateX(calc(var(--mdv-scroll-left, 0px) * -1))',
+              }}
+            >
+              <img
+                src={cardImageUrl}
+                alt=""
+                className="w-full h-full object-cover saturate-200"
+              />
+            </div>,
+            glowContext.glowLayerEl
+          ) : null
+        ) : (
+          <div className="mdv-card-glow absolute -inset-4 blur-3xl pointer-events-none z-0">
+            <img
+              src={cardImageUrl}
+              alt=""
+              className="w-full h-full object-cover saturate-200"
+            />
+          </div>
+        )
       )}
 
       {/* Main Card Content */}

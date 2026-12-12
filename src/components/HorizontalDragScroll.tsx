@@ -1,4 +1,13 @@
-import React, { PointerEvent, ReactNode, useRef } from 'react';
+import React, { createContext, PointerEvent, ReactNode, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
+
+export interface HorizontalDragScrollGlowContextValue {
+  glowLayerEl: HTMLDivElement | null;
+  scrollEl: HTMLDivElement | null;
+}
+
+const HorizontalDragScrollGlowContext = createContext<HorizontalDragScrollGlowContextValue | null>(null);
+
+export const useHorizontalDragScrollGlow = () => useContext(HorizontalDragScrollGlowContext);
 
 /**
  * Easily tunable momentum / inertia settings for horizontal drag scrolling.
@@ -36,6 +45,10 @@ interface DragState {
 
 export const HorizontalDragScroll = React.forwardRef<HTMLDivElement, HorizontalDragScrollProps>(
   ({ children, className = '', style, onScroll, dataFocusZone }, forwardedRef) => {
+    const scrollElRef = useRef<HTMLDivElement | null>(null);
+    const glowLayerRef = useRef<HTMLDivElement | null>(null);
+    const [glowLayerEl, setGlowLayerEl] = useState<HTMLDivElement | null>(null);
+    const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
     const dragStateRef = useRef<DragState | null>(null);
     const suppressClickRef = useRef(false);
     const clearSuppressedClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -184,21 +197,63 @@ export const HorizontalDragScroll = React.forwardRef<HTMLDivElement, HorizontalD
       }
     };
 
+    const setCombinedScrollRef = useCallback((node: HTMLDivElement | null) => {
+      scrollElRef.current = node;
+      setScrollEl(node);
+      if (typeof forwardedRef === 'function') {
+        forwardedRef(node);
+      } else if (forwardedRef) {
+        forwardedRef.current = node;
+      }
+    }, [forwardedRef]);
+
+    const setGlowLayerRef = useCallback((node: HTMLDivElement | null) => {
+      glowLayerRef.current = node;
+      setGlowLayerEl(node);
+    }, []);
+
+    useLayoutEffect(() => {
+      if (glowLayerRef.current && scrollElRef.current) {
+        glowLayerRef.current.style.setProperty('--mdv-scroll-left', `${scrollElRef.current.scrollLeft}px`);
+      }
+    }, [glowLayerEl, scrollEl]);
+
+    const handleScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
+      if (glowLayerRef.current) {
+        glowLayerRef.current.style.setProperty('--mdv-scroll-left', `${event.currentTarget.scrollLeft}px`);
+      }
+      onScroll?.(event);
+    }, [onScroll]);
+
+    const glowContextValue = useMemo<HorizontalDragScrollGlowContextValue>(
+      () => ({ glowLayerEl, scrollEl }),
+      [glowLayerEl, scrollEl]
+    );
+
     return (
-      <div
-        ref={forwardedRef}
-        data-focus-zone={dataFocusZone}
-        data-swipe-boundary="rail"
-        className={`cursor-grab select-none overflow-y-hidden ${className}`}
-        style={{ touchAction: 'pan-y', ...style }}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={event => handlePointerUp(event, true)}
-        onClickCapture={handleClickCapture}
-        onScroll={onScroll}
-      >
-        {children}
+      <div className="relative">
+        <div
+          ref={setGlowLayerRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0"
+        />
+        <div
+          ref={setCombinedScrollRef}
+          data-focus-zone={dataFocusZone}
+          data-swipe-boundary="rail"
+          className={`relative z-10 cursor-grab select-none overflow-y-hidden ${className}`}
+          style={{ touchAction: 'pan-y', ...style }}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={event => handlePointerUp(event, true)}
+          onClickCapture={handleClickCapture}
+          onScroll={handleScroll}
+        >
+          <HorizontalDragScrollGlowContext.Provider value={glowContextValue}>
+            {children}
+          </HorizontalDragScrollGlowContext.Provider>
+        </div>
       </div>
     );
   }

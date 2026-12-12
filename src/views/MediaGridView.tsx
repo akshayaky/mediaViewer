@@ -1008,7 +1008,7 @@ useEffect(() => {
   return (
     <div
       data-focus-zone="grid"
-      className="p-4 sm:p-6 md:p-8 pb-28 sidebar:pb-8 space-y-4 mx-auto max-w-none transition-all duration-300"
+      className="p-4 sm:p-6 md:p-8 pb-28 sidebar:pb-8 space-y-4 mx-auto max-w-none overflow-x-clip transition-all duration-300"
       style={{
         paddingLeft: pagePadding,
         paddingRight: isTvMode ? 'var(--tv-safe-x, 40px)' : undefined,
@@ -1551,7 +1551,7 @@ useEffect(() => {
       >
       {groupedItems.map(group => group.label ? (
         <details key={group.key} className="group/details mb-6" open>
-            <summary className="flex items-center justify-between cursor-pointer list-none mb-3 text-sm font-semibold text-gray-300 select-none hover:text-white transition-colors">
+            <summary className="relative z-10 flex items-center justify-between cursor-pointer list-none mb-3 text-sm font-semibold text-gray-300 select-none hover:text-white transition-colors">
               <div className="flex items-center gap-2.5">
                 <ChevronRight 
                   className="w-4 h-4 text-gray-500 transition-transform duration-200 group-open/details:rotate-90" 

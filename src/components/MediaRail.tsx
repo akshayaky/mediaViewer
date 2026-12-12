@@ -168,7 +168,7 @@ export const MediaRail: React.FC<MediaRailProps> = ({
       ref={sectionRef}
       className={`space-y-3 ${entries.length === 0 ? (isLandscapeRail ? 'min-h-[140px]' : 'min-h-[240px]') : ''}`}
     >
-      <div className="flex items-baseline space-x-3 px-1">
+      <div className="relative z-10 flex items-baseline space-x-3 px-1">
         <h2 className="text-xl font-bold tracking-tight text-white">{title}</h2>
         {subtitle && <span className="text-xs text-[#E27D12]/80 font-medium">{subtitle}</span>}
       </div>
