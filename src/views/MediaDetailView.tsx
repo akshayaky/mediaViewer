@@ -3864,7 +3864,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       {/* File / Executable Selector Modal */}
       {showFilePickerModal && (
         <div role="dialog" aria-modal="true" data-focus-zone="modal" className="mdv-modal-backdrop">
-          <div className="mdv-modal">
+          <div className="mdv-modal" style={getModalSurfaceStyle(detailAccentColor)}>
             <h3 className="mdv-modal-title">
               {editingLocalFile ? (editingLocalFile.exists ? 'Edit Local File Path' : 'Locate file') : 'Add local file'}
             </h3>
