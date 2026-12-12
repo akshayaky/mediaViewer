@@ -4,6 +4,7 @@ import { Film, Tv, Gamepad2, Play, RefreshCw, PauseCircle, FolderX } from 'lucid
 import { artworkCacheProvider } from '../providers/ArtworkCacheProvider';
 import { dbService } from '../services/DatabaseService';
 import { useTvMode } from '../tv/TvModeContext';
+import { getGenreTitleFontFamily } from '../helper/genreTitleFont';
 import { localFileStatusLabel } from '../services/LocalFileAccess';
 
 interface MediaCardProps {
@@ -304,7 +305,10 @@ export const MediaCard = React.memo<MediaCardProps>(({
               ) : (
                 <p
                   className="font-extrabold uppercase text-white drop-shadow"
-                  style={{ fontSize: 'clamp(16px, 1.2vw, 24px)' }}
+                  style={{
+                    fontSize: 'clamp(16px, 1.2vw, 24px)',
+                    fontFamily: getGenreTitleFontFamily(media.genres)
+                  }}
                 >
                   {media.title}
                 </p>

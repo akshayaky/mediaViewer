@@ -25,6 +25,7 @@ import { LocalScanSummary } from '../components/LocalScanSummary';
 import { SIDEBAR_BREAKPOINT } from '../constants/appConstants';
 import { useBottomSheetDrag } from '../hooks/useBottomSheetDrag';
 import { useMobileBackHandler } from '../helper/mobileBackStack';
+import { getGenreTitleFontFamily } from '../helper/genreTitleFont';
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
 import './MediaDetailView.css';
 import { MetadataSearchResult } from '../providers/interfaces';
@@ -2139,7 +2140,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
               >
                 {backButton}
                 {useAndroidHeader && (
-                  <div ref={compactTitleRef} className="mdv-compact-title" aria-hidden="true">
+                  <div
+                    ref={compactTitleRef}
+                    className="mdv-compact-title"
+                    aria-hidden="true"
+                    style={!logoUrl ? { fontFamily: getGenreTitleFontFamily(currentMedia.genres) } : undefined}
+                  >
                     {logoUrl ? (
                       <img
                         ref={compactLogoRef}
@@ -2441,6 +2447,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
             <h1
               ref={heroTitleRef}
               className={`mdv-title-lockup ${logoUrl ? 'py-1' : 'text-4xl sm:text-6xl font-extrabold uppercase text-white tracking-tight drop-shadow-md leading-none'}`}
+              style={!logoUrl ? { fontFamily: getGenreTitleFontFamily(currentMedia.genres) } : undefined}
             >
               {logoUrl ? (
                 <img

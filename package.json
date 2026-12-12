@@ -11,6 +11,11 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource/cinzel": "^5.3.1",
+    "@fontsource/fredoka": "^5.3.1",
+    "@fontsource/orbitron": "^5.3.1",
+    "@fontsource/oswald": "^5.3.1",
+    "@fontsource/playfair-display": "^5.3.1",
     "@pfs/logo-engine": "file:./studio/packages/logo-engine/veyview-bundle",
     "@pfs/schema": "file:./studio/shared/schema",
     "@tailwindcss/vite": "^4.3.3",

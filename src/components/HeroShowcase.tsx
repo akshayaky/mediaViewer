@@ -4,6 +4,7 @@ import { dbService } from '../services/DatabaseService';
 import { Play, ChevronLeft, ChevronRight } from 'lucide-react';
 import { calculateResumeTarget, MediaResumeTarget } from '../helper/episodeProgress';
 import { SIDEBAR_BREAKPOINT } from '../constants/appConstants';
+import { getGenreTitleFontFamily } from '../helper/genreTitleFont';
 import { useTvMode } from '../tv/TvModeContext';
 
 interface HeroShowcaseProps {
@@ -435,7 +436,10 @@ export const HeroShowcase: React.FC<HeroShowcaseProps> = ({
           className={`hero-title-lockup hero-title-text text-4xl sm:text-6xl font-extrabold uppercase text-white tracking-tight drop-shadow-md leading-none ${
             displayedMedia.logo ? 'hidden' : ''
           }`}
-          style={{ willChange: 'transform' }}
+          style={{
+            willChange: 'transform',
+            fontFamily: getGenreTitleFontFamily(displayedMedia.genres)
+          }}
         >
           {displayedMedia.title}
         </h1>

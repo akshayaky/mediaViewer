@@ -27,6 +27,7 @@ import {
   computeNativeSubPos
 } from '../helper/subtitlePosition';
 import { TitleBarDragRegion } from './TitleBarDragRegion';
+import { getGenreTitleFontFamily } from '../helper/genreTitleFont';
 import { useMobileBackHandler } from '../helper/mobileBackStack';
 import { useTvMode } from '../tv/TvModeContext';
 import { focusElementSafely, moveFocus, popFocusSnapshot, pushFocusSnapshot } from '../tv/spatialNavigation';
@@ -3982,7 +3983,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   }`}
                 />
               ) : (
-                <h1 className="text-3xl lg:text-4xl xl:text-5xl font-bold truncate drop-shadow-md">
+                <h1
+                  className="text-3xl lg:text-4xl xl:text-5xl font-bold truncate drop-shadow-md"
+                  style={{ fontFamily: getGenreTitleFontFamily(media.genres) }}
+                >
                   {headerTitle}
                 </h1>
               )}
@@ -5318,7 +5322,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     }`}
                   />
                 ) : (
-                  <h1 className="text-xl font-bold text-white tracking-tight leading-snug">
+                  <h1
+                    className="text-xl font-bold text-white tracking-tight leading-snug"
+                    style={{ fontFamily: getGenreTitleFontFamily(media.genres) }}
+                  >
                     {media.title}
                   </h1>
                 )}
