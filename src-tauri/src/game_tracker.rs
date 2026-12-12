@@ -47,9 +47,7 @@ pub struct GameSessionEndedEvent {
 #[derive(Debug, Clone)]
 struct RegisteredGameTarget {
     title: String,
-    normalized_title: String,
     local_file_id: Option<String>,
-    game_dirs: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -80,11 +78,9 @@ struct PendingLaunch {
     media_id: String,
     local_file_id: Option<String>,
     title: String,
-    normalized_title: String,
     direct_exe_hint: Option<String>,
-    game_dirs: Vec<String>,
     spawned_pid: Option<u32>,
-    launched_at_wall: SystemTime,
+    launched_at_100ns: u64,
     expires_at: Instant,
 }
 
@@ -104,8 +100,8 @@ struct ActiveSession {
     process_name: String,
     primary_pid: u32,
     primary_start_time: u64,
+    primary_exit_code: Option<i64>,
     tracked_pids: HashMap<u32, TrackedPid>,
-    game_dirs: Vec<String>,
     launch_source: String,
     started_at: String,
     last_heartbeat_iso: String,
@@ -148,7 +144,6 @@ enum TrackerCommand {
 
 pub struct GameTrackerState {
     quitting: Arc<AtomicBool>,
-    db_path: Arc<Mutex<Option<PathBuf>>>,
     registry: Arc<Mutex<GameRegistry>>,
     active_snapshots: Arc<Mutex<Vec<ActiveGameSessionDto>>>,
     cmd_tx: Mutex<Option<mpsc::Sender<TrackerCommand>>>,
@@ -159,7 +154,6 @@ impl GameTrackerState {
     pub fn new() -> Self {
         Self {
             quitting: Arc::new(AtomicBool::new(false)),
-            db_path: Arc::new(Mutex::new(None)),
             registry: Arc::new(Mutex::new(GameRegistry::default())),
             active_snapshots: Arc::new(Mutex::new(Vec::new())),
             cmd_tx: Mutex::new(None),
@@ -171,43 +165,36 @@ impl GameTrackerState {
         self.quitting.load(Ordering::SeqCst)
     }
 
-    pub fn mark_quitting(&self) {
-        self.quitting.store(true, Ordering::SeqCst);
+    pub fn begin_quit(&self) -> bool {
+        !self.quitting.swap(true, Ordering::SeqCst)
     }
 
     pub fn start_worker_if_needed(&self, app: AppHandle, fallback_db_path: Option<PathBuf>) {
         if self.worker_started.swap(true, Ordering::SeqCst) {
             return;
         }
-        if let Some(ref p) = fallback_db_path {
-            if let Ok(mut guard) = self.db_path.lock() {
-                if guard.is_none() && p.exists() {
-                    *guard = Some(p.clone());
-                }
-            }
-        }
-
         let (tx, rx) = mpsc::channel::<TrackerCommand>();
         if let Ok(mut guard) = self.cmd_tx.lock() {
             *guard = Some(tx.clone());
         }
 
-        let db_path_ref = Arc::clone(&self.db_path);
         let registry_ref = Arc::clone(&self.registry);
         let snapshots_ref = Arc::clone(&self.active_snapshots);
 
         thread::spawn(move || {
-            run_tracker_loop(app, rx, tx, db_path_ref, registry_ref, snapshots_ref);
+            run_tracker_loop(app, rx, tx, fallback_db_path, registry_ref, snapshots_ref);
         });
     }
 
     pub fn shutdown_and_flush(&self) {
-        self.mark_quitting();
         let tx = self.cmd_tx.lock().ok().and_then(|g| g.clone());
         if let Some(tx) = tx {
             let (done_tx, done_rx) = mpsc::channel();
             if tx.send(TrackerCommand::Shutdown(done_tx)).is_ok() {
-                let _ = done_rx.recv_timeout(Duration::from_secs(3));
+                // Allow outstanding SQLite busy waits to finish off the event loop.
+                if done_rx.recv_timeout(Duration::from_secs(12)).is_err() {
+                    eprintln!("Game tracker shutdown was not acknowledged");
+                }
             }
         }
     }
@@ -287,12 +274,10 @@ fn normalize_dir_prefix(dir: &str) -> String {
     }
 }
 
-fn normalize_title_tokens(title: &str) -> String {
-    title
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(|c| c.to_lowercase())
-        .collect()
+// Windows process creation times are FILETIME ticks since 1601, in 100 ns units.
+fn windows_filetime(time: SystemTime) -> u64 {
+    const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+    UNIX_EPOCH_TICKS + (time.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() / 100) as u64
 }
 
 fn filename_lower(path: &str) -> String {
@@ -1314,6 +1299,38 @@ mod windows_platform {
 // SQLITE PERSISTENCE & REGISTRY LOADING
 // ==========================================
 
+// An OS lock releases automatically on crash. Only its owner may recover and track.
+struct TrackerDatabase {
+    path: PathBuf,
+    _lock: std::fs::File,
+}
+
+impl TrackerDatabase {
+    fn acquire(path: &Path) -> Result<Option<Self>, String> {
+        let mut lock_path = path.as_os_str().to_owned();
+        lock_path.push(".tracker.lock");
+        let lock = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock_path)
+            .map_err(|e| e.to_string())?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        }
+        let conn = open_db(path)?;
+        ensure_game_sessions_table(&conn)?;
+        let device_id = resolve_or_create_device_id(&conn);
+        recover_interrupted_sessions_in_conn(&conn, &device_id)?;
+        Ok(Some(Self {
+            path: path.to_owned(),
+            _lock: lock,
+        }))
+    }
+}
+
 fn open_db(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open_with_flags(
         path,
@@ -1448,10 +1465,8 @@ fn load_registry_from_conn(
             games.insert(
                 media_id,
                 RegisteredGameTarget {
-                    normalized_title: normalize_title_tokens(&title),
                     title,
                     local_file_id: None,
-                    game_dirs: Vec::new(),
                 },
             );
         }
@@ -1473,10 +1488,7 @@ fn load_registry_from_conn(
         for row in rows.flatten() {
             let (media_id, ext_id) = row;
             if let Some(dir) = manifests.steam_install_dirs.get(&ext_id) {
-                if let Some(target) = games.get_mut(&media_id) {
-                    if !target.game_dirs.contains(dir) {
-                        target.game_dirs.push(dir.clone());
-                    }
+                if games.contains_key(&media_id) {
                     dir_owners.entry(dir.clone()).or_default().insert(media_id);
                 }
             }
@@ -1526,9 +1538,6 @@ fn load_registry_from_conn(
             for candidate in candidate_paths {
                 if let Some(app_id) = extract_steam_app_id(&candidate) {
                     if let Some(dir) = manifests.steam_install_dirs.get(&app_id) {
-                        if !target.game_dirs.contains(dir) {
-                            target.game_dirs.push(dir.clone());
-                        }
                         dir_owners.entry(dir.clone()).or_default().insert(media_id.clone());
                     }
                     continue;
@@ -1536,9 +1545,6 @@ fn load_registry_from_conn(
                 if let Some(epic_app) = extract_epic_app_name(&candidate) {
                     if let Some(epic) = manifests.epic_manifests.get(&epic_app.to_lowercase()) {
                         let dir = normalize_dir_prefix(&epic.install_location);
-                        if !target.game_dirs.contains(&dir) {
-                            target.game_dirs.push(dir.clone());
-                        }
                         dir_owners.entry(dir).or_default().insert(media_id.clone());
                         if let Some(ref launch_exe) = epic.launch_executable {
                             let full_exe = Path::new(&epic.install_location).join(launch_exe);
@@ -1579,18 +1585,12 @@ fn load_registry_from_conn(
                         let parsed = parse_url_shortcut_content(&content);
                         if let Some(app_id) = parsed.steam_app_id {
                             if let Some(dir) = manifests.steam_install_dirs.get(&app_id) {
-                                if !target.game_dirs.contains(dir) {
-                                    target.game_dirs.push(dir.clone());
-                                }
                                 dir_owners.entry(dir.clone()).or_default().insert(media_id.clone());
                             }
                         }
                         if let Some(epic_app) = parsed.epic_app_name {
                             if let Some(epic) = manifests.epic_manifests.get(&epic_app.to_lowercase()) {
                                 let dir = normalize_dir_prefix(&epic.install_location);
-                                if !target.game_dirs.contains(&dir) {
-                                    target.game_dirs.push(dir.clone());
-                                }
                                 dir_owners.entry(dir).or_default().insert(media_id.clone());
                             }
                         }
@@ -1606,18 +1606,12 @@ fn load_registry_from_conn(
                         let parsed = parse_lnk_bytes(&bytes);
                         if let Some(app_id) = parsed.steam_app_id {
                             if let Some(dir) = manifests.steam_install_dirs.get(&app_id) {
-                                if !target.game_dirs.contains(dir) {
-                                    target.game_dirs.push(dir.clone());
-                                }
                                 dir_owners.entry(dir.clone()).or_default().insert(media_id.clone());
                             }
                         }
                         if let Some(epic_app) = parsed.epic_app_name {
                             if let Some(epic) = manifests.epic_manifests.get(&epic_app.to_lowercase()) {
                                 let dir = normalize_dir_prefix(&epic.install_location);
-                                if !target.game_dirs.contains(&dir) {
-                                    target.game_dirs.push(dir.clone());
-                                }
                                 dir_owners.entry(dir).or_default().insert(media_id.clone());
                             }
                         }
@@ -1648,11 +1642,6 @@ fn load_registry_from_conn(
     for (dir_prefix, owners) in dir_owners {
         if owners.len() == 1 {
             if let Some(owner_id) = owners.into_iter().next() {
-                if let Some(target) = games.get_mut(&owner_id) {
-                    if !target.game_dirs.contains(&dir_prefix) {
-                        target.game_dirs.push(dir_prefix.clone());
-                    }
-                }
                 dir_to_media.push((dir_prefix, owner_id));
             }
         }
@@ -1727,13 +1716,82 @@ fn persist_heartbeat_db(conn: &Connection, session: &ActiveSession) -> Result<()
     Ok(())
 }
 
+struct FinishedSession {
+    session: ActiveSession,
+    event: GameSessionEndedEvent,
+}
+
+fn record_primary_exit(previous: &mut Option<i64>, code: Option<i64>) {
+    // A later clean exit from a surviving process cannot undo a crash.
+    if previous.unwrap_or(0) == 0 && code.is_some() {
+        *previous = code;
+    }
+}
+
+impl FinishedSession {
+    fn new(session: ActiveSession, ended_at: &str, interrupted: bool) -> Self {
+        let exit_code = session.primary_exit_code;
+        let status = if exit_code.unwrap_or(0) != 0 {
+            "crashed"
+        } else if interrupted {
+            "interrupted"
+        } else {
+            "normal"
+        };
+        let event = GameSessionEndedEvent {
+            id: session.id.clone(),
+            media_id: session.media_id.clone(),
+            status: status.to_string(),
+            exit_code,
+            total_duration_seconds: session.total_duration_seconds,
+            foreground_duration_seconds: session.foreground_duration_seconds,
+            ended_at: ended_at.to_owned(),
+        };
+        Self { session, event }
+    }
+}
+
+fn persist_finished(
+    conn: &Connection,
+    pending: &mut Vec<FinishedSession>,
+    mut on_saved: impl FnMut(&GameSessionEndedEvent),
+) {
+    pending.retain(|item| {
+        let e = &item.event;
+        match finalize_session_db(conn, &item.session, &e.status, e.exit_code, &e.ended_at) {
+            Ok(updated) => {
+                if updated {
+                    on_saved(e);
+                }
+                false
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                true
+            }
+        }
+    });
+}
+
+fn flush_finished(app: &AppHandle, path: &Path, pending: &mut Vec<FinishedSession>) {
+    if pending.is_empty() {
+        return;
+    }
+    match open_db(path) {
+        Ok(conn) => persist_finished(&conn, pending, |event| {
+            let _ = app.emit("game-session-ended", event);
+        }),
+        Err(err) => eprintln!("{err}"),
+    }
+}
+
 fn finalize_session_db(
     conn: &Connection,
     session: &ActiveSession,
     status: &str,
     exit_code: Option<i64>,
     ended_at: &str,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     conn.execute(
         "UPDATE game_sessions
          SET status = ?1,
@@ -1760,8 +1818,8 @@ fn finalize_session_db(
             session.id,
         ],
     )
-    .map_err(|e| format!("Failed to finalize game session: {e}"))?;
-    Ok(())
+    .map(|updated| updated > 0)
+    .map_err(|e| format!("Failed to finalize game session: {e}"))
 }
 
 // ==========================================
@@ -1789,6 +1847,56 @@ fn match_process_to_registry(
         }
     }
     None
+}
+
+// Exact targets outrank a process from a uniquely registered installation directory.
+// A similar title or a parent PID alone is never sufficient proof of ownership.
+fn launch_match_rank(
+    pending: &PendingLaunch,
+    registry: &GameRegistry,
+    process: &ProcessSnapshotEntry,
+    path: &str,
+    started: u64,
+) -> Option<u8> {
+    if started < pending.launched_at_100ns || is_auxiliary_or_system_exe(&process.exe_name_lower) {
+        return None;
+    }
+    let direct = pending.direct_exe_hint.as_deref() == Some(path);
+    let owner = match_process_to_registry(path, &process.exe_name_lower, registry);
+    if owner
+        .as_ref()
+        .is_some_and(|(id, _)| id != &pending.media_id)
+    {
+        return None;
+    }
+    if direct {
+        return Some(if Some(process.pid) == pending.spawned_pid {
+            5
+        } else {
+            4
+        });
+    }
+    owner?;
+    if registry.exe_path_to_media.contains_key(path) {
+        Some(3)
+    } else if Some(process.ppid) == pending.spawned_pid {
+        Some(2)
+    } else {
+        Some(1)
+    }
+}
+
+fn can_handoff(
+    registry: &GameRegistry,
+    media_id: &str,
+    parent_start: u64,
+    child_start: u64,
+    path: &str,
+    name: &str,
+) -> bool {
+    child_start >= parent_start
+        && match_process_to_registry(&normalize_windows_path(path), name, registry)
+            .is_some_and(|(owner, _)| owner == media_id)
 }
 
 fn sync_snapshots_and_tray(
@@ -1820,7 +1928,7 @@ fn run_tracker_loop(
     app: AppHandle,
     rx: mpsc::Receiver<TrackerCommand>,
     tx: mpsc::Sender<TrackerCommand>,
-    db_path_ref: Arc<Mutex<Option<PathBuf>>>,
+    fallback_db_path: Option<PathBuf>,
     registry_ref: Arc<Mutex<GameRegistry>>,
     snapshots_ref: Arc<Mutex<Vec<ActiveGameSessionDto>>>,
 ) {
@@ -1828,13 +1936,12 @@ fn run_tracker_loop(
     let suspend_seq = Arc::new(AtomicU64::new(0));
 
     #[cfg(target_os = "windows")]
-    let _power_guard = windows_platform::PowerNotificationGuard::register(
-        windows_platform::PowerSuspendContext {
+    let _power_guard =
+        windows_platform::PowerNotificationGuard::register(windows_platform::PowerSuspendContext {
             is_suspended: Arc::clone(&is_suspended),
             suspend_seq: Arc::clone(&suspend_seq),
             wake_tx: tx.clone(),
-        },
-    );
+        });
 
     let mut manifests = load_launcher_manifests();
     let mut last_manifest_refresh = Instant::now();
@@ -1844,21 +1951,9 @@ fn run_tracker_loop(
     let mut last_seen_suspend_seq = suspend_seq.load(Ordering::SeqCst);
     let mut was_suspended = is_suspended.load(Ordering::SeqCst);
 
-    // If DB already exists at startup, recover interrupted sessions and load registry right away
-    let initial_db_path = db_path_ref.lock().ok().and_then(|g| g.clone());
-    if let Some(ref path) = initial_db_path {
-        if let Ok(conn) = open_db(path) {
-            if ensure_game_sessions_table(&conn).is_ok() {
-                let dev_id = resolve_or_create_device_id(&conn);
-                let _ = recover_interrupted_sessions_in_conn(&conn, &dev_id);
-                if let Ok(reg) = load_registry_from_conn(&conn, &manifests) {
-                    if let Ok(mut guard) = registry_ref.lock() {
-                        *guard = reg;
-                    }
-                }
-            }
-        }
-    }
+    let mut requested_db = fallback_db_path.filter(|path| path.is_file());
+    let mut database: Option<TrackerDatabase> = None;
+    let mut finished = Vec::new();
 
     loop {
         let cmd = rx.recv_timeout(Duration::from_secs(ACTIVE_CHECK_INTERVAL_SECS));
@@ -1866,35 +1961,13 @@ fn run_tracker_loop(
 
         match cmd {
             Ok(TrackerCommand::Init { db_path }) => {
-                if let Ok(mut guard) = db_path_ref.lock() {
-                    *guard = Some(db_path.clone());
-                }
-                if let Ok(conn) = open_db(&db_path) {
-                    if ensure_game_sessions_table(&conn).is_ok() {
-                        let dev_id = resolve_or_create_device_id(&conn);
-                        let _ = recover_interrupted_sessions_in_conn(&conn, &dev_id);
-                        if let Ok(reg) = load_registry_from_conn(&conn, &manifests) {
-                            if let Ok(mut guard) = registry_ref.lock() {
-                                *guard = reg;
-                            }
-                        }
-                    }
+                // Reloading a WebView must not interrupt live sessions.
+                if database.is_none() {
+                    requested_db = Some(db_path);
                 }
                 force_scan = true;
             }
-            Ok(TrackerCommand::RefreshRegistry) => {
-                let db_path_opt = db_path_ref.lock().ok().and_then(|g| g.clone());
-                if let Some(ref path) = db_path_opt {
-                    if let Ok(conn) = open_db(path) {
-                        if let Ok(reg) = load_registry_from_conn(&conn, &manifests) {
-                            if let Ok(mut guard) = registry_ref.lock() {
-                                *guard = reg;
-                            }
-                        }
-                    }
-                }
-                force_scan = true;
-            }
+            Ok(TrackerCommand::RefreshRegistry) => force_scan = true,
             Ok(TrackerCommand::SetExternalDetection(enabled)) => {
                 if let Ok(mut guard) = registry_ref.lock() {
                     guard.external_detection_enabled = enabled;
@@ -1912,33 +1985,30 @@ fn run_tracker_loop(
             Ok(TrackerCommand::Shutdown(done_tx)) => {
                 let now_iso = now_iso_utc();
                 let now_unbiased = windows_platform::query_unbiased_time_100ns();
-                let db_path_opt = db_path_ref.lock().ok().and_then(|g| g.clone());
-                if let Some(ref path) = db_path_opt {
-                    if let Ok(conn) = open_db(path) {
-                        for (_, session) in active_sessions.iter_mut() {
-                            if !was_suspended && now_unbiased > session.last_unbiased_100ns {
-                                let delta = (now_unbiased - session.last_unbiased_100ns) as f64
-                                    / 10_000_000.0;
-                                if delta <= 60.0 {
-                                    session.total_duration_seconds += delta;
-                                    if session.is_foreground {
-                                        session.foreground_duration_seconds += delta;
-                                    }
+                if let Some(db) = &database {
+                    for (_, mut session) in active_sessions.drain() {
+                        if !was_suspended && now_unbiased > session.last_unbiased_100ns {
+                            let delta =
+                                (now_unbiased - session.last_unbiased_100ns) as f64 / 10_000_000.0;
+                            if delta <= 60.0 {
+                                session.total_duration_seconds += delta;
+                                if session.is_foreground {
+                                    session.foreground_duration_seconds += delta;
                                 }
                             }
-                            session.last_heartbeat_iso = now_iso.clone();
-                            let _ = finalize_session_db(
-                                &conn,
-                                session,
-                                "interrupted",
-                                None,
-                                &now_iso,
-                            );
                         }
+                        finished.push(FinishedSession::new(session, &now_iso, true));
+                    }
+                    flush_finished(&app, &db.path, &mut finished);
+                    if !finished.is_empty() {
+                        thread::sleep(Duration::from_millis(100));
+                        flush_finished(&app, &db.path, &mut finished);
+                    }
+                    if !finished.is_empty() {
+                        eprintln!("Game tracker could not flush all sessions. Recovery will use their last heartbeat.");
                     }
                 }
-                active_sessions.clear();
-                sync_snapshots_and_tray(&app, &active_sessions, &snapshots_ref);
+                // Never wait for a tray update before acknowledging shutdown.
                 let _ = done_tx.send(());
                 return;
             }
@@ -1946,8 +2016,21 @@ fn run_tracker_loop(
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
 
-        let db_path_opt = db_path_ref.lock().ok().and_then(|g| g.clone());
-        let Some(db_path) = db_path_opt else {
+        if database.is_none() {
+            let Some(path) = &requested_db else { continue };
+            match TrackerDatabase::acquire(path) {
+                Ok(Some(db)) => {
+                    database = Some(db);
+                    force_scan = true;
+                }
+                Ok(None) => continue, // Another instance owns the tracker. Retry on the next tick.
+                Err(err) => {
+                    eprintln!("Game tracker initialization failed: {err}");
+                    continue;
+                }
+            }
+        }
+        let Some(TrackerDatabase { path: db_path, .. }) = &database else {
             continue;
         };
 
@@ -1960,11 +2043,11 @@ fn run_tracker_loop(
         if current_seq != last_seen_suspend_seq || current_suspended != was_suspended {
             if current_suspended && !was_suspended {
                 // Entering sleep: flush active duration up to suspend and persist heartbeat
-                if let Ok(conn) = open_db(&db_path) {
+                if let Ok(conn) = open_db(db_path) {
                     for session in active_sessions.values_mut() {
                         if now_unbiased > session.last_unbiased_100ns {
-                            let delta = (now_unbiased - session.last_unbiased_100ns) as f64
-                                / 10_000_000.0;
+                            let delta =
+                                (now_unbiased - session.last_unbiased_100ns) as f64 / 10_000_000.0;
                             if delta <= 60.0 {
                                 session.total_duration_seconds += delta;
                                 if session.is_foreground {
@@ -2008,8 +2091,12 @@ fn run_tracker_loop(
         #[cfg(target_os = "windows")]
         {
             let fg_pid = windows_platform::get_foreground_pid();
-            let mut exited_media_ids: Vec<(String, Option<i64>)> = Vec::new();
+            let mut exited_media_ids = Vec::new();
             let mut snapshot_cache: Option<Vec<ProcessSnapshotEntry>> = None;
+            let mut claimed: HashSet<u32> = active_sessions
+                .values()
+                .flat_map(|s| s.tracked_pids.keys().copied())
+                .collect();
 
             for (media_id, session) in active_sessions.iter_mut() {
                 let delta_secs = if now_unbiased > session.last_unbiased_100ns {
@@ -2036,112 +2123,98 @@ fn run_tracker_loop(
 
                 // Validate each tracked PID
                 let mut dead_pids = Vec::new();
-                let mut primary_exit_code: Option<i64> = None;
                 for (&pid, tp) in session.tracked_pids.iter() {
                     if let Some(exit_code) = tp.handle.check_exited(tp.start_time) {
                         dead_pids.push(pid);
                         if pid == session.primary_pid {
-                            primary_exit_code = exit_code;
+                            record_primary_exit(&mut session.primary_exit_code, exit_code);
                         }
                     }
                 }
 
                 if !dead_pids.is_empty() {
                     // Before removing dead PIDs, check if any alive child process was spawned by them
-                    let snap = snapshot_cache
-                        .get_or_insert_with(windows_platform::list_process_snapshot);
-                    let dead_set: HashSet<u32> = dead_pids.iter().copied().collect();
-                    let alive_set: HashSet<u32> = session.tracked_pids.keys().copied().collect();
-
-                    for proc_entry in snap.iter() {
-                        if !alive_set.contains(&proc_entry.pid)
-                            && (dead_set.contains(&proc_entry.ppid)
-                                || alive_set.contains(&proc_entry.ppid))
-                            && !is_auxiliary_or_system_exe(&proc_entry.exe_name_lower)
+                    let snap =
+                        snapshot_cache.get_or_insert_with(windows_platform::list_process_snapshot);
+                    let registry = registry_ref.lock().unwrap_or_else(|e| e.into_inner());
+                    for child in snap {
+                        if claimed.contains(&child.pid)
+                            || is_auxiliary_or_system_exe(&child.exe_name_lower)
                         {
-                            if let Some(handle) =
-                                windows_platform::SafeProcessHandle::open(proc_entry.pid)
-                            {
-                                if let (Some(exe_path), Some(start_time)) =
-                                    (handle.query_exe_path(), handle.query_creation_time())
-                                {
-                                    let norm_path = normalize_windows_path(&exe_path);
-                                    let in_game_dir = session
-                                        .game_dirs
-                                        .iter()
-                                        .any(|d| norm_path.starts_with(d));
-                                    // Promote child if it lives in game dir or is direct child of tracked game exe
-                                    if in_game_dir || dead_set.contains(&proc_entry.ppid) {
-                                        let exe_name = filename_lower(&exe_path);
-                                        session.tracked_pids.insert(
-                                            proc_entry.pid,
-                                            TrackedPid {
-                                                start_time,
-                                                handle,
-                                            },
-                                        );
-                                        if dead_set.contains(&session.primary_pid) {
-                                            session.primary_pid = proc_entry.pid;
-                                            session.primary_start_time = start_time;
-                                            session.executable_path = exe_path;
-                                            session.process_name = exe_name;
-                                        }
-                                    }
-                                }
-                            }
+                            continue;
                         }
+                        let Some(parent) = session.tracked_pids.get(&child.ppid) else {
+                            continue;
+                        };
+                        let Some(handle) = windows_platform::SafeProcessHandle::open(child.pid)
+                        else {
+                            continue;
+                        };
+                        let (Some(path), Some(start_time)) =
+                            (handle.query_exe_path(), handle.query_creation_time())
+                        else {
+                            continue;
+                        };
+                        if !can_handoff(
+                            &registry,
+                            media_id,
+                            parent.start_time,
+                            start_time,
+                            &path,
+                            &child.exe_name_lower,
+                        ) {
+                            continue;
+                        }
+                        claimed.insert(child.pid);
+                        session
+                            .tracked_pids
+                            .insert(child.pid, TrackedPid { start_time, handle });
                     }
 
                     for pid in dead_pids {
                         session.tracked_pids.remove(&pid);
                     }
-                }
-
-                if session.tracked_pids.is_empty() {
-                    exited_media_ids.push((media_id.clone(), primary_exit_code));
-                }
-            }
-
-            // Finalize any ended sessions
-            if !exited_media_ids.is_empty() {
-                if let Ok(conn) = open_db(&db_path) {
-                    for (media_id, exit_code) in exited_media_ids {
-                        if let Some(session) = active_sessions.remove(&media_id) {
-                            let status = match exit_code {
-                                Some(0) | None => "normal",
-                                Some(_) => "crashed",
-                            };
-                            let _ = finalize_session_db(
-                                &conn,
-                                &session,
-                                status,
-                                exit_code,
-                                &now_iso,
-                            );
-                            let _ = app.emit(
-                                "game-session-ended",
-                                GameSessionEndedEvent {
-                                    id: session.id,
-                                    media_id: session.media_id,
-                                    status: status.to_string(),
-                                    exit_code,
-                                    total_duration_seconds: session.total_duration_seconds,
-                                    foreground_duration_seconds: session.foreground_duration_seconds,
-                                    ended_at: now_iso.clone(),
-                                },
-                            );
+                    // A surviving child may already have been registered by the external scan.
+                    if !session.tracked_pids.contains_key(&session.primary_pid) {
+                        if let Some((&pid, next)) = session
+                            .tracked_pids
+                            .iter()
+                            .min_by_key(|(_, p)| p.start_time)
+                        {
+                            session.primary_pid = pid;
+                            session.primary_start_time = next.start_time;
+                            if let Some(path) = next.handle.query_exe_path() {
+                                session.process_name = filename_lower(&path);
+                                session.executable_path = path;
+                            }
                         }
                     }
                 }
+
+                if session.tracked_pids.is_empty() {
+                    exited_media_ids.push(media_id.clone());
+                }
+            }
+
+            // Freeze ended sessions so retries never add playtime or lose the exit code.
+            let had_exits = !exited_media_ids.is_empty();
+            for media_id in exited_media_ids {
+                if let Some(session) = active_sessions.remove(&media_id) {
+                    finished.push(FinishedSession::new(session, &now_iso, false));
+                }
+            }
+            flush_finished(&app, db_path, &mut finished);
+            if had_exits && active_sessions.is_empty() {
+                let _ = app.emit("game-session-updated", Vec::<ActiveGameSessionDto>::new());
             }
 
             // Persist heartbeats every 30 seconds for active sessions
             if !active_sessions.is_empty() {
-                let needs_heartbeat = active_sessions
-                    .values()
-                    .any(|s| s.last_persisted_at.elapsed() >= Duration::from_secs(HEARTBEAT_INTERVAL_SECS));
+                let needs_heartbeat = active_sessions.values().any(|s| {
+                    s.last_persisted_at.elapsed() >= Duration::from_secs(HEARTBEAT_INTERVAL_SECS)
+                });
                 if needs_heartbeat {
-                    if let Ok(conn) = open_db(&db_path) {
+                    if let Ok(conn) = open_db(db_path) {
                         for session in active_sessions.values_mut() {
                             if session.last_persisted_at.elapsed()
                                 >= Duration::from_secs(HEARTBEAT_INTERVAL_SECS)
@@ -2154,21 +2227,22 @@ fn run_tracker_loop(
                         }
                     }
                 }
-                let dtos: Vec<ActiveGameSessionDto> =
-                    active_sessions.values().map(ActiveSession::to_dto).collect();
+                let dtos: Vec<ActiveGameSessionDto> = active_sessions
+                    .values()
+                    .map(ActiveSession::to_dto)
+                    .collect();
                 let _ = app.emit("game-session-updated", &dtos);
             }
 
             // 2. Scan for pending Veyview launches (every 5s while pending) and external games (every 15s)
             pending_launches.retain(|p| p.expires_at > Instant::now());
-            let should_scan_external =
-                tick_count % EXTERNAL_SCAN_EVERY_TICKS == 0 || force_scan;
+            let should_scan_external = tick_count % EXTERNAL_SCAN_EVERY_TICKS == 0 || force_scan;
             let should_scan = !pending_launches.is_empty() || should_scan_external;
 
             if should_scan {
                 // Refresh registry from SQLite periodically on external scans
                 if should_scan_external {
-                    if let Ok(conn) = open_db(&db_path) {
+                    if let Ok(conn) = open_db(db_path) {
                         if let Ok(reg) = load_registry_from_conn(&conn, &manifests) {
                             if let Ok(mut guard) = registry_ref.lock() {
                                 *guard = reg;
@@ -2177,22 +2251,15 @@ fn run_tracker_loop(
                     }
                 }
 
-                let registry = registry_ref
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
+                let registry = registry_ref.lock().map(|g| g.clone()).unwrap_or_default();
 
                 let can_detect_external = registry.external_detection_enabled
-                    && (!registry.exe_path_to_media.is_empty() || !registry.dir_to_media.is_empty());
+                    && (!registry.exe_path_to_media.is_empty()
+                        || !registry.dir_to_media.is_empty());
 
                 if !pending_launches.is_empty() || (should_scan_external && can_detect_external) {
-                    let snap = snapshot_cache
-                        .unwrap_or_else(windows_platform::list_process_snapshot);
-                    let pid_to_entry: HashMap<u32, &ProcessSnapshotEntry> =
-                        snap.iter().map(|e| (e.pid, e)).collect();
-
-                    let mut started_any = false;
-
+                    let snap =
+                        snapshot_cache.unwrap_or_else(windows_platform::list_process_snapshot);
                     // 2A. Match pending Veyview launches first
                     if !pending_launches.is_empty() {
                         let mut resolved_pending_media = HashSet::new();
@@ -2202,141 +2269,68 @@ fn run_tracker_loop(
                                 continue;
                             }
 
-                            // Walk candidates
-                            for proc_entry in snap.iter() {
-                                if is_auxiliary_or_system_exe(&proc_entry.exe_name_lower) {
-                                    continue;
-                                }
-
-                                // Fast path: is it a direct descendant of spawned_pid?
-                                let is_descendant = pending.spawned_pid.map_or(false, |root_pid| {
-                                    let mut cur = proc_entry.pid;
-                                    for _ in 0..8 {
-                                        if cur == root_pid {
-                                            return true;
-                                        }
-                                        let Some(node) = pid_to_entry.get(&cur) else {
-                                            break;
-                                        };
-                                        if node.ppid == cur || node.ppid == 0 {
-                                            break;
-                                        }
-                                        cur = node.ppid;
+                            let candidate = snap
+                                .iter()
+                                .filter_map(|proc_entry| {
+                                    if claimed.contains(&proc_entry.pid)
+                                        || is_auxiliary_or_system_exe(&proc_entry.exe_name_lower)
+                                    {
+                                        return None;
                                     }
-                                    false
-                                });
-
-                                let parent_is_launcher = pid_to_entry
-                                    .get(&proc_entry.ppid)
-                                    .map(|p| is_known_launcher_exe(&p.exe_name_lower))
-                                    .unwrap_or(false);
-
-                                let name_matches_registry = registry
-                                    .exe_name_to_media
-                                    .get(&proc_entry.exe_name_lower)
-                                    .map(|ids| ids.contains(&pending.media_id))
-                                    .unwrap_or(false);
-
-                                let has_dirs = !pending.game_dirs.is_empty();
-                                let exe_stem_tokens = normalize_title_tokens(
-                                    proc_entry.exe_name_lower.trim_end_matches(".exe"),
-                                );
-                                let title_match_candidate = parent_is_launcher
-                                    && !pending.normalized_title.is_empty()
-                                    && (exe_stem_tokens.contains(&pending.normalized_title)
-                                        || pending.normalized_title.contains(&exe_stem_tokens));
-
-                                if !is_descendant
-                                    && !name_matches_registry
-                                    && !has_dirs
-                                    && !title_match_candidate
-                                {
-                                    continue;
-                                }
-
-                                let Some(handle) =
-                                    windows_platform::SafeProcessHandle::open(proc_entry.pid)
-                                else {
-                                    continue;
-                                };
-                                let (Some(exe_path), Some(start_time)) =
-                                    (handle.query_exe_path(), handle.query_creation_time())
-                                else {
-                                    continue;
-                                };
-                                let norm_exe = normalize_windows_path(&exe_path);
-                                let norm_exe_tokens = normalize_title_tokens(&norm_exe);
-
-                                let matched_exact = pending
-                                    .direct_exe_hint
-                                    .as_ref()
-                                    .map(|h| normalize_windows_path(h) == norm_exe)
-                                    .unwrap_or(false)
-                                    || registry
-                                        .exe_path_to_media
-                                        .get(&norm_exe)
-                                        .map(|(m, _)| m == &pending.media_id)
-                                        .unwrap_or(false);
-
-                                let matched_dir = pending
-                                    .game_dirs
-                                    .iter()
-                                    .any(|d| norm_exe.starts_with(d));
-
-                                let matched_launcher_title = parent_is_launcher
-                                    && !pending.normalized_title.is_empty()
-                                    && norm_exe_tokens.contains(&pending.normalized_title);
-
-                                // Confirm process started around or after launch time for launcher title heuristics
-                                let _ = pending.launched_at_wall;
-
-                                if is_descendant
-                                    || matched_exact
-                                    || matched_dir
-                                    || matched_launcher_title
-                                {
-                                    let session_id = format!("gsess_{}", uuid::Uuid::new_v4());
-                                    let exe_name = filename_lower(&exe_path);
-                                    let mut tracked_pids = HashMap::new();
-                                    tracked_pids.insert(
-                                        proc_entry.pid,
-                                        TrackedPid {
-                                            start_time,
-                                            handle,
-                                        },
-                                    );
-                                    let is_fg = fg_pid == Some(proc_entry.pid);
-                                    let session = ActiveSession {
-                                        id: session_id,
-                                        media_id: pending.media_id.clone(),
-                                        media_title: pending.title.clone(),
-                                        local_file_id: pending.local_file_id.clone(),
-                                        executable_path: exe_path,
-                                        process_name: exe_name,
-                                        primary_pid: proc_entry.pid,
-                                        primary_start_time: start_time,
-                                        tracked_pids,
-                                        game_dirs: pending.game_dirs.clone(),
-                                        launch_source: "veyview".to_string(),
-                                        started_at: now_iso.clone(),
-                                        last_heartbeat_iso: now_iso.clone(),
-                                        total_duration_seconds: 0.0,
-                                        foreground_duration_seconds: 0.0,
-                                        is_foreground: is_fg,
-                                        last_unbiased_100ns: now_unbiased,
-                                        last_persisted_at: Instant::now(),
-                                        device_id: registry.device_id.clone(),
-                                    };
-                                    if let Ok(conn) = open_db(&db_path) {
-                                        if insert_session_db(&conn, &session).is_ok() {
-                                            let dto = session.to_dto();
-                                            active_sessions.insert(pending.media_id.clone(), session);
-                                            let _ = app.emit("game-session-started", &dto);
-                                            resolved_pending_media.insert(pending.media_id.clone());
-                                            started_any = true;
-                                            break;
-                                        }
+                                    let handle =
+                                        windows_platform::SafeProcessHandle::open(proc_entry.pid)?;
+                                    let start_time = handle.query_creation_time()?;
+                                    if start_time < pending.launched_at_100ns {
+                                        return None;
                                     }
+                                    let exe_path = handle.query_exe_path()?;
+                                    let rank = launch_match_rank(
+                                        pending,
+                                        &registry,
+                                        proc_entry,
+                                        &normalize_windows_path(&exe_path),
+                                        start_time,
+                                    )?;
+                                    Some((rank, proc_entry, handle, start_time, exe_path))
+                                })
+                                .max_by_key(|(rank, _, _, _, _)| *rank);
+                            let Some((_, proc_entry, handle, start_time, exe_path)) = candidate
+                            else {
+                                continue;
+                            };
+                            let session_id = format!("gsess_{}", uuid::Uuid::new_v4());
+                            let exe_name = filename_lower(&exe_path);
+                            let mut tracked_pids = HashMap::new();
+                            tracked_pids.insert(proc_entry.pid, TrackedPid { start_time, handle });
+                            let is_fg = fg_pid == Some(proc_entry.pid);
+                            let session = ActiveSession {
+                                id: session_id,
+                                media_id: pending.media_id.clone(),
+                                media_title: pending.title.clone(),
+                                local_file_id: pending.local_file_id.clone(),
+                                executable_path: exe_path,
+                                process_name: exe_name,
+                                primary_pid: proc_entry.pid,
+                                primary_start_time: start_time,
+                                primary_exit_code: None,
+                                tracked_pids,
+                                launch_source: "veyview".to_string(),
+                                started_at: now_iso.clone(),
+                                last_heartbeat_iso: now_iso.clone(),
+                                total_duration_seconds: 0.0,
+                                foreground_duration_seconds: 0.0,
+                                is_foreground: is_fg,
+                                last_unbiased_100ns: now_unbiased,
+                                last_persisted_at: Instant::now(),
+                                device_id: registry.device_id.clone(),
+                            };
+                            if let Ok(conn) = open_db(db_path) {
+                                if insert_session_db(&conn, &session).is_ok() {
+                                    let dto = session.to_dto();
+                                    active_sessions.insert(pending.media_id.clone(), session);
+                                    let _ = app.emit("game-session-started", &dto);
+                                    resolved_pending_media.insert(pending.media_id.clone());
+                                    claimed.insert(proc_entry.pid);
                                 }
                             }
                         }
@@ -2345,20 +2339,18 @@ fn run_tracker_loop(
 
                     // 2B. External detection scan
                     if should_scan_external && can_detect_external {
-                        let active_pids: HashSet<u32> = active_sessions
-                            .values()
-                            .flat_map(|s| s.tracked_pids.keys().copied())
-                            .collect();
                         let has_game_dirs = !registry.dir_to_media.is_empty();
 
                         for proc_entry in snap.iter() {
-                            if active_pids.contains(&proc_entry.pid)
+                            if claimed.contains(&proc_entry.pid)
                                 || is_auxiliary_or_system_exe(&proc_entry.exe_name_lower)
                             {
                                 continue;
                             }
                             if !has_game_dirs
-                                && !registry.exe_name_to_media.contains_key(&proc_entry.exe_name_lower)
+                                && !registry
+                                    .exe_name_to_media
+                                    .contains_key(&proc_entry.exe_name_lower)
                             {
                                 continue;
                             }
@@ -2374,18 +2366,20 @@ fn run_tracker_loop(
                                 continue;
                             };
                             let norm_exe = normalize_windows_path(&exe_path);
-                            let Some((media_id, file_id)) =
-                                match_process_to_registry(&norm_exe, &proc_entry.exe_name_lower, &registry)
-                            else {
+                            let Some((media_id, file_id)) = match_process_to_registry(
+                                &norm_exe,
+                                &proc_entry.exe_name_lower,
+                                &registry,
+                            ) else {
                                 continue;
                             };
 
                             // Prevent duplicate sessions for the same game
                             if let Some(existing) = active_sessions.get_mut(&media_id) {
-                                existing.tracked_pids.entry(proc_entry.pid).or_insert_with(|| TrackedPid {
-                                    start_time,
-                                    handle,
-                                });
+                                existing
+                                    .tracked_pids
+                                    .entry(proc_entry.pid)
+                                    .or_insert_with(|| TrackedPid { start_time, handle });
                                 continue;
                             }
 
@@ -2393,19 +2387,9 @@ fn run_tracker_loop(
                             let title = target_info
                                 .map(|g| g.title.clone())
                                 .unwrap_or_else(|| proc_entry.exe_name_lower.clone());
-                            let game_dirs = target_info
-                                .map(|g| g.game_dirs.clone())
-                                .unwrap_or_default();
-
                             let session_id = format!("gsess_{}", uuid::Uuid::new_v4());
                             let mut tracked_pids = HashMap::new();
-                            tracked_pids.insert(
-                                proc_entry.pid,
-                                TrackedPid {
-                                    start_time,
-                                    handle,
-                                },
-                            );
+                            tracked_pids.insert(proc_entry.pid, TrackedPid { start_time, handle });
 
                             let is_fg = fg_pid == Some(proc_entry.pid);
                             let session = ActiveSession {
@@ -2417,8 +2401,8 @@ fn run_tracker_loop(
                                 process_name: proc_entry.exe_name_lower.clone(),
                                 primary_pid: proc_entry.pid,
                                 primary_start_time: start_time,
+                                primary_exit_code: None,
                                 tracked_pids,
-                                game_dirs,
                                 launch_source: "external".to_string(),
                                 started_at: now_iso.clone(),
                                 last_heartbeat_iso: now_iso.clone(),
@@ -2430,17 +2414,15 @@ fn run_tracker_loop(
                                 device_id: registry.device_id.clone(),
                             };
 
-                            if let Ok(conn) = open_db(&db_path) {
+                            if let Ok(conn) = open_db(db_path) {
                                 if insert_session_db(&conn, &session).is_ok() {
                                     let dto = session.to_dto();
                                     active_sessions.insert(media_id, session);
                                     let _ = app.emit("game-session-started", &dto);
-                                    started_any = true;
                                 }
                             }
                         }
                     }
-                    let _ = started_any;
                 }
             }
         }
@@ -2521,24 +2503,10 @@ pub fn game_tracker_launch_game(
     let title = media_info
         .map(|m| m.title.clone())
         .unwrap_or_else(|| "Game".to_string());
-    let normalized_title = media_info
-        .map(|m| m.normalized_title.clone())
-        .unwrap_or_default();
-    let mut game_dirs = media_info.map(|m| m.game_dirs.clone()).unwrap_or_default();
-
     let mut direct_exe_hint: Option<String> = None;
     let lower = target.to_lowercase();
     if lower.ends_with(".exe") {
         direct_exe_hint = Some(target.clone());
-        if let Some(parent) = Path::new(&target).parent() {
-            let norm_parent = normalize_windows_path(&parent.to_string_lossy());
-            if !is_generic_parent_dir(&norm_parent) {
-                let dir_prefix = normalize_dir_prefix(&norm_parent);
-                if !game_dirs.contains(&dir_prefix) {
-                    game_dirs.push(dir_prefix);
-                }
-            }
-        }
     } else if lower.ends_with(".lnk") {
         if let Ok(bytes) = std::fs::read(&target) {
             let parsed = parse_lnk_bytes(&bytes);
@@ -2555,7 +2523,8 @@ pub fn game_tracker_launch_game(
         }
     }
 
-    // Launch via OS handler / direct process spawn
+    // Capture before spawn, since the child can start before spawn() returns.
+    let launched_at_100ns = windows_filetime(SystemTime::now());
     let mut spawned_pid: Option<u32> = None;
     if lower.ends_with(".exe") && !is_known_launcher_exe(&filename_lower(&target)) {
         let mut cmd = std::process::Command::new(&target);
@@ -2590,11 +2559,9 @@ pub fn game_tracker_launch_game(
         media_id,
         local_file_id,
         title,
-        normalized_title,
-        direct_exe_hint,
-        game_dirs,
+        direct_exe_hint: direct_exe_hint.map(|path| normalize_windows_path(&path)),
         spawned_pid,
-        launched_at_wall: SystemTime::now(),
+        launched_at_100ns,
         expires_at: Instant::now() + Duration::from_secs(PENDING_LAUNCH_TTL_SECS),
     }));
 
@@ -2608,6 +2575,163 @@ pub fn game_tracker_launch_game(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn process_creation_and_exit_use_the_same_identity_as_the_launch() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        let exe = std::env::current_exe().unwrap();
+        let launch = windows_filetime(SystemTime::now());
+        let mut child = Command::new(&exe)
+            .arg("--list")
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let handle = windows_platform::SafeProcessHandle::open(child.id()).unwrap();
+        let start = handle.query_creation_time().unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(
+            start >= launch,
+            "process timestamp {start} predates launch {launch}"
+        );
+        assert_eq!(handle.check_exited(start), Some(Some(0)));
+        assert_eq!(handle.check_exited(start + 1), Some(None));
+    }
+
+    #[test]
+    fn launch_and_handoff_require_recent_registered_processes() {
+        let mut registry = GameRegistry::default();
+        registry
+            .dir_to_media
+            .push((r"d:\games\one\".into(), "one".into()));
+        let path = r"d:\games\one\game.exe";
+        let before = windows_filetime(UNIX_EPOCH);
+        let pending = PendingLaunch {
+            media_id: "one".into(),
+            title: "Game".into(),
+            local_file_id: None,
+            direct_exe_hint: Some(path.into()),
+            spawned_pid: Some(123),
+            launched_at_100ns: before,
+            expires_at: Instant::now(),
+        };
+        let process = ProcessSnapshotEntry {
+            pid: 124,
+            ppid: 123,
+            exe_name_lower: "game.exe".into(),
+        };
+        let rank = |path, start| launch_match_rank(&pending, &registry, &process, path, start);
+        assert_eq!(rank(path, before - 1), None);
+        assert_eq!(rank(r"d:\elsewhere\game.exe", before), None);
+        let exact = rank(path, before).unwrap();
+        assert!(exact > rank(r"d:\games\one\child.exe", before + 1).unwrap());
+        assert!(can_handoff(&registry, "one", 10, 11, path, "game.exe"));
+        assert!(!can_handoff(&registry, "one", 10, 9, path, "game.exe"));
+        assert!(!can_handoff(
+            &registry,
+            "one",
+            10,
+            11,
+            r"d:\other\tool.exe",
+            "tool.exe"
+        ));
+        assert!(!can_handoff(&registry, "two", 10, 11, path, "game.exe"));
+    }
+
+    fn test_session() -> ActiveSession {
+        ActiveSession {
+            id: "s1".into(),
+            media_id: "g1".into(),
+            media_title: "Game".into(),
+            local_file_id: None,
+            executable_path: "game.exe".into(),
+            process_name: "game.exe".into(),
+            primary_pid: 123,
+            primary_start_time: 100,
+            primary_exit_code: None,
+            tracked_pids: HashMap::new(),
+            launch_source: "external".into(),
+            started_at: "2026-12-10T10:00:00Z".into(),
+            last_heartbeat_iso: "2026-12-10T10:00:30Z".into(),
+            total_duration_seconds: 30.0,
+            foreground_duration_seconds: 15.0,
+            is_foreground: false,
+            last_unbiased_100ns: 0,
+            last_persisted_at: Instant::now(),
+            device_id: "local".into(),
+        }
+    }
+
+    #[test]
+    fn one_tracker_owns_recovery_until_its_lock_is_released() {
+        let path = std::env::temp_dir().join(format!("veyview-{}.db", uuid::Uuid::new_v4()));
+        let conn = open_db(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE media(id TEXT PRIMARY KEY);
+            INSERT INTO media VALUES ('g1');
+            CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+            INSERT INTO settings VALUES ('sync_device_id','local');",
+        )
+        .unwrap();
+        let owner = TrackerDatabase::acquire(&path).unwrap().unwrap();
+        insert_session_db(&conn, &test_session()).unwrap();
+        assert!(TrackerDatabase::acquire(&path).unwrap().is_none());
+        let status = || {
+            conn.query_row("SELECT status FROM game_sessions", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(status(), "active");
+        drop(owner);
+        let successor = TrackerDatabase::acquire(&path).unwrap().unwrap();
+        assert_eq!(status(), "interrupted");
+        drop(successor);
+        drop(conn);
+        std::fs::remove_file(path.with_extension("db.tracker.lock")).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn retries_preserve_the_first_crash_and_frozen_duration() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE media(id TEXT PRIMARY KEY); INSERT INTO media VALUES ('g1');",
+        )
+        .unwrap();
+        ensure_game_sessions_table(&conn).unwrap();
+        let mut session = test_session();
+        insert_session_db(&conn, &session).unwrap();
+        record_primary_exit(&mut session.primary_exit_code, Some(0));
+        record_primary_exit(&mut session.primary_exit_code, Some(-7));
+        record_primary_exit(&mut session.primary_exit_code, Some(0));
+        session.total_duration_seconds = 42.0;
+        let end = "2026-12-10T10:00:42Z";
+        let mut pending = vec![FinishedSession::new(session, end, false)];
+        conn.execute_batch(
+            "CREATE TRIGGER fail_update BEFORE UPDATE ON game_sessions
+            BEGIN SELECT RAISE(ABORT,'temporary failure'); END;",
+        )
+        .unwrap();
+        persist_finished(&conn, &mut pending, |_| panic!("premature end event"));
+        assert_eq!(pending.len(), 1);
+        conn.execute_batch("DROP TRIGGER fail_update").unwrap();
+        let mut events = Vec::new();
+        persist_finished(&conn, &mut pending, |event| events.push(event.clone()));
+        assert!(pending.is_empty());
+        assert_eq!(events.len(), 1);
+        let row: (String, i64, String, f64) = conn
+            .query_row(
+                "SELECT status,exit_code,ended_at,total_duration_seconds FROM game_sessions",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("crashed".into(), -7, end.into(), 42.0));
+    }
 
     #[test]
     fn normalizes_windows_paths_consistently() {

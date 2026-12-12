@@ -537,9 +537,14 @@ fn show_main_window(app: &AppHandle) {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn perform_app_quit(app: &AppHandle) {
-    let tracker = app.state::<game_tracker::GameTrackerState>();
-    tracker.shutdown_and_flush();
-    app.exit(0);
+    if app.state::<game_tracker::GameTrackerState>().begin_quit() {
+        // The worker may already be waiting for the event loop to update the tray.
+        let app = app.clone();
+        std::thread::spawn(move || {
+            app.state::<game_tracker::GameTrackerState>().shutdown_and_flush();
+            app.exit(0);
+        });
+    }
 }
 
 #[tauri::command]

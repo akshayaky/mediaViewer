@@ -449,6 +449,46 @@ export class DatabaseService {
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_game_sessions_natural ON game_sessions(device_id, media_id, started_at) WHERE deleted_at IS NULL AND device_id IS NOT NULL;'
     );
 
+    // A single statement keeps the entire merge on one pooled SQLite connection.
+    await this.db.execute(`CREATE VIEW IF NOT EXISTS media_merge AS
+      SELECT NULL AS survivor, NULL AS duplicate, NULL AS stamp, NULL AS writer,
+             NULL AS old_engagement, NULL AS new_engagement WHERE 0`);
+    await this.db.execute(`CREATE TRIGGER IF NOT EXISTS merge_media_records
+      INSTEAD OF INSERT ON media_merge BEGIN
+        UPDATE local_file SET media_id = NEW.survivor WHERE media_id = NEW.duplicate;
+        UPDATE media_history SET media_id = NEW.survivor, updated_at = NEW.stamp, device_id = NEW.writer
+          WHERE media_id = NEW.duplicate AND deleted_at IS NULL;
+        UPDATE availability SET media_id = NEW.survivor, updated_at = NEW.stamp, device_id = NEW.writer
+          WHERE media_id = NEW.duplicate AND deleted_at IS NULL;
+        UPDATE notion_raw_records SET parsed_media_id = NEW.survivor WHERE parsed_media_id = NEW.duplicate;
+        UPDATE external_ids SET deleted_at = NEW.stamp, updated_at = NEW.stamp, device_id = NEW.writer
+          WHERE media_id = NEW.duplicate AND deleted_at IS NULL AND EXISTS (
+            SELECT 1 FROM external_ids e WHERE e.media_id = NEW.survivor AND e.deleted_at IS NULL
+              AND e.provider = external_ids.provider AND e.external_id = external_ids.external_id
+          );
+        UPDATE external_ids SET media_id = NEW.survivor, updated_at = NEW.stamp, device_id = NEW.writer
+          WHERE media_id = NEW.duplicate AND deleted_at IS NULL;
+        UPDATE media_skip_segments SET media_id = NEW.survivor, updated_at = NEW.stamp, device_id = NEW.writer
+          WHERE media_id = NEW.duplicate AND deleted_at IS NULL;
+
+        -- The originating device identifies a session and owns crash recovery.
+        UPDATE game_sessions SET deleted_at = NEW.stamp, updated_at = NEW.stamp
+          WHERE media_id = NEW.duplicate AND deleted_at IS NULL AND EXISTS (
+            SELECT 1 FROM game_sessions g WHERE g.media_id = NEW.survivor AND g.deleted_at IS NULL
+              AND g.device_id = game_sessions.device_id AND g.started_at = game_sessions.started_at
+          );
+        UPDATE game_sessions SET media_id = NEW.survivor, updated_at = NEW.stamp
+          WHERE media_id = NEW.duplicate AND deleted_at IS NULL;
+        UPDATE playback_progress SET deleted_at = NEW.stamp, updated_at = NEW.stamp, device_id = NEW.writer
+          WHERE media_id = NEW.duplicate AND deleted_at IS NULL;
+        UPDATE media SET deleted_at = NEW.stamp, updated_at = NEW.stamp, device_id = NEW.writer
+          WHERE id = NEW.duplicate AND deleted_at IS NULL;
+        UPDATE settings SET value = NEW.new_engagement
+          WHERE key = 'search_engagement' AND value = NEW.old_engagement AND NEW.new_engagement IS NOT NULL;
+        SELECT RAISE(ABORT, 'Search engagement changed during merge')
+          WHERE NEW.new_engagement IS NOT NULL AND changes() = 0;
+      END`);
+
     await this.resolveLocalDeviceId();
     await installJournal(this.db);
 
@@ -859,79 +899,16 @@ export class DatabaseService {
     const now = new Date().toISOString();
     const deviceId = await this.resolveLocalDeviceId();
 
-    try {
-      // 1. Relink local files
-      await this.db.execute('UPDATE local_file SET media_id = ? WHERE media_id = ?', [survivingId, duplicateId]);
+    const [engagement] = await this.db.select<{ value: string }[]>(
+      "SELECT value FROM settings WHERE key = 'search_engagement'"
+    );
+    const merged = engagement ? this.mergeSearchEngagement(engagement.value, survivingId, duplicateId) : null;
+    await this.db.execute(
+      'INSERT INTO media_merge (survivor, duplicate, stamp, writer, old_engagement, new_engagement) VALUES (?, ?, ?, ?, ?, ?)',
+      [survivingId, duplicateId, now, deviceId, engagement?.value ?? null, merged]
+    );
+    this.notifyGameRegistryChanged();
 
-      // 2. Relink history
-      await this.db.execute(
-        'UPDATE media_history SET media_id = ?, updated_at = ?, device_id = ? WHERE media_id = ? AND deleted_at IS NULL',
-        [survivingId, now, deviceId, duplicateId]
-      );
-
-      // 3. Relink availability
-      await this.db.execute(
-        'UPDATE availability SET media_id = ?, updated_at = ?, device_id = ? WHERE media_id = ? AND deleted_at IS NULL',
-        [survivingId, now, deviceId, duplicateId]
-      );
-
-      // 4. Relink notion raw records
-      await this.db.execute('UPDATE notion_raw_records SET parsed_media_id = ? WHERE parsed_media_id = ?', [survivingId, duplicateId]);
-
-      // 6. Handle external_ids reassignments without duplicate provider/external_id conflicts
-      await this.db.execute(
-        `UPDATE external_ids
-         SET deleted_at = ?, updated_at = ?, device_id = ?
-         WHERE media_id = ? AND deleted_at IS NULL
-         AND provider || ':' || external_id IN (
-           SELECT provider || ':' || external_id FROM external_ids WHERE media_id = ? AND deleted_at IS NULL
-         )`,
-        [now, now, deviceId, duplicateId, survivingId]
-      );
-      await this.db.execute(
-        'UPDATE external_ids SET media_id = ?, updated_at = ?, device_id = ? WHERE media_id = ? AND deleted_at IS NULL',
-        [survivingId, now, deviceId, duplicateId]
-      );
-
-      // Relink skip segments, game sessions & soft-delete duplicate playback progress
-      await this.db.execute(
-        'UPDATE media_skip_segments SET media_id = ?, updated_at = ?, device_id = ? WHERE media_id = ? AND deleted_at IS NULL',
-        [survivingId, now, deviceId, duplicateId]
-      );
-      await this.db.execute(
-        `UPDATE game_sessions SET media_id = ?, updated_at = ?, device_id = ?
-         WHERE media_id = ? AND deleted_at IS NULL
-         AND NOT EXISTS (
-           SELECT 1 FROM game_sessions gs2
-           WHERE gs2.media_id = ? AND gs2.device_id = game_sessions.device_id
-             AND gs2.started_at = game_sessions.started_at AND gs2.deleted_at IS NULL
-         )`,
-        [survivingId, now, deviceId, duplicateId, survivingId]
-      );
-      await this.db.execute(
-        'UPDATE game_sessions SET deleted_at = ?, updated_at = ?, device_id = ? WHERE media_id = ? AND deleted_at IS NULL',
-        [now, now, deviceId, duplicateId]
-      );
-      await this.db.execute(
-        'UPDATE playback_progress SET deleted_at = ?, updated_at = ?, device_id = ? WHERE media_id = ? AND deleted_at IS NULL',
-        [now, now, deviceId, duplicateId]
-      );
-
-      // 7. Soft-delete duplicate media row
-      await this.db.execute(
-        'UPDATE media SET deleted_at = ?, updated_at = ?, device_id = ? WHERE id = ? AND deleted_at IS NULL',
-        [now, now, deviceId, duplicateId]
-      );
-
-      // 8. Merge search_engagement stats in settings
-      await this.mergeSearchEngagement(survivingId, duplicateId);
-      this.notifyGameRegistryChanged();
-    } catch (err) {
-      console.error('Failed to merge media entities:', err);
-      throw err;
-    }
-
-    // Update surviving media with overrides if provided
     if (overrides) {
       const survivingMedia = await this.getMediaById(survivingId);
       if (survivingMedia) {
@@ -1811,11 +1788,10 @@ export class DatabaseService {
     }
   }
 
-  private async mergeSearchEngagement(survivingId: string, duplicateId: string): Promise<void> {
+  private mergeSearchEngagement(raw: string, survivingId: string, duplicateId: string): string | null {
     try {
-      const settings = await this.getSettings();
-      const map = settings.search_engagement;
-      if (!map || !(duplicateId in map)) return;
+      const map: Record<string, MediaEngagementEntry> = JSON.parse(raw);
+      if (!map || !(duplicateId in map)) return null;
 
       const dup = map[duplicateId];
       const surv = map[survivingId] || { openCount: 0, searchHitCount: 0 };
@@ -1835,9 +1811,10 @@ export class DatabaseService {
         },
       };
       delete next[duplicateId];
-      await this.saveSetting('search_engagement', next);
+      return JSON.stringify(next);
     } catch (err) {
       console.warn('Failed to merge search engagement:', err);
+      return null;
     }
   }
 

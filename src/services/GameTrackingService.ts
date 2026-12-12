@@ -77,8 +77,9 @@ class GameTrackingService {
         this.setActiveSessions(event.payload || []);
       });
 
-      const unEnded = await listen<{ mediaId: string }>('game-session-ended', event => {
-        const next = this.activeSessions.filter(s => s.mediaId !== event.payload.mediaId);
+      const unEnded = await listen<{ id: string }>('game-session-ended', event => {
+        // A retry may finish after this game has already been relaunched.
+        const next = this.activeSessions.filter(s => s.id !== event.payload.id);
         this.setActiveSessions(next);
         this.emitSessionsChanged();
       });

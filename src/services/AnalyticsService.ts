@@ -779,17 +779,15 @@ export function buildAnalyticsReport(
       if (d) yearsSet.add(d.year);
     }
   }
-  for (const gs of dataset.gameSessions || []) {
-    const d = parseAnalyticsDate(gs.started_at);
-    if (d) yearsSet.add(d.year);
-  }
-  const availableYears = Array.from(yearsSet).sort((a, b) => b - a);
-
   // Derive current status per media
   const derivedStatusByMediaId: Record<string, MediaStatus> = {};
   for (const m of dataset.media) {
     derivedStatusByMediaId[m.id] = deriveCurrentStatus(historyByMedia.get(m.id) || []);
   }
+
+  const gaming = buildGamingAnalyticsReport(dataset, filters, mediaById, nowDate, derivedStatusByMediaId);
+  for (const year of gaming.availableYears) yearsSet.add(year);
+  const availableYears = Array.from(yearsSet).sort((a, b) => b - a);
 
   // Filter catalog items by Type and Status
   const matchingMedia = dataset.media.filter(m => {
@@ -1216,16 +1214,7 @@ export function buildAnalyticsReport(
     const resolved = finEvents + abanEvents;
 
     if (type === 'VideoGame') {
-      const gameWindowSeconds = (dataset.gameSessions || [])
-        .filter(gs => {
-          if (!typeIds.has(gs.media_id)) return false;
-          const d = parseAnalyticsDate(gs.started_at);
-          return d ? isDayKeyInBounds(d.dayKey, startDayKey, endDayKey) : false;
-        })
-        .reduce((acc, gs) => acc + (gs.total_duration_seconds || 0), 0);
-      if (gameWindowSeconds > 0) {
-        mins = Math.round(gameWindowSeconds / 60);
-      }
+      mins = Math.round(gaming.totalRunningSeconds / 60);
     }
 
     return {
@@ -1936,8 +1925,6 @@ export function buildAnalyticsReport(
     .sort((a, b) => b.totalEngagement - a.totalEngagement)
     .slice(0, 12);
 
-  const gaming = buildGamingAnalyticsReport(dataset, filters, mediaById, nowDate);
-
   return {
     generatedAtDayKey: todayKey,
     availableYears,
@@ -2109,11 +2096,46 @@ function getWeekBucketInfo(parsed: ParsedAnalyticsDate): { key: string; label: s
   return { key: mondayKey, label };
 }
 
+// Only cumulative counters are persisted. Apportion them across local midnights
+// using elapsed time, including the actual length of days with DST transitions.
+function gameSessionDays(gs: GameSession) {
+  const parts: { date: ParsedAnalyticsDate; session: GameSession }[] = [];
+  const start = parseAnalyticsDate(gs.started_at);
+  if (!start) return parts;
+  const end = parseAnalyticsDate(gs.ended_at || gs.last_heartbeat)?.timestampMs ?? start.timestampMs;
+  const elapsed = end - start.timestampMs;
+  const total = Math.max(0, gs.total_duration_seconds || 0);
+  const foreground = Math.min(total, Math.max(0, gs.foreground_duration_seconds || 0));
+  let date = start;
+  do {
+    const midnight = new Date(date.year, date.month - 1, date.day + 1).getTime();
+    const until = Math.min(midnight, end);
+    const fraction = elapsed > 0 ? (until - date.timestampMs) / elapsed : 1;
+    parts.push({
+      date,
+      session: {
+        ...gs,
+        started_at: date === start ? gs.started_at : new Date(date.timestampMs).toISOString(),
+        ended_at: gs.ended_at && until < end ? new Date(until).toISOString() : gs.ended_at,
+        last_heartbeat: until < end ? new Date(until).toISOString() : gs.last_heartbeat,
+        total_duration_seconds: total * fraction,
+        foreground_duration_seconds: foreground * fraction,
+      },
+    });
+    if (midnight >= end || !Number.isFinite(midnight) || midnight <= date.timestampMs) break;
+    const next = parseAnalyticsDate(new Date(midnight).toISOString());
+    if (!next) break;
+    date = next;
+  } while (date.timestampMs < end);
+  return parts;
+}
+
 export function buildGamingAnalyticsReport(
   dataset: AnalyticsDataset,
   filters: AnalyticsFilterState = DEFAULT_ANALYTICS_FILTERS,
   mediaByIdInput?: Record<string, Media>,
-  nowDate: Date = new Date()
+  nowDate: Date = new Date(),
+  currentStatuses?: Record<string, MediaStatus>
 ): GamingAnalyticsReport {
   const todayKey = dayKeyFromLocalDate(nowDate);
   const mediaById: Record<string, Media> = mediaByIdInput || {};
@@ -2130,38 +2152,43 @@ export function buildGamingAnalyticsReport(
     filters.customDateEnd
   );
 
-  const allSessions = (dataset.gameSessions || []).filter(gs => {
-    const media = mediaById[gs.media_id];
-    return Boolean(media && media.type === 'VideoGame');
-  });
-
-  const yearsSet = new Set<number>();
-  const sessionsCountAllByGame = new Map<string, number>();
-  for (const gs of allSessions) {
-    const d = parseAnalyticsDate(gs.started_at);
-    if (d) yearsSet.add(d.year);
-    sessionsCountAllByGame.set(gs.media_id, (sessionsCountAllByGame.get(gs.media_id) || 0) + 1);
+  const gameIds = new Set(dataset.media.filter(m => m.type === 'VideoGame').map(m => m.id));
+  const included = new Set<string>();
+  for (const id of gameIds) {
+    if (filters.mediaType !== 'All' && filters.mediaType !== 'VideoGame') continue;
+    if (filters.status !== 'All') {
+      const status = currentStatuses?.[id] ?? deriveCurrentStatus(dataset.history.filter(h => h.media_id === id));
+      if (status !== filters.status) continue;
+    }
+    included.add(id);
   }
 
-  const availableGames = dataset.media
-    .filter(m => m.type === 'VideoGame')
-    .sort((a, b) => {
-      const ca = sessionsCountAllByGame.get(a.id) || 0;
-      const cb = sessionsCountAllByGame.get(b.id) || 0;
-      if ((ca > 0) !== (cb > 0)) return ca > 0 ? -1 : 1;
-      return a.title.localeCompare(b.title);
+  const yearsSet = new Set<number>();
+  const played = new Set<string>();
+  const filteredSessions: GameSession[] = [];
+  const days = new Map<string, ReturnType<typeof gameSessionDays>>();
+  for (const gs of dataset.gameSessions || []) {
+    if (!gameIds.has(gs.media_id) || !mediaById[gs.media_id]) continue;
+    played.add(gs.media_id);
+    const parts = gameSessionDays(gs);
+    for (const part of parts) yearsSet.add(part.date.year);
+    if (!included.has(gs.media_id)) continue;
+    if (filters.gameId && filters.gameId !== 'all' && filters.gameId !== gs.media_id) continue;
+    const inRange = parts.filter(p => isDayKeyInBounds(p.date.dayKey, startDayKey, endDayKey));
+    if (!inRange.length) continue;
+    days.set(gs.id, inRange);
+    const last = inRange[inRange.length - 1].session;
+    filteredSessions.push({
+      ...last,
+      started_at: inRange[0].session.started_at,
+      total_duration_seconds: inRange.reduce((sum, p) => sum + p.session.total_duration_seconds, 0),
+      foreground_duration_seconds: inRange.reduce((sum, p) => sum + p.session.foreground_duration_seconds, 0),
     });
-
-  const selectedGameId = filters.gameId && filters.gameId !== 'all' ? filters.gameId : null;
-
-  const filteredSessions = allSessions
-    .filter(gs => {
-      if (selectedGameId && gs.media_id !== selectedGameId) return false;
-      const d = parseAnalyticsDate(gs.started_at);
-      if (!d) return false;
-      return isDayKeyInBounds(d.dayKey, startDayKey, endDayKey);
-    })
-    .sort((a, b) => b.started_at.localeCompare(a.started_at));
+  }
+  filteredSessions.sort((a, b) => b.started_at.localeCompare(a.started_at));
+  const availableGames = dataset.media
+    .filter(m => gameIds.has(m.id))
+    .sort((a, b) => Number(played.has(b.id)) - Number(played.has(a.id)) || a.title.localeCompare(b.title));
 
   let totalRunningSeconds = 0;
   let totalForegroundSeconds = 0;
@@ -2188,7 +2215,7 @@ export function buildGamingAnalyticsReport(
     label: string;
     totalSeconds: number;
     foregroundSeconds: number;
-    sessionCount: number;
+    sessionIds: Set<string>;
     mediaIds: Set<string>;
   };
   const dailyBuckets = new Map<string, MutableTimeBucket>();
@@ -2205,12 +2232,12 @@ export function buildGamingAnalyticsReport(
   ) => {
     let b = map.get(key);
     if (!b) {
-      b = { key, label, totalSeconds: 0, foregroundSeconds: 0, sessionCount: 0, mediaIds: new Set() };
+      b = { key, label, totalSeconds: 0, foregroundSeconds: 0, sessionIds: new Set(), mediaIds: new Set() };
       map.set(key, b);
     }
     b.totalSeconds += gs.total_duration_seconds || 0;
     b.foregroundSeconds += gs.foreground_duration_seconds || 0;
-    b.sessionCount += 1;
+    b.sessionIds.add(gs.id);
     b.mediaIds.add(gs.media_id);
   };
 
@@ -2256,20 +2283,19 @@ export function buildGamingAnalyticsReport(
       gameAgg.lastPlayedAt = playedStamp;
     }
 
-    const parsed = parseAnalyticsDate(gs.started_at);
-    if (parsed) {
+    for (const { date: parsed, session: part } of days.get(gs.id) || []) {
       const dayLabel = `${MONTH_NAMES[parsed.month - 1]} ${String(parsed.day).padStart(2, '0')}`;
-      pushToBucket(dailyBuckets, parsed.dayKey, dayLabel, gs);
+      pushToBucket(dailyBuckets, parsed.dayKey, dayLabel, part);
 
       const week = getWeekBucketInfo(parsed);
-      pushToBucket(weeklyBuckets, week.key, week.label, gs);
+      pushToBucket(weeklyBuckets, week.key, week.label, part);
 
       const monthKey = `${parsed.year}-${String(parsed.month).padStart(2, '0')}`;
       const monthLabel = `${MONTH_NAMES[parsed.month - 1]} ${String(parsed.year).slice(-2)}`;
-      pushToBucket(monthlyBuckets, monthKey, monthLabel, gs);
+      pushToBucket(monthlyBuckets, monthKey, monthLabel, part);
 
       const yearKey = String(parsed.year);
-      pushToBucket(yearlyBuckets, yearKey, yearKey, gs);
+      pushToBucket(yearlyBuckets, yearKey, yearKey, part);
 
       let cell = dailyMap[parsed.dayKey];
       if (!cell) {
@@ -2283,11 +2309,11 @@ export function buildGamingAnalyticsReport(
         };
         dailyMap[parsed.dayKey] = cell;
       }
-      cell.totalSeconds += total;
-      cell.foregroundSeconds += fg;
+      cell.totalSeconds += part.total_duration_seconds;
+      cell.foregroundSeconds += part.foreground_duration_seconds;
       cell.sessionCount += 1;
       if (!cell.mediaIds.includes(media.id)) cell.mediaIds.push(media.id);
-      cell.sessions.push({ session: gs, media });
+      cell.sessions.push({ session: part, media });
     }
   }
 
@@ -2299,7 +2325,7 @@ export function buildGamingAnalyticsReport(
         label: b.label,
         totalSeconds: b.totalSeconds,
         foregroundSeconds: b.foregroundSeconds,
-        sessionCount: b.sessionCount,
+        sessionCount: b.sessionIds.size,
         mediaIds: Array.from(b.mediaIds),
       }));
 

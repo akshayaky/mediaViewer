@@ -104,6 +104,59 @@ describe('Game Playtime Tracking & Analytics', () => {
     expect(await dbService.getAllGameSessions()).toHaveLength(0);
   });
 
+  it('merges by the originating device and rolls back all relinks on failure', async () => {
+    const db = await dbService.getSqliteExecutor();
+    const started_at = '2026-12-01T10:00:00Z';
+    await dbService.saveMedia(makeGame('keep', 'Game'));
+    await dbService.saveMedia(makeGame('dup', 'Duplicate'));
+    await dbService.saveHistory({ id: 'log', media_id: 'dup', status: 'Currently', source: 'Manual', created_at: started_at });
+    await dbService.saveSetting('search_engagement', { dup: { openCount: 1, searchHitCount: 2 } });
+    for (const [id, media_id, device_id] of [
+      ['original', 'keep', 'pc1'], ['duplicate', 'dup', 'pc1'], ['other', 'dup', 'pc2'], ['third', 'dup', 'pc3']
+    ]) {
+      await dbService.saveGameSession(makeSession({ id, media_id, device_id, started_at, status: 'active' }));
+    }
+    await db.execute(`CREATE TRIGGER fail_merge BEFORE UPDATE OF media_id ON game_sessions
+      BEGIN SELECT RAISE(ABORT, 'simulated failure'); END`);
+    try {
+      await expect(dbService.mergeMediaEntities('keep', 'dup')).rejects.toThrow('simulated failure');
+      expect(await dbService.getHistoryForMedia('dup')).toHaveLength(1);
+      expect(await dbService.getGameSessionsForMedia('dup')).toHaveLength(3);
+    } finally {
+      await db.execute('DROP TRIGGER fail_merge');
+    }
+    await dbService.mergeMediaEntities('keep', 'dup');
+    const sessions = await dbService.getGameSessionsForMedia('keep');
+    expect(sessions.map(s => s.device_id).sort()).toEqual(['pc1', 'pc2', 'pc3']);
+    expect(sessions.some(s => s.id === 'duplicate')).toBe(false);
+    expect((await dbService.getSettings()).search_engagement).toEqual({ keep: { openCount: 1, searchHitCount: 2 } });
+  });
+
+  it('splits running and foreground counters at local midnight and counts a session once per bucket', () => {
+    const dataset: AnalyticsDataset = {
+      media: [makeGame('g', 'Game')], history: [], playbackProgress: [], localFiles: [], searchEngagement: {},
+      gameSessions: [makeSession({
+        id: 'night', media_id: 'g', started_at: '2026-12-31T23:00:00', ended_at: '2027-01-01T02:00:00',
+        total_duration_seconds: 9000, foreground_duration_seconds: 5400,
+      })],
+    };
+    const full = buildAnalyticsReport(dataset);
+    expect(full.gaming.totalSessions).toBe(1);
+    expect(full.gaming.bucketsByGranularity.weekly[0].sessionCount).toBe(1);
+    expect(full.gaming.bucketsByGranularity.yearly.map(b => b.totalSeconds)).toEqual([3000, 6000]);
+    expect(full.gaming.heatmap.longestStreakDays).toBe(2);
+    expect(full.gaming.heatmap.dailyMap['2027-01-01'].sessions[0].session.foreground_duration_seconds).toBe(3600);
+    const scoped = buildAnalyticsReport(dataset, {
+      ...DEFAULT_ANALYTICS_FILTERS, timeframe: 'custom', customDateStart: '2027-01-01', customDateEnd: '2027-01-01',
+    });
+    expect(scoped.gaming.totalRunningSeconds).toBe(6000);
+    expect(scoped.gaming.longestSession?.durationSeconds).toBe(6000);
+    expect(scoped.breakdowns.byType.find(t => t.type === 'VideoGame')?.estimatedMinutes).toBe(100);
+    expect(buildAnalyticsReport(dataset, { ...DEFAULT_ANALYTICS_FILTERS, mediaType: 'Film' }).gaming.totalSessions).toBe(0);
+    expect(buildAnalyticsReport(dataset, { ...DEFAULT_ANALYTICS_FILTERS, status: 'Finished' }).gaming.totalSessions).toBe(0);
+    expect(buildGamingAnalyticsReport(dataset, { ...DEFAULT_ANALYTICS_FILTERS, status: 'Planned' }).totalSessions).toBe(1);
+  });
+
   it('syncs game sessions across devices via delta export/apply and prevents duplicates', async () => {
     const g1 = makeGame('game_sync_1', 'Hades');
     await dbService.saveMedia(g1);
