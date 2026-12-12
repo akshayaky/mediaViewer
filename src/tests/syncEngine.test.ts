@@ -122,6 +122,27 @@ async function createIsolatedExecutor(): Promise<SqliteExecutor> {
       deleted_at TEXT,
       device_id TEXT
     )`,
+    `CREATE TABLE game_sessions (
+      id TEXT PRIMARY KEY,
+      media_id TEXT NOT NULL,
+      local_file_id TEXT,
+      executable_path TEXT,
+      process_name TEXT,
+      pid INTEGER,
+      process_start_time INTEGER,
+      launch_source TEXT NOT NULL DEFAULT 'external',
+      started_at TEXT NOT NULL,
+      ended_at TEXT,
+      last_heartbeat TEXT NOT NULL,
+      total_duration_seconds REAL NOT NULL DEFAULT 0,
+      foreground_duration_seconds REAL NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active',
+      exit_code INTEGER,
+      device_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      deleted_at TEXT
+    )`,
     `CREATE TABLE settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
@@ -166,6 +187,7 @@ async function createIsolatedExecutor(): Promise<SqliteExecutor> {
     `CREATE UNIQUE INDEX idx_external_ids_provider_ext ON external_ids(provider, external_id) WHERE deleted_at IS NULL`,
     `CREATE UNIQUE INDEX idx_playback_progress_media_ep ON playback_progress(media_id, season, episode) WHERE deleted_at IS NULL`,
     `CREATE UNIQUE INDEX idx_skip_segments_lookup ON media_skip_segments(external_id, season, episode) WHERE deleted_at IS NULL`,
+    `CREATE UNIQUE INDEX idx_game_sessions_natural ON game_sessions(device_id, media_id, started_at) WHERE deleted_at IS NULL AND device_id IS NOT NULL`,
   ];
 
   for (const sql of statements) {
@@ -285,6 +307,7 @@ async function seedMedia(
       playback_progress: [],
       media_skip_segments: [],
       availability: [],
+      game_sessions: [],
     },
   };
   await applyDelta(payload, executor);
@@ -651,6 +674,7 @@ describe('Phase 3: LAN Transport & SyncEngine', () => {
             playback_progress: [],
             media_skip_segments: [],
             availability: [],
+            game_sessions: [],
           },
         },
       }),

@@ -12,9 +12,11 @@ import {
   ChevronLeft,
   ChevronRight,
   Search,
-  BarChart3
+  BarChart3,
+  Power
 } from 'lucide-react';
 import { dbService } from '../services/DatabaseService';
+import { gameTrackingService } from '../services/GameTrackingService';
 import { getSidebarAccentColors } from '../helper/mediaDetailTheme';
 import { useIsVirtualKeyboardOpen, useMobileBackHandler } from '../helper/mobileBackStack';
 import { useTvMode } from '../tv/TvModeContext';
@@ -304,15 +306,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
              {!effectiveCollapsed && <span className="whitespace-nowrap font-medium transition-colors group-hover:text-white/60">SQLite Engine Ready</span>}
            </div>
            {!effectiveCollapsed && (
-             <span
-               className={`font-mono text-[10px] tracking-tighter ${colorTransitionClass}`}
-               style={{
-                 color: accentColors ? accentColors.inactiveForeground : 'rgba(255, 255, 255, 0.3)',
-                 opacity: accentColors ? 0.5 : 1,
-               }}
-             >
-               v1.0.0
-             </span>
+             <div className="flex items-center gap-2">
+               <span
+                 className={`font-mono text-[10px] tracking-tighter ${colorTransitionClass}`}
+                 style={{
+                   color: accentColors ? accentColors.inactiveForeground : 'rgba(255, 255, 255, 0.3)',
+                   opacity: accentColors ? 0.5 : 1,
+                 }}
+               >
+                 v1.0.0
+               </span>
+               {typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && !/Android/i.test(navigator.userAgent) && (
+                 <button
+                   type="button"
+                   onClick={() => void gameTrackingService.quitApplication()}
+                   title="Quit Veyview Completely"
+                   aria-label="Quit Veyview Completely"
+                   className="p-1.5 rounded-lg text-white/40 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                 >
+                   <Power className="w-3.5 h-3.5" />
+                 </button>
+               )}
+             </div>
            )}
          </div>
        </aside>

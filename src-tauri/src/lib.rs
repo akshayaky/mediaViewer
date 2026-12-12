@@ -1,4 +1,5 @@
 mod extension_server;
+mod game_tracker;
 mod local_files;
 mod native_player;
 mod stream_server;
@@ -7,7 +8,11 @@ mod discovery;
 
 use std::path::Path;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use tauri::AppHandle;
+use tauri::{
+    menu::{MenuBuilder, MenuItemBuilder},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Manager, WindowEvent,
+};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_fs::FsExt;
@@ -521,11 +526,41 @@ fn is_tv_device() -> bool {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn perform_app_quit(app: &AppHandle) {
+    let tracker = app.state::<game_tracker::GameTrackerState>();
+    tracker.shutdown_and_flush();
+    app.exit(0);
+}
+
 #[tauri::command]
-fn tv_exit_app(window: tauri::Window) -> Result<(), String> {
+fn quit_app(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        perform_app_quit(&app);
+        Ok(())
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = app;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn tv_exit_app(app: tauri::AppHandle, window: tauri::Window) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
-        let _ = window;
+        let _ = (app, window);
         let vm_ptr = ndk_context::android_context().vm();
         if !vm_ptr.is_null() {
             unsafe {
@@ -548,7 +583,10 @@ fn tv_exit_app(window: tauri::Window) -> Result<(), String> {
     }
     #[cfg(not(target_os = "android"))]
     {
-        window.close().map_err(|e| e.to_string())
+        let _ = window;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        perform_app_quit(&app);
+        Ok(())
     }
 }
 
@@ -558,12 +596,71 @@ pub fn run() {
         .manage(native_player::PlayerManager::new())
         .manage(sync_server::SyncServerState::new())
         .manage(extension_server::ExtensionServerState::new())
+        .manage(game_tracker::GameTrackerState::new())
         .plugin(tauri_plugin_sql::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_android_fs::builder().build())
+        .setup(|app| {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                let app_handle = app.handle().clone();
+                let fallback_db = app.path().app_config_dir().ok().map(|d| d.join("test.db"));
+                app.state::<game_tracker::GameTrackerState>()
+                    .start_worker_if_needed(app_handle.clone(), fallback_db);
+
+                let show_item = MenuItemBuilder::with_id("tray_show", "Open Veyview").build(app)?;
+                let quit_item = MenuItemBuilder::with_id("tray_quit", "Quit Veyview").build(app)?;
+                let tray_menu = MenuBuilder::new(app)
+                    .item(&show_item)
+                    .separator()
+                    .item(&quit_item)
+                    .build()?;
+
+                let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+                    .menu(&tray_menu)
+                    .tooltip("Veyview")
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match event.id().as_ref() {
+                        "tray_show" => show_main_window(app),
+                        "tray_quit" => perform_app_quit(app),
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            show_main_window(tray.app_handle());
+                        }
+                    });
+
+                if let Some(icon) = app.default_window_icon().cloned() {
+                    tray_builder = tray_builder.icon(icon);
+                }
+                let _ = tray_builder.build(app)?;
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    let quitting = window
+                        .app_handle()
+                        .state::<game_tracker::GameTrackerState>()
+                        .is_quitting();
+                    if !quitting {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             greet,
             select_folder,
@@ -605,6 +702,12 @@ pub fn run() {
             is_window_maximized,
             is_tv_device,
             tv_exit_app,
+            quit_app,
+            game_tracker::game_tracker_init,
+            game_tracker::game_tracker_refresh_registry,
+            game_tracker::game_tracker_set_external_detection,
+            game_tracker::game_tracker_get_active_sessions,
+            game_tracker::game_tracker_launch_game,
             sync_server::sync_server_get_local_ips,
             discovery::sync_discovery_lookup,
             discovery::sync_discovery_start,

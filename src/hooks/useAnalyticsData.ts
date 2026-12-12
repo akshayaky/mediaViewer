@@ -56,11 +56,13 @@ export function useAnalyticsData(): UseAnalyticsDataResult {
     window.addEventListener('library-scanned', handleRefresh);
     window.addEventListener('focus', handleRefresh);
     window.addEventListener('veyview:group-updated', handleRefresh);
+    window.addEventListener('veyview:game-sessions-updated', handleRefresh);
     return () => {
       ++requestIdRef.current;
       window.removeEventListener('library-scanned', handleRefresh);
       window.removeEventListener('focus', handleRefresh);
       window.removeEventListener('veyview:group-updated', handleRefresh);
+      window.removeEventListener('veyview:game-sessions-updated', handleRefresh);
     };
   }, [refresh]);
 

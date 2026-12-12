@@ -686,7 +686,9 @@ export const TypeBreakdownCards: React.FC<TypeBreakdownCardsProps> = ({ rows, on
             </span>
             <span>
               {row.type === 'VideoGame'
-                ? `${row.rewatches} replays`
+                ? row.estimatedMinutes > 0
+                  ? `${formatMinutesCompact(row.estimatedMinutes)} played · ${row.rewatches} replays`
+                  : `${row.rewatches} replays`
                 : row.type === 'TV Series'
                   ? `${row.episodeCount} ep logs · ${formatMinutesCompact(row.estimatedMinutes)}`
                   : `${formatMinutesCompact(row.estimatedMinutes)} watched`}

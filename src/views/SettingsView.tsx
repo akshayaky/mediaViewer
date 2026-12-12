@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { dbService } from '../services/DatabaseService';
+import { gameTrackingService } from '../services/GameTrackingService';
 import { DEFAULT_EXTENSION_API_PORT, extensionBridgeService } from '../services/ExtensionBridgeService';
 import { localScannerService, isTauri } from '../services/LocalScannerService';
 import { invoke } from '@tauri-apps/api/core';
@@ -228,6 +229,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
   const [autoplayNext, setAutoplayNext] = useState<boolean>(settings.autoplay_next_episode !== false);
   const [autoSkipIntro, setAutoSkipIntro] = useState<boolean>(Boolean(settings.auto_skip_intro));
   const [autoSkipRecap, setAutoSkipRecap] = useState<boolean>(Boolean(settings.auto_skip_recap));
+  const [externalGameDetection, setExternalGameDetection] = useState<boolean>(
+    settings.external_game_detection_enabled !== false
+  );
   const [sidebarHideEnabled, setSidebarHideEnabled] = useState(settings.sidebar_hide_enabled !== false);
   const [uiPreferences, setUiPreferences] = useState<UiPreferences>({
     home_card_orientation: 'landscape',
@@ -290,6 +294,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
       setAutoplayNext(nextSettings.autoplay_next_episode !== false);
       setAutoSkipIntro(Boolean(nextSettings.auto_skip_intro));
       setAutoSkipRecap(Boolean(nextSettings.auto_skip_recap));
+      setExternalGameDetection(nextSettings.external_game_detection_enabled !== false);
       setSidebarHideEnabled(nextSettings.sidebar_hide_enabled !== false);
       setExtensionPort(extensionBridgeService.getActivePort() || nextSettings.extension_api_port || DEFAULT_EXTENSION_API_PORT);
       void extensionBridgeService.getOrCreateToken().then(token => {
@@ -1159,6 +1164,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ isCollapsed, initial
               </div>
             </SettingsRow>
           </SettingsSection>
+
+          {/* Section 4: Game Playtime Tracking */}
+          {!isAndroid && (
+            <SettingsSection
+              title="Game Playtime Tracking"
+              description="Automatic background tracking for games launched from Veyview or external launchers like Steam and Epic Games."
+              icon={<Gamepad2 className="w-5 h-5 text-[#E27D12]" />}
+            >
+              <SettingsRow
+                title="Automatic External Game Detection"
+                description="Periodically scan running processes and match registered library game executables launched outside Veyview."
+              >
+                <SettingsToggle
+                  checked={externalGameDetection}
+                  ariaLabel="Toggle automatic external game detection"
+                  onChange={async (val) => {
+                    setExternalGameDetection(val);
+                    await gameTrackingService.setExternalDetectionEnabled(val);
+                    setSavedMessage(`External game detection ${val ? 'enabled' : 'disabled'}.`);
+                    setTimeout(() => setSavedMessage(''), 3000);
+                  }}
+                />
+              </SettingsRow>
+
+              <SettingsRow
+                title="Background System Tray Operation"
+                description="Closing the main window minimizes Veyview to the system tray so active playtime tracking continues uninterrupted."
+              >
+                <button
+                  type="button"
+                  onClick={() => void gameTrackingService.quitApplication()}
+                  className="bg-[#181a26] hover:bg-red-950/30 text-gray-200 hover:text-red-400 border border-[#2b3044] hover:border-red-500/40 px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer"
+                >
+                  Quit Veyview Completely
+                </button>
+              </SettingsRow>
+            </SettingsSection>
+          )}
         </div>
       )}
 

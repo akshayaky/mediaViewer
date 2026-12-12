@@ -16,6 +16,7 @@ import { useSectionSwipe } from './hooks/useSectionSwipe';
 import { dbService } from './services/DatabaseService';
 import { syncEngine } from './sync/syncEngine';
 import { extensionBridgeService } from './services/ExtensionBridgeService';
+import { gameTrackingService } from './services/GameTrackingService';
 import { LocalFile, Media, MediaHistory, SelectMediaOptions } from './types/media';
 import { animateAccentTransition, getAccentRgb } from './helper/mediaDetailTheme';
 import { useTvMode } from './tv/TvModeContext';
@@ -177,6 +178,7 @@ export function App() {
         await syncEngine.restoreAvailabilityCache();
         void syncEngine.startAutoSync();
         if (!isAndroid) {
+          void gameTrackingService.init();
           void extensionBridgeService.start((media) => {
             setIsUniversalSearchOpen(false);
             handleSelectMedia(media);
@@ -246,6 +248,7 @@ export function App() {
       unsubRemotePlay();
       syncEngine.stopAutoSync();
       void extensionBridgeService.stop();
+      gameTrackingService.stop();
     };
   }, []);
 

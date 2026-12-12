@@ -45,8 +45,9 @@ import {
 import { WatchDensityHeatmap } from '../components/analytics/WatchDensityHeatmap';
 import { OverlapCalendarSection } from '../components/analytics/OverlapCalendarSection';
 import { LibraryHealthPanel } from '../components/analytics/LibraryHealthPanel';
+import { GamingAnalyticsSection } from '../components/analytics/GamingAnalyticsSection';
 
-type AnalyticsSubTab = 'overview' | 'content' | 'density' | 'calendar' | 'library';
+type AnalyticsSubTab = 'overview' | 'gaming' | 'content' | 'density' | 'calendar' | 'library';
 
 interface AnalyticsViewProps {
   onSelectMedia: (media: Media) => void;
@@ -55,6 +56,7 @@ interface AnalyticsViewProps {
 
 const SUB_TABS: Array<{ id: AnalyticsSubTab; label: string; icon: React.ElementType }> = [
   { id: 'overview', label: 'Overview', icon: BarChart3 },
+  { id: 'gaming', label: 'Gaming', icon: Gamepad2 },
   { id: 'content', label: 'Content & Taste', icon: Sparkles },
   { id: 'density', label: 'Watch Density', icon: Flame },
   { id: 'calendar', label: 'Overlap Calendar', icon: CalendarDays },
@@ -89,6 +91,9 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ onSelectMedia, isC
 
   const isDefaultFilters =
     filters.timeframe === DEFAULT_ANALYTICS_FILTERS.timeframe &&
+    !filters.customDateStart &&
+    !filters.customDateEnd &&
+    (filters.gameId ?? 'all') === 'all' &&
     filters.mediaType === DEFAULT_ANALYTICS_FILTERS.mediaType &&
     filters.status === DEFAULT_ANALYTICS_FILTERS.status &&
     filters.includeRewatches === DEFAULT_ANALYTICS_FILTERS.includeRewatches;
@@ -216,12 +221,49 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ onSelectMedia, isC
               <option value="last_12m">Last 12 Months</option>
               <option value="last_90d">Last 90 Days</option>
               <option value="last_30d">Last 30 Days</option>
+              <option value="custom">Custom Range</option>
               {report?.availableYears.map(year => (
                 <option key={year} value={`year:${year}`}>
                   Year {year}
                 </option>
               ))}
             </select>
+
+            {filters.timeframe === 'custom' && (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="date"
+                  aria-label="Start date"
+                  value={filters.customDateStart || ''}
+                  onChange={e => updateFilter('customDateStart', e.target.value)}
+                  className="bg-[#12141d] border border-[#232736] text-gray-200 text-xs font-medium rounded-lg px-2 py-1 focus:outline-none focus:border-[#E27D12]"
+                />
+                <span className="text-xs text-gray-500">to</span>
+                <input
+                  type="date"
+                  aria-label="End date"
+                  value={filters.customDateEnd || ''}
+                  onChange={e => updateFilter('customDateEnd', e.target.value)}
+                  className="bg-[#12141d] border border-[#232736] text-gray-200 text-xs font-medium rounded-lg px-2 py-1 focus:outline-none focus:border-[#E27D12]"
+                />
+              </div>
+            )}
+
+            {(activeSubTab === 'gaming' || filters.mediaType === 'VideoGame') && report && (
+              <select
+                aria-label="Game filter"
+                value={filters.gameId || 'all'}
+                onChange={e => updateFilter('gameId', e.target.value)}
+                className="bg-[#12141d] border border-[#232736] text-gray-200 text-xs font-medium rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-purple-400 max-w-[200px]"
+              >
+                <option value="all">All Games</option>
+                {report.gaming.availableGames.map(g => (
+                  <option key={g.id} value={g.id}>
+                    {g.title}
+                  </option>
+                ))}
+              </select>
+            )}
 
             {/* Media Type */}
             <select
@@ -491,7 +533,18 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({ onSelectMedia, isC
             </div>
           )}
 
-          {/* 2. CONTENT & TASTE TAB */}
+          {/* 2. GAMING TAB */}
+          {activeSubTab === 'gaming' && (
+            <GamingAnalyticsSection
+              gaming={report.gaming}
+              generatedAtDayKey={report.generatedAtDayKey}
+              selectedGameId={filters.gameId || 'all'}
+              onSelectGameFilter={gameId => updateFilter('gameId', gameId)}
+              onSelectMedia={onSelectMedia}
+            />
+          )}
+
+          {/* 3. CONTENT & TASTE TAB */}
           {activeSubTab === 'content' && (
             <div className="space-y-6">
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

@@ -143,6 +143,7 @@ describe('AnalyticsService', () => {
       history,
       playbackProgress: [],
       localFiles: [],
+      gameSessions: [],
       searchEngagement: {},
     };
 
@@ -196,7 +197,7 @@ describe('AnalyticsService', () => {
     ];
 
     const report = buildAnalyticsReport(
-      { media: [film], history, playbackProgress: [], localFiles: [], searchEngagement: {} },
+      { media: [film], history, playbackProgress: [], localFiles: [], gameSessions: [], searchEngagement: {} },
       DEFAULT_ANALYTICS_FILTERS,
       new Date(2026, 4, 12)
     );
@@ -252,6 +253,7 @@ describe('AnalyticsService', () => {
       history,
       playbackProgress: [],
       localFiles: [],
+      gameSessions: [],
       searchEngagement: {},
     };
 

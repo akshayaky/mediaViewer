@@ -134,7 +134,8 @@ export async function changePage(
       external_ids: [],
       playback_progress: [],
       media_skip_segments: [],
-      availability: []
+      availability: [],
+      game_sessions: []
     }
   };
   const files: Array<{ seq: number; file: RemoteMediaFileInfo }> = [];

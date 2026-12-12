@@ -1,4 +1,5 @@
 import { LocalFile } from '../types/media';
+import { gameTrackingService } from './GameTrackingService';
 
 export interface LaunchResult {
   success: boolean;
@@ -23,6 +24,13 @@ export class LocalLauncherService {
             success: true,
             message: `Opened ${file.filename} with an Android app.`
           };
+        }
+
+        if (file.file_type === 'game_executable' && file.media_id) {
+          const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+          if (!isAndroid) {
+            return await gameTrackingService.launchLibraryGame(file);
+          }
         }
 
         const { openPath } = await import('@tauri-apps/plugin-opener');

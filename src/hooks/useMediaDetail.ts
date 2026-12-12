@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Media, LocalFile, MediaHistory, MediaState, Availability, PlaybackProgress, MediaSkipSegments } from '../types/media';
+import { Media, LocalFile, MediaHistory, MediaState, Availability, PlaybackProgress, MediaSkipSegments, GameSession } from '../types/media';
 import { dbService } from '../services/DatabaseService';
+import { ActiveGameSession, gameTrackingService } from '../services/GameTrackingService';
 import { localLauncherService } from '../services/LocalLauncherService';
 import { tmdbProvider } from '../providers/TMDBProvider';
 import { igdbProvider } from '../providers/IGDBProvider';
@@ -35,6 +36,8 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
   const [availabilities, setAvailabilities] = useState<Availability[]>([]);
   const [allProgress, setAllProgress] = useState<PlaybackProgress[]>([]);
   const [allSkipSegments, setAllSkipSegments] = useState<MediaSkipSegments[]>([]);
+  const [gameSessions, setGameSessions] = useState<GameSession[]>([]);
+  const [activeGameSession, setActiveGameSession] = useState<ActiveGameSession | null>(null);
 
   // Related media state
   const [relatedMedia, setRelatedMedia] = useState<MetadataSearchResult[]>([]);
@@ -135,8 +138,9 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
       getCheckedLocalFiles(currentMedia.id),
       dbService.getAvailabilityForMedia(currentMedia.id),
       dbService.getAllPlaybackProgressForMedia(currentMedia.id),
-      dbService.getAllSkipSegmentsForMedia(currentMedia.id)
-    ]).then(([latestMedia, history, mediaState, files, availability, progress, skipSegs]) => {
+      dbService.getAllSkipSegmentsForMedia(currentMedia.id),
+      currentMedia.type === 'VideoGame' ? dbService.getGameSessionsForMedia(currentMedia.id) : Promise.resolve([])
+    ]).then(([latestMedia, history, mediaState, files, availability, progress, skipSegs, sessions]) => {
       if (!isMounted) return;
       if (latestMedia) {
         setCurrentMedia(latestMedia);
@@ -147,11 +151,31 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
       setAvailabilities(availability);
       setAllProgress(progress);
       setAllSkipSegments(skipSegs);
+      setGameSessions(sessions);
     }).catch(err => console.error('Failed to load media details:', err));
     return () => {
       isMounted = false;
     };
-  }, [currentMedia.id]);
+  }, [currentMedia.id, currentMedia.type]);
+
+  useEffect(() => {
+    if (currentMedia.type !== 'VideoGame') {
+      setActiveGameSession(null);
+      return;
+    }
+    const unsub = gameTrackingService.subscribe(sessions => {
+      const match = sessions.find(s => s.mediaId === currentMedia.id) || null;
+      setActiveGameSession(match);
+    });
+    const refreshSessions = () => {
+      void dbService.getGameSessionsForMedia(currentMedia.id).then(setGameSessions).catch(console.error);
+    };
+    window.addEventListener('veyview:game-sessions-updated', refreshSessions);
+    return () => {
+      unsub();
+      window.removeEventListener('veyview:game-sessions-updated', refreshSessions);
+    };
+  }, [currentMedia.id, currentMedia.type]);
 
   // Fetch related media asynchronously
   useEffect(() => {
@@ -484,6 +508,15 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
     await refreshHistoryAndState();
   };
 
+  const deleteGameSessionEntry = async (sessionId: string) => {
+    await dbService.deleteGameSession(sessionId);
+    const sessions = await dbService.getGameSessionsForMedia(currentMedia.id);
+    setGameSessions(sessions);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('veyview:game-sessions-updated'));
+    }
+  };
+
   const addCustomFilePath = async (customPath: string, episode?: { season: number; episode: number }) => {
     const result = await localScannerService.scanPaths([customPath.trim()], currentMedia.type, undefined, {
       mediaId: currentMedia.id,
@@ -569,6 +602,9 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
     updateCurrentMedia,
     allProgress,
     allSkipSegments,
+    gameSessions,
+    activeGameSession,
+    deleteGameSessionEntry,
     getResumeTarget,
     toggleEpisodeWatchStatus,
     linkFileToEpisode,

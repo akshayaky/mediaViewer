@@ -144,6 +144,31 @@ export interface NotionRawRecord {
   parsed_history_id?: string;
 }
 
+export type GameSessionStatus = 'active' | 'normal' | 'crashed' | 'interrupted';
+
+export type GameLaunchSource = 'veyview' | 'external';
+
+export interface GameSession {
+  id: string;
+  media_id: string;
+  local_file_id?: string;
+  executable_path?: string;
+  process_name?: string;
+  pid?: number;
+  process_start_time?: number;
+  launch_source: GameLaunchSource;
+  started_at: string;
+  ended_at?: string;
+  last_heartbeat: string;
+  total_duration_seconds: number;
+  foreground_duration_seconds: number;
+  status: GameSessionStatus;
+  exit_code?: number;
+  device_id?: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface PlaybackProgress {
   id: string;
   media_id: string;
@@ -234,6 +259,7 @@ export interface AppSettings {
   tv_mode?: TvModePreference;
   tv_overscan_padding?: number;
   tv_fullscreen_on_desktop?: boolean;
+  external_game_detection_enabled?: boolean;
   search_engagement?: Record<string, MediaEngagementEntry>;
 }
 

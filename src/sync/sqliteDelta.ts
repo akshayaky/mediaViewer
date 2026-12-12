@@ -16,6 +16,7 @@ import {
   SyncDeltaTables,
   SyncDeviceRecord,
   SyncExternalIdRow,
+  SyncGameSessionRow,
   SyncMediaHistoryRow,
   SyncMediaRow,
   SyncPlaybackProgressRow,
@@ -46,6 +47,7 @@ function createEmptyStats(): SyncApplyStats {
       playback_progress: createEmptyCounts(),
       media_skip_segments: createEmptyCounts(),
       availability: createEmptyCounts(),
+      game_sessions: createEmptyCounts(),
     },
   };
 }
@@ -432,6 +434,30 @@ function mapAvailabilityExportRow(row: Record<string, unknown>, fallbackIso: str
   };
 }
 
+function mapGameSessionExportRow(row: Record<string, unknown>, fallbackIso: string): SyncGameSessionRow {
+  return {
+    id: String(row.id),
+    media_id: String(row.media_id),
+    local_file_id: normalizeNullableString(row.local_file_id),
+    executable_path: normalizeNullableString(row.executable_path),
+    process_name: normalizeNullableString(row.process_name),
+    pid: row.pid !== null && row.pid !== undefined ? Number(row.pid) : null,
+    process_start_time: row.process_start_time !== null && row.process_start_time !== undefined ? Number(row.process_start_time) : null,
+    launch_source: String(row.launch_source || 'external'),
+    started_at: String(row.started_at || fallbackIso),
+    ended_at: normalizeNullableString(row.ended_at),
+    last_heartbeat: String(row.last_heartbeat || row.started_at || fallbackIso),
+    total_duration_seconds: Number(row.total_duration_seconds ?? 0),
+    foreground_duration_seconds: Number(row.foreground_duration_seconds ?? 0),
+    status: String(row.status || 'normal'),
+    exit_code: row.exit_code !== null && row.exit_code !== undefined ? Number(row.exit_code) : null,
+    created_at: String(row.created_at || row.started_at || fallbackIso),
+    updated_at: normalizeRowTimestamp(row, ['last_heartbeat', 'started_at'], fallbackIso),
+    deleted_at: normalizeNullableString(row.deleted_at),
+    device_id: normalizeNullableString(row.device_id),
+  };
+}
+
 export async function exportDeltaSince(
   sinceTimestamp?: string | null,
   executor?: SqliteExecutor
@@ -448,6 +474,7 @@ export async function exportDeltaSince(
     playbackRows,
     skipRows,
     availabilityRows,
+    gameSessionRows,
   ] = await Promise.all([
     selectDeltaRows(db, 'media', since),
     selectDeltaRows(db, 'media_history', since),
@@ -455,6 +482,7 @@ export async function exportDeltaSince(
     selectDeltaRows(db, 'playback_progress', since),
     selectDeltaRows(db, 'media_skip_segments', since),
     selectDeltaRows(db, 'availability', since),
+    selectDeltaRows(db, 'game_sessions', since),
   ]);
 
   const tables: SyncDeltaTables = {
@@ -464,6 +492,7 @@ export async function exportDeltaSince(
     playback_progress: playbackRows.map(r => mapPlaybackExportRow(r, generatedAt)),
     media_skip_segments: skipRows.map(r => mapSkipSegmentsExportRow(r, generatedAt)),
     availability: availabilityRows.map(r => mapAvailabilityExportRow(r, generatedAt)),
+    game_sessions: gameSessionRows.map(r => mapGameSessionExportRow(r, generatedAt)),
   };
 
   return {
@@ -726,6 +755,60 @@ const TABLE_CONFIGS: { [K in SyncTableName]: TableConfig<K> } = {
       row.updated_at,
       row.deleted_at,
       row.device_id,
+    ],
+  },
+  game_sessions: {
+    naturalKeyLookup: {
+      sql: `SELECT id, updated_at, deleted_at, device_id FROM game_sessions
+            WHERE device_id = ? AND media_id = ? AND started_at = ? AND deleted_at IS NULL LIMIT 1`,
+      params: row => [row.device_id, row.media_id, row.started_at],
+    },
+    upsertSql: `
+      INSERT INTO game_sessions (
+        id, media_id, local_file_id, executable_path, process_name,
+        pid, process_start_time, launch_source, started_at, ended_at,
+        last_heartbeat, total_duration_seconds, foreground_duration_seconds,
+        status, exit_code, device_id, created_at, updated_at, deleted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        media_id = excluded.media_id,
+        local_file_id = excluded.local_file_id,
+        executable_path = excluded.executable_path,
+        process_name = excluded.process_name,
+        pid = excluded.pid,
+        process_start_time = excluded.process_start_time,
+        launch_source = excluded.launch_source,
+        started_at = excluded.started_at,
+        ended_at = excluded.ended_at,
+        last_heartbeat = excluded.last_heartbeat,
+        total_duration_seconds = excluded.total_duration_seconds,
+        foreground_duration_seconds = excluded.foreground_duration_seconds,
+        status = excluded.status,
+        exit_code = excluded.exit_code,
+        device_id = excluded.device_id,
+        created_at = excluded.created_at,
+        updated_at = excluded.updated_at,
+        deleted_at = excluded.deleted_at`,
+    upsertParams: row => [
+      row.id,
+      row.media_id,
+      row.local_file_id,
+      row.executable_path,
+      row.process_name,
+      row.pid,
+      row.process_start_time,
+      row.launch_source,
+      row.started_at,
+      row.ended_at,
+      row.last_heartbeat,
+      row.total_duration_seconds,
+      row.foreground_duration_seconds,
+      row.status,
+      row.exit_code,
+      row.device_id,
+      row.created_at,
+      row.updated_at,
+      row.deleted_at,
     ],
   },
 };

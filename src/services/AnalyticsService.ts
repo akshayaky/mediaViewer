@@ -1,4 +1,5 @@
 import {
+  GameSession,
   LocalFile,
   LocalFileStatus,
   Media,
@@ -16,10 +17,14 @@ export type AnalyticsTimeframe =
   | 'last_90d'
   | 'last_12m'
   | 'this_year'
+  | 'custom'
   | `year:${number}`;
 
 export interface AnalyticsFilterState {
   timeframe: AnalyticsTimeframe;
+  customDateStart?: string;
+  customDateEnd?: string;
+  gameId?: string;
   mediaType: 'All' | MediaType;
   status: 'All' | MediaStatus;
   includeRewatches: boolean;
@@ -29,6 +34,9 @@ export interface AnalyticsFilterState {
 
 export const DEFAULT_ANALYTICS_FILTERS: AnalyticsFilterState = {
   timeframe: 'all',
+  customDateStart: '',
+  customDateEnd: '',
+  gameId: 'all',
   mediaType: 'All',
   status: 'All',
   includeRewatches: true,
@@ -277,6 +285,88 @@ export interface MilestoneItem {
   label: string;
 }
 
+export interface GamingTimeBucket {
+  key: string;
+  label: string;
+  totalSeconds: number;
+  foregroundSeconds: number;
+  sessionCount: number;
+  mediaIds: string[];
+}
+
+export interface GamePlaytimeLeaderRow {
+  media: Media;
+  totalSeconds: number;
+  foregroundSeconds: number;
+  backgroundSeconds: number;
+  foregroundPct: number;
+  sessionCount: number;
+  averageSessionSeconds: number;
+  longestSessionSeconds: number;
+  lastPlayedAt?: string;
+  sharePct: number;
+}
+
+export interface GamingDistributionSlice {
+  id: string;
+  label: string;
+  totalSeconds: number;
+  sharePct: number;
+  color: string;
+  mediaId?: string;
+}
+
+export interface GamingHeatmapCell {
+  dayKey: string;
+  totalSeconds: number;
+  foregroundSeconds: number;
+  sessionCount: number;
+  mediaIds: string[];
+  sessions: Array<{ session: GameSession; media: Media }>;
+}
+
+export interface GamingAnalyticsReport {
+  totalRunningSeconds: number;
+  totalForegroundSeconds: number;
+  totalBackgroundSeconds: number;
+  foregroundPct: number;
+  totalSessions: number;
+  completedSessions: number;
+  crashedSessions: number;
+  interruptedSessions: number;
+  activeSessions: number;
+  veyviewLaunchedCount: number;
+  externalLaunchedCount: number;
+  averageSessionSeconds: number;
+  longestSession: {
+    session: GameSession;
+    media: Media;
+    durationSeconds: number;
+  } | null;
+  uniqueGamesPlayed: number;
+  availableGames: Media[];
+  availableYears: number[];
+  bucketsByGranularity: {
+    daily: GamingTimeBucket[];
+    weekly: GamingTimeBucket[];
+    monthly: GamingTimeBucket[];
+    yearly: GamingTimeBucket[];
+  };
+  mostPlayedGames: GamePlaytimeLeaderRow[];
+  distributionSlices: GamingDistributionSlice[];
+  heatmap: {
+    dailyMap: Record<string, GamingHeatmapCell>;
+    maxDailySeconds: number;
+    activeDaysCount: number;
+    currentStreakDays: number;
+    longestStreakDays: number;
+    longestStreakStart?: string;
+    longestStreakEnd?: string;
+    peakDay?: { dayKey: string; totalSeconds: number; sessionCount: number };
+  };
+  recentSessions: Array<{ session: GameSession; media: Media }>;
+}
+
 export interface AnalyticsReport {
   generatedAtDayKey: string;
   availableYears: number[];
@@ -309,6 +399,7 @@ export interface AnalyticsReport {
   density: DensityMetrics;
   overlap: OverlapMetrics;
   libraryHealth: LibraryHealthMetrics;
+  gaming: GamingAnalyticsReport;
 }
 
 const MS_PER_DAY = 86_400_000;
@@ -439,10 +530,20 @@ export function enumerateDayKeys(startKey: string, endKey: string, maxDays = 146
 
 function getTimeframeBounds(
   timeframe: AnalyticsTimeframe,
-  nowDate: Date
+  nowDate: Date,
+  customDateStart?: string,
+  customDateEnd?: string
 ): { startDayKey?: string; endDayKey?: string } {
   const todayKey = dayKeyFromLocalDate(nowDate);
   if (timeframe === 'all') return {};
+  if (timeframe === 'custom') {
+    const start = customDateStart && /^\d{4}-\d{2}-\d{2}$/.test(customDateStart) ? customDateStart : undefined;
+    const end = customDateEnd && /^\d{4}-\d{2}-\d{2}$/.test(customDateEnd) ? customDateEnd : undefined;
+    if (start && end && start > end) {
+      return { startDayKey: end, endDayKey: start };
+    }
+    return { startDayKey: start, endDayKey: end };
+  }
   if (timeframe === 'last_30d') {
     return { startDayKey: addDaysToDayKey(todayKey, -29), endDayKey: todayKey };
   }
@@ -641,7 +742,12 @@ export function buildAnalyticsReport(
   nowDate: Date = new Date()
 ): AnalyticsReport {
   const todayKey = dayKeyFromLocalDate(nowDate);
-  const { startDayKey, endDayKey } = getTimeframeBounds(filters.timeframe, nowDate);
+  const { startDayKey, endDayKey } = getTimeframeBounds(
+    filters.timeframe,
+    nowDate,
+    filters.customDateStart,
+    filters.customDateEnd
+  );
 
   const mediaById: Record<string, Media> = {};
   for (const m of dataset.media) {
@@ -672,6 +778,10 @@ export function buildAnalyticsReport(
       const d = parseAnalyticsDate(candidate);
       if (d) yearsSet.add(d.year);
     }
+  }
+  for (const gs of dataset.gameSessions || []) {
+    const d = parseAnalyticsDate(gs.started_at);
+    if (d) yearsSet.add(d.year);
   }
   const availableYears = Array.from(yearsSet).sort((a, b) => b - a);
 
@@ -1104,6 +1214,19 @@ export function buildAnalyticsReport(
     const finEvents = typeHistory.filter(h => h.status === 'Finished').length;
     const abanEvents = typeHistory.filter(h => h.status === 'Abandoned').length;
     const resolved = finEvents + abanEvents;
+
+    if (type === 'VideoGame') {
+      const gameWindowSeconds = (dataset.gameSessions || [])
+        .filter(gs => {
+          if (!typeIds.has(gs.media_id)) return false;
+          const d = parseAnalyticsDate(gs.started_at);
+          return d ? isDayKeyInBounds(d.dayKey, startDayKey, endDayKey) : false;
+        })
+        .reduce((acc, gs) => acc + (gs.total_duration_seconds || 0), 0);
+      if (gameWindowSeconds > 0) {
+        mins = Math.round(gameWindowSeconds / 60);
+      }
+    }
 
     return {
       type,
@@ -1813,6 +1936,8 @@ export function buildAnalyticsReport(
     .sort((a, b) => b.totalEngagement - a.totalEngagement)
     .slice(0, 12);
 
+  const gaming = buildGamingAnalyticsReport(dataset, filters, mediaById, nowDate);
+
   return {
     generatedAtDayKey: todayKey,
     availableYears,
@@ -1960,5 +2085,362 @@ export function buildAnalyticsReport(
       metadataCompleteness,
       topEngagedMedia,
     },
+    gaming,
+  };
+}
+
+const GAMING_SLICE_COLORS = [
+  '#a855f7',
+  '#E27D12',
+  '#38bdf8',
+  '#10b981',
+  '#f59e0b',
+  '#f43f5e',
+  '#6366f1',
+  '#64748b',
+];
+
+function getWeekBucketInfo(parsed: ParsedAnalyticsDate): { key: string; label: string } {
+  const mondayKey = addDaysToDayKey(parsed.dayKey, -parsed.dayOfWeek);
+  const mondayParsed = parseAnalyticsDate(mondayKey);
+  const label = mondayParsed
+    ? `${MONTH_NAMES[mondayParsed.month - 1]} ${String(mondayParsed.day).padStart(2, '0')}`
+    : mondayKey;
+  return { key: mondayKey, label };
+}
+
+export function buildGamingAnalyticsReport(
+  dataset: AnalyticsDataset,
+  filters: AnalyticsFilterState = DEFAULT_ANALYTICS_FILTERS,
+  mediaByIdInput?: Record<string, Media>,
+  nowDate: Date = new Date()
+): GamingAnalyticsReport {
+  const todayKey = dayKeyFromLocalDate(nowDate);
+  const mediaById: Record<string, Media> = mediaByIdInput || {};
+  if (!mediaByIdInput) {
+    for (const m of dataset.media) {
+      mediaById[m.id] = m;
+    }
+  }
+
+  const { startDayKey, endDayKey } = getTimeframeBounds(
+    filters.timeframe,
+    nowDate,
+    filters.customDateStart,
+    filters.customDateEnd
+  );
+
+  const allSessions = (dataset.gameSessions || []).filter(gs => {
+    const media = mediaById[gs.media_id];
+    return Boolean(media && media.type === 'VideoGame');
+  });
+
+  const yearsSet = new Set<number>();
+  const sessionsCountAllByGame = new Map<string, number>();
+  for (const gs of allSessions) {
+    const d = parseAnalyticsDate(gs.started_at);
+    if (d) yearsSet.add(d.year);
+    sessionsCountAllByGame.set(gs.media_id, (sessionsCountAllByGame.get(gs.media_id) || 0) + 1);
+  }
+
+  const availableGames = dataset.media
+    .filter(m => m.type === 'VideoGame')
+    .sort((a, b) => {
+      const ca = sessionsCountAllByGame.get(a.id) || 0;
+      const cb = sessionsCountAllByGame.get(b.id) || 0;
+      if ((ca > 0) !== (cb > 0)) return ca > 0 ? -1 : 1;
+      return a.title.localeCompare(b.title);
+    });
+
+  const selectedGameId = filters.gameId && filters.gameId !== 'all' ? filters.gameId : null;
+
+  const filteredSessions = allSessions
+    .filter(gs => {
+      if (selectedGameId && gs.media_id !== selectedGameId) return false;
+      const d = parseAnalyticsDate(gs.started_at);
+      if (!d) return false;
+      return isDayKeyInBounds(d.dayKey, startDayKey, endDayKey);
+    })
+    .sort((a, b) => b.started_at.localeCompare(a.started_at));
+
+  let totalRunningSeconds = 0;
+  let totalForegroundSeconds = 0;
+  let completedSessions = 0;
+  let crashedSessions = 0;
+  let interruptedSessions = 0;
+  let activeSessions = 0;
+  let veyviewLaunchedCount = 0;
+  let externalLaunchedCount = 0;
+  let longestSession: GamingAnalyticsReport['longestSession'] = null;
+
+  type MutableGameAgg = {
+    media: Media;
+    totalSeconds: number;
+    foregroundSeconds: number;
+    sessionCount: number;
+    longestSeconds: number;
+    lastPlayedAt?: string;
+  };
+  const byGame = new Map<string, MutableGameAgg>();
+
+  type MutableTimeBucket = {
+    key: string;
+    label: string;
+    totalSeconds: number;
+    foregroundSeconds: number;
+    sessionCount: number;
+    mediaIds: Set<string>;
+  };
+  const dailyBuckets = new Map<string, MutableTimeBucket>();
+  const weeklyBuckets = new Map<string, MutableTimeBucket>();
+  const monthlyBuckets = new Map<string, MutableTimeBucket>();
+  const yearlyBuckets = new Map<string, MutableTimeBucket>();
+  const dailyMap: Record<string, GamingHeatmapCell> = {};
+
+  const pushToBucket = (
+    map: Map<string, MutableTimeBucket>,
+    key: string,
+    label: string,
+    gs: GameSession
+  ) => {
+    let b = map.get(key);
+    if (!b) {
+      b = { key, label, totalSeconds: 0, foregroundSeconds: 0, sessionCount: 0, mediaIds: new Set() };
+      map.set(key, b);
+    }
+    b.totalSeconds += gs.total_duration_seconds || 0;
+    b.foregroundSeconds += gs.foreground_duration_seconds || 0;
+    b.sessionCount += 1;
+    b.mediaIds.add(gs.media_id);
+  };
+
+  for (const gs of filteredSessions) {
+    const media = mediaById[gs.media_id];
+    if (!media) continue;
+    const total = Math.max(0, gs.total_duration_seconds || 0);
+    const fg = Math.min(total, Math.max(0, gs.foreground_duration_seconds || 0));
+
+    totalRunningSeconds += total;
+    totalForegroundSeconds += fg;
+
+    if (gs.status === 'normal') completedSessions++;
+    else if (gs.status === 'crashed') crashedSessions++;
+    else if (gs.status === 'interrupted') interruptedSessions++;
+    else if (gs.status === 'active') activeSessions++;
+
+    if (gs.launch_source === 'veyview') veyviewLaunchedCount++;
+    else externalLaunchedCount++;
+
+    if (!longestSession || total > longestSession.durationSeconds) {
+      longestSession = { session: gs, media, durationSeconds: total };
+    }
+
+    const playedStamp = gs.ended_at || gs.last_heartbeat || gs.started_at;
+    let gameAgg = byGame.get(media.id);
+    if (!gameAgg) {
+      gameAgg = {
+        media,
+        totalSeconds: 0,
+        foregroundSeconds: 0,
+        sessionCount: 0,
+        longestSeconds: 0,
+        lastPlayedAt: playedStamp,
+      };
+      byGame.set(media.id, gameAgg);
+    }
+    gameAgg.totalSeconds += total;
+    gameAgg.foregroundSeconds += fg;
+    gameAgg.sessionCount += 1;
+    if (total > gameAgg.longestSeconds) gameAgg.longestSeconds = total;
+    if (!gameAgg.lastPlayedAt || playedStamp > gameAgg.lastPlayedAt) {
+      gameAgg.lastPlayedAt = playedStamp;
+    }
+
+    const parsed = parseAnalyticsDate(gs.started_at);
+    if (parsed) {
+      const dayLabel = `${MONTH_NAMES[parsed.month - 1]} ${String(parsed.day).padStart(2, '0')}`;
+      pushToBucket(dailyBuckets, parsed.dayKey, dayLabel, gs);
+
+      const week = getWeekBucketInfo(parsed);
+      pushToBucket(weeklyBuckets, week.key, week.label, gs);
+
+      const monthKey = `${parsed.year}-${String(parsed.month).padStart(2, '0')}`;
+      const monthLabel = `${MONTH_NAMES[parsed.month - 1]} ${String(parsed.year).slice(-2)}`;
+      pushToBucket(monthlyBuckets, monthKey, monthLabel, gs);
+
+      const yearKey = String(parsed.year);
+      pushToBucket(yearlyBuckets, yearKey, yearKey, gs);
+
+      let cell = dailyMap[parsed.dayKey];
+      if (!cell) {
+        cell = {
+          dayKey: parsed.dayKey,
+          totalSeconds: 0,
+          foregroundSeconds: 0,
+          sessionCount: 0,
+          mediaIds: [],
+          sessions: [],
+        };
+        dailyMap[parsed.dayKey] = cell;
+      }
+      cell.totalSeconds += total;
+      cell.foregroundSeconds += fg;
+      cell.sessionCount += 1;
+      if (!cell.mediaIds.includes(media.id)) cell.mediaIds.push(media.id);
+      cell.sessions.push({ session: gs, media });
+    }
+  }
+
+  const finalizeBuckets = (map: Map<string, MutableTimeBucket>): GamingTimeBucket[] =>
+    Array.from(map.values())
+      .sort((a, b) => a.key.localeCompare(b.key))
+      .map(b => ({
+        key: b.key,
+        label: b.label,
+        totalSeconds: b.totalSeconds,
+        foregroundSeconds: b.foregroundSeconds,
+        sessionCount: b.sessionCount,
+        mediaIds: Array.from(b.mediaIds),
+      }));
+
+  const mostPlayedGames: GamePlaytimeLeaderRow[] = Array.from(byGame.values())
+    .sort((a, b) => b.totalSeconds - a.totalSeconds || b.sessionCount - a.sessionCount)
+    .map(g => {
+      const bg = Math.max(0, g.totalSeconds - g.foregroundSeconds);
+      return {
+        media: g.media,
+        totalSeconds: g.totalSeconds,
+        foregroundSeconds: g.foregroundSeconds,
+        backgroundSeconds: bg,
+        foregroundPct: g.totalSeconds > 0 ? Math.round((g.foregroundSeconds / g.totalSeconds) * 100) : 0,
+        sessionCount: g.sessionCount,
+        averageSessionSeconds: g.sessionCount > 0 ? g.totalSeconds / g.sessionCount : 0,
+        longestSessionSeconds: g.longestSeconds,
+        lastPlayedAt: g.lastPlayedAt,
+        sharePct: totalRunningSeconds > 0 ? Number(((g.totalSeconds / totalRunningSeconds) * 100).toFixed(1)) : 0,
+      };
+    });
+
+  const distributionSlices: GamingDistributionSlice[] = [];
+  if (totalRunningSeconds > 0) {
+    const topGames = mostPlayedGames.slice(0, 6);
+    const otherGames = mostPlayedGames.slice(6);
+    topGames.forEach((g, idx) => {
+      distributionSlices.push({
+        id: g.media.id,
+        label: g.media.title,
+        totalSeconds: g.totalSeconds,
+        sharePct: g.sharePct,
+        color: GAMING_SLICE_COLORS[idx % GAMING_SLICE_COLORS.length],
+        mediaId: g.media.id,
+      });
+    });
+    if (otherGames.length > 0) {
+      const otherSeconds = otherGames.reduce((acc, g) => acc + g.totalSeconds, 0);
+      distributionSlices.push({
+        id: '__other__',
+        label: `Other (${otherGames.length} games)`,
+        totalSeconds: otherSeconds,
+        sharePct: Number(((otherSeconds / totalRunningSeconds) * 100).toFixed(1)),
+        color: GAMING_SLICE_COLORS[7],
+      });
+    }
+  }
+
+  // Heatmap streaks & peak
+  const activeDayKeys = Object.keys(dailyMap).sort();
+  let maxDailySeconds = 0;
+  let peakDay: GamingAnalyticsReport['heatmap']['peakDay'];
+  for (const key of activeDayKeys) {
+    const cell = dailyMap[key];
+    if (cell.totalSeconds > maxDailySeconds) {
+      maxDailySeconds = cell.totalSeconds;
+      peakDay = {
+        dayKey: key,
+        totalSeconds: cell.totalSeconds,
+        sessionCount: cell.sessionCount,
+      };
+    }
+  }
+
+  let longestStreakDays = 0;
+  let longestStreakStart: string | undefined;
+  let longestStreakEnd: string | undefined;
+  let runStart = '';
+  let runLen = 0;
+  for (let i = 0; i < activeDayKeys.length; i++) {
+    const k = activeDayKeys[i];
+    if (i === 0 || diffDaysBetweenDayKeys(activeDayKeys[i - 1], k) === 1) {
+      if (runLen === 0) runStart = k;
+      runLen++;
+    } else {
+      if (runLen > longestStreakDays) {
+        longestStreakDays = runLen;
+        longestStreakStart = runStart;
+        longestStreakEnd = activeDayKeys[i - 1];
+      }
+      runStart = k;
+      runLen = 1;
+    }
+  }
+  if (runLen > longestStreakDays && activeDayKeys.length > 0) {
+    longestStreakDays = runLen;
+    longestStreakStart = runStart;
+    longestStreakEnd = activeDayKeys[activeDayKeys.length - 1];
+  }
+
+  let currentStreakDays = 0;
+  if (activeDayKeys.length > 0) {
+    const yesterdayKey = addDaysToDayKey(todayKey, -1);
+    let cursor = dailyMap[todayKey] ? todayKey : dailyMap[yesterdayKey] ? yesterdayKey : '';
+    while (cursor && dailyMap[cursor]) {
+      currentStreakDays++;
+      cursor = addDaysToDayKey(cursor, -1);
+    }
+  }
+
+  const totalSessions = filteredSessions.length;
+  const totalBackgroundSeconds = Math.max(0, totalRunningSeconds - totalForegroundSeconds);
+
+  return {
+    totalRunningSeconds,
+    totalForegroundSeconds,
+    totalBackgroundSeconds,
+    foregroundPct:
+      totalRunningSeconds > 0 ? Math.round((totalForegroundSeconds / totalRunningSeconds) * 100) : 0,
+    totalSessions,
+    completedSessions,
+    crashedSessions,
+    interruptedSessions,
+    activeSessions,
+    veyviewLaunchedCount,
+    externalLaunchedCount,
+    averageSessionSeconds: totalSessions > 0 ? totalRunningSeconds / totalSessions : 0,
+    longestSession,
+    uniqueGamesPlayed: byGame.size,
+    availableGames,
+    availableYears: Array.from(yearsSet).sort((a, b) => b - a),
+    bucketsByGranularity: {
+      daily: finalizeBuckets(dailyBuckets),
+      weekly: finalizeBuckets(weeklyBuckets),
+      monthly: finalizeBuckets(monthlyBuckets),
+      yearly: finalizeBuckets(yearlyBuckets),
+    },
+    mostPlayedGames,
+    distributionSlices,
+    heatmap: {
+      dailyMap,
+      maxDailySeconds,
+      activeDaysCount: activeDayKeys.length,
+      currentStreakDays,
+      longestStreakDays,
+      longestStreakStart,
+      longestStreakEnd,
+      peakDay,
+    },
+    recentSessions: filteredSessions
+      .slice(0, 50)
+      .map(session => ({ session, media: mediaById[session.media_id] }))
+      .filter((item): item is { session: GameSession; media: Media } => Boolean(item.media)),
   };
 }

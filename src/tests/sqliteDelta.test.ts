@@ -39,6 +39,7 @@ function emptyPayload(
       playback_progress: [],
       media_skip_segments: [],
       availability: [],
+      game_sessions: [],
     },
     ...overrides,
   };
@@ -240,6 +241,7 @@ describe('Phase 1: SQLite Delta & Sync Metadata Layer', () => {
             device_id: 'dev_peer_z',
           },
         ],
+        game_sessions: [],
       },
     });
 

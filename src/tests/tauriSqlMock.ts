@@ -45,6 +45,7 @@ export function resetMockTauriDatabase(): void {
     'settings',
     'playback_progress',
     'media_skip_segments',
+    'game_sessions',
     'sync_devices'
   ]) {
     database.run(`DELETE FROM ${table}`);

@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { isTauri } from '@tauri-apps/api/core';
-import { LocalFile, Media, MediaHistory, MediaStatus, MediaType } from '../types/media';
+import { LocalFile, Media, MediaHistory, MediaStatus, MediaType, GameSession } from '../types/media';
+import { formatLiveSessionClock, formatPlaytimeSeconds } from '../services/GameTrackingService';
 import { useMediaDetail } from '../hooks/useMediaDetail';
 import { useCompanionHeadingFont } from '../hooks/useCompanionHeadingFont';
 import { calculateResumeTarget } from '../helper/episodeProgress';
@@ -216,6 +217,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     updateCurrentMedia,
     allProgress,
     allSkipSegments,
+    gameSessions,
+    activeGameSession,
+    deleteGameSessionEntry,
     getResumeTarget,
     toggleEpisodeWatchStatus,
     linkFileToEpisode,
@@ -363,6 +367,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const [confirmDialog, setConfirmDialog] = useState<
     | { kind: 'delete-media' }
     | { kind: 'delete-history'; history: MediaHistory }
+    | { kind: 'delete-game-session'; session: GameSession }
     | { kind: 'error'; message: string }
     | null
   >(null);
@@ -632,6 +637,59 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   // Season accordion state
   const [expandedSeason, setExpandedSeason] = useState<number | null>(1);
   const [isHistoryCollapsed, setIsHistoryCollapsed] = useState(false);
+  const [isGameSessionsCollapsed, setIsGameSessionsCollapsed] = useState(false);
+  const [liveSessionTickMs, setLiveSessionTickMs] = useState(() => Date.now());
+  const activeSessionAnchorRef = useRef<{ sessionId: string; baseSeconds: number; receivedAtMs: number } | null>(null);
+
+  useEffect(() => {
+    if (!activeGameSession) {
+      activeSessionAnchorRef.current = null;
+      return;
+    }
+    activeSessionAnchorRef.current = {
+      sessionId: activeGameSession.id,
+      baseSeconds: activeGameSession.totalDurationSeconds,
+      receivedAtMs: Date.now(),
+    };
+    setLiveSessionTickMs(Date.now());
+    const id = setInterval(() => setLiveSessionTickMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [activeGameSession]);
+
+  const liveSessionDurationSeconds = useMemo(() => {
+    if (!activeGameSession) return 0;
+    const anchor = activeSessionAnchorRef.current;
+    if (!anchor || anchor.sessionId !== activeGameSession.id) {
+      return activeGameSession.totalDurationSeconds;
+    }
+    const extraSecs = Math.max(0, (liveSessionTickMs - anchor.receivedAtMs) / 1000);
+    return anchor.baseSeconds + Math.min(extraSecs, 6);
+  }, [activeGameSession, liveSessionTickMs]);
+
+  const gamePlaytimeStats = useMemo(() => {
+    let totalSeconds = 0;
+    let foregroundSeconds = 0;
+    let latestIso: string | undefined;
+    for (const s of gameSessions) {
+      if (activeGameSession && s.id === activeGameSession.id) continue;
+      totalSeconds += s.total_duration_seconds || 0;
+      foregroundSeconds += s.foreground_duration_seconds || 0;
+      const candidate = s.ended_at || s.last_heartbeat || s.started_at;
+      if (!latestIso || candidate > latestIso) latestIso = candidate;
+    }
+    if (activeGameSession) {
+      totalSeconds += liveSessionDurationSeconds;
+      foregroundSeconds += activeGameSession.foregroundDurationSeconds || 0;
+      const candidate = activeGameSession.lastHeartbeat || activeGameSession.startedAt;
+      if (!latestIso || candidate > latestIso) latestIso = candidate;
+    }
+    return {
+      totalSeconds,
+      foregroundSeconds,
+      sessionCount: gameSessions.length + (activeGameSession && !gameSessions.some(s => s.id === activeGameSession.id) ? 1 : 0),
+      lastPlayedIso: latestIso,
+    };
+  }, [gameSessions, activeGameSession, liveSessionDurationSeconds]);
 
   // Local launcher & modals state
   const [showAddHistoryModal, setShowAddHistoryModal] = useState(false);
@@ -2237,6 +2295,23 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                 </span>
               )}
 
+              {currentMedia.type === 'VideoGame' && gamePlaytimeStats.totalSeconds > 0 && (
+                <span className="mdv-pill" title={`Total playtime (${formatPlaytimeSeconds(gamePlaytimeStats.foregroundSeconds)} foreground)`}>
+                  <Clock className="mdv-icon-sm mdv-icon-accent-on-dark" />
+                  <span>{formatPlaytimeSeconds(gamePlaytimeStats.totalSeconds)} played</span>
+                </span>
+              )}
+
+              {currentMedia.type === 'VideoGame' && activeGameSession && (
+                <span
+                  className="mdv-pill border-emerald-400/50 bg-emerald-500/20 text-emerald-200"
+                  title={`Active session (${activeGameSession.processName || 'Game running'})`}
+                >
+                  <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  <span>Playing · {formatLiveSessionClock(liveSessionDurationSeconds)}</span>
+                </span>
+              )}
+
               {currentMedia.language && (
                 <span
                   role="button"
@@ -2929,22 +3004,179 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                 <span className="mdv-stat-label">Current Status</span>
                 <p className="mdv-stat-value mdv-stat-value--accent">{state.current_status}</p>
               </div>
-              <div className="mdv-tile mdv-stat">
-                <span className="mdv-stat-label">Total Sessions</span>
-                <p className="mdv-stat-value">{historyList.length}</p>
-              </div>
-              <div className="mdv-tile mdv-stat">
-                <span className="mdv-stat-label">Rewatch / Replays</span>
-                <p className="mdv-stat-value">{state.rewatch_count}</p>
-              </div>
-              <div className="mdv-tile mdv-stat">
-                <span className="mdv-stat-label">Last Watched/Played</span>
-                <p className="mdv-stat-value">
-                  {state.last_watched_played || 'N/A'}
-                </p>
-              </div>
+              {currentMedia.type === 'VideoGame' ? (
+                <>
+                  <div className="mdv-tile mdv-stat">
+                    <span className="mdv-stat-label">Total Playtime</span>
+                    <p className="mdv-stat-value">
+                      {gamePlaytimeStats.totalSeconds > 0 ? formatPlaytimeSeconds(gamePlaytimeStats.totalSeconds) : '0m'}
+                    </p>
+                  </div>
+                  <div className="mdv-tile mdv-stat">
+                    <span className="mdv-stat-label">
+                      {activeGameSession ? 'Current Session' : 'Play Sessions'}
+                    </span>
+                    <p className="mdv-stat-value">
+                      {activeGameSession
+                        ? formatLiveSessionClock(liveSessionDurationSeconds)
+                        : gamePlaytimeStats.sessionCount}
+                    </p>
+                  </div>
+                  <div className="mdv-tile mdv-stat">
+                    <span className="mdv-stat-label">Last Played</span>
+                    <p className="mdv-stat-value">
+                      {activeGameSession
+                        ? 'Playing now'
+                        : gamePlaytimeStats.lastPlayedIso
+                          ? new Date(gamePlaytimeStats.lastPlayedIso).toLocaleDateString()
+                          : state.last_watched_played || 'Never'}
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="mdv-tile mdv-stat">
+                    <span className="mdv-stat-label">Total Sessions</span>
+                    <p className="mdv-stat-value">{historyList.length}</p>
+                  </div>
+                  <div className="mdv-tile mdv-stat">
+                    <span className="mdv-stat-label">Rewatch / Replays</span>
+                    <p className="mdv-stat-value">{state.rewatch_count}</p>
+                  </div>
+                  <div className="mdv-tile mdv-stat">
+                    <span className="mdv-stat-label">Last Watched/Played</span>
+                    <p className="mdv-stat-value">
+                      {state.last_watched_played || 'N/A'}
+                    </p>
+                  </div>
+                </>
+              )}
             </div>
           </section>
+
+          {/* Game Playtime & Session History */}
+          {currentMedia.type === 'VideoGame' && (
+            <section className="mdv-card mdv-card--roomy">
+              <div className="mdv-card-header">
+                <h2 className="mdv-card-title" {...companionHeadingProps(`Playtime Sessions (${gamePlaytimeStats.sessionCount})`)}>
+                  <Gamepad2 className="mdv-icon-lg mdv-icon-accent" />
+                  {renderCompanionHeadingText(`Playtime Sessions (${gamePlaytimeStats.sessionCount})`)}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setIsGameSessionsCollapsed(collapsed => !collapsed)}
+                  aria-expanded={!isGameSessionsCollapsed}
+                  aria-label={isGameSessionsCollapsed ? 'Expand playtime sessions' : 'Collapse playtime sessions'}
+                  className="mdv-btn mdv-btn-glass"
+                  style={{ padding: '0.375rem' }}
+                >
+                  {isGameSessionsCollapsed
+                    ? <ChevronDown className="mdv-icon-sm" />
+                    : <ChevronUp className="mdv-icon-sm" />}
+                </button>
+              </div>
+
+              {!isGameSessionsCollapsed && (
+                <>
+                  {activeGameSession && (
+                    <div className="mdv-tile mdv-history-item border border-emerald-500/40 bg-emerald-950/20 mb-3">
+                      <div className="mdv-history-row">
+                        <div className="mdv-history-tags">
+                          <span className="mdv-chip mdv-chip--status text-emerald-300 border-emerald-400/40">
+                            Playing Now
+                          </span>
+                          <span className="mdv-chip mdv-chip--context">
+                            {activeGameSession.launchSource === 'veyview' ? 'Launched in Veyview' : 'External Launch'}
+                          </span>
+                          {activeGameSession.processName && (
+                            <span className="mdv-chip mdv-chip--context">{activeGameSession.processName}</span>
+                          )}
+                        </div>
+                        <div className="mdv-history-meta font-mono text-emerald-300 font-bold">
+                          {formatLiveSessionClock(liveSessionDurationSeconds)}
+                        </div>
+                      </div>
+                      <div className="mdv-source">
+                        Started {new Date(activeGameSession.startedAt).toLocaleString()} · Foreground:{' '}
+                        {formatPlaytimeSeconds(activeGameSession.foregroundDurationSeconds)}
+                      </div>
+                    </div>
+                  )}
+
+                  {gameSessions.filter(s => !activeGameSession || s.id !== activeGameSession.id).length === 0 && !activeGameSession ? (
+                    <p className="mdv-empty">
+                      No playtime sessions recorded yet. Launch this game from Veyview or externally to start tracking automatically.
+                    </p>
+                  ) : (
+                    <div className="mdv-history-list">
+                      {gameSessions
+                        .filter(s => !activeGameSession || s.id !== activeGameSession.id)
+                        .map(s => {
+                          const statusLabel =
+                            s.status === 'active'
+                              ? 'In Progress'
+                              : s.status === 'crashed'
+                                ? 'Crashed'
+                                : s.status === 'interrupted'
+                                  ? 'Interrupted'
+                                  : 'Completed';
+                          return (
+                            <div key={s.id} className="mdv-tile mdv-history-item">
+                              <div className="mdv-history-row">
+                                <div className="mdv-history-tags">
+                                  <span
+                                    className={`mdv-chip mdv-chip--status ${
+                                      s.status === 'crashed'
+                                        ? 'text-rose-300 border-rose-500/40'
+                                        : s.status === 'interrupted'
+                                          ? 'text-amber-300 border-amber-500/40'
+                                          : ''
+                                    }`}
+                                  >
+                                    {statusLabel}
+                                  </span>
+                                  <span className="mdv-chip mdv-chip--context">
+                                    {s.launch_source === 'veyview' ? 'Veyview' : 'External'}
+                                  </span>
+                                  {s.process_name && (
+                                    <span className="mdv-chip mdv-chip--context">{s.process_name}</span>
+                                  )}
+                                </div>
+
+                                <div className="mdv-history-meta">
+                                  <span className="font-mono font-bold">
+                                    {formatPlaytimeSeconds(s.total_duration_seconds)}
+                                  </span>
+                                  <span>{new Date(s.started_at).toLocaleDateString()}</span>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center justify-between gap-3">
+                                <div className="mdv-source">
+                                  {new Date(s.started_at).toLocaleString()}
+                                  {s.ended_at ? ` → ${new Date(s.ended_at).toLocaleTimeString()}` : ''}
+                                  {' · '}Foreground: {formatPlaytimeSeconds(s.foreground_duration_seconds)}
+                                  {s.exit_code !== undefined && s.status === 'crashed' ? ` · Exit ${s.exit_code}` : ''}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDialog({ kind: 'delete-game-session', session: s })}
+                                  aria-label="Delete playtime session"
+                                  title="Delete session"
+                                  className="text-gray-400 hover:text-red-400 shrink-0"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+          )}
 
           {/* History Timeline */}
           <section className="mdv-card mdv-card--roomy">
@@ -3924,27 +4156,37 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
             ? 'Delete Media Entry'
             : confirmDialog?.kind === 'delete-history'
               ? 'Delete History Log'
-              : 'Action Failed'
+              : confirmDialog?.kind === 'delete-game-session'
+                ? 'Delete Playtime Session'
+                : 'Action Failed'
         }
         message={
           confirmDialog?.kind === 'delete-media'
             ? `Delete "${currentMedia.title}" and all related library records? Local files on disk will not be deleted.`
             : confirmDialog?.kind === 'delete-history'
               ? 'Delete this history log? This cannot be undone.'
-              : confirmDialog?.message || ''
+              : confirmDialog?.kind === 'delete-game-session'
+                ? 'Delete this recorded playtime session? This cannot be undone.'
+                : confirmDialog?.message || ''
         }
         confirmLabel={
           confirmDialog?.kind === 'error'
             ? 'OK'
             : 'Delete'
         }
-        destructive={confirmDialog?.kind === 'delete-media' || confirmDialog?.kind === 'delete-history'}
+        destructive={
+          confirmDialog?.kind === 'delete-media'
+          || confirmDialog?.kind === 'delete-history'
+          || confirmDialog?.kind === 'delete-game-session'
+        }
         alertOnly={confirmDialog?.kind === 'error'}
         onConfirm={() => {
           if (confirmDialog?.kind === 'delete-media') {
             void executeDeleteMedia();
           } else if (confirmDialog?.kind === 'delete-history') {
             void executeDeleteHistory(confirmDialog.history);
+          } else if (confirmDialog?.kind === 'delete-game-session') {
+            void deleteGameSessionEntry(confirmDialog.session.id).finally(() => setConfirmDialog(null));
           } else {
             setConfirmDialog(null);
           }

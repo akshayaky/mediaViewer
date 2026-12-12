@@ -15,7 +15,8 @@ import {
   ExternalID,
   PlaybackProgress,
   MediaSkipSegments,
-  MediaEngagementEntry
+  MediaEngagementEntry,
+  GameSession
 } from '../types/media';
 import { isEpisodeWatched, OUTRO_COMPLETION_HISTORY_PREFIX } from '../helper/episodeProgress';
 import { getValidOutroStart, isPlaybackCompleted } from '../helper/playbackCompletion';
@@ -44,6 +45,7 @@ export interface AnalyticsDataset {
   history: MediaHistory[];
   playbackProgress: PlaybackProgress[];
   localFiles: LocalFile[];
+  gameSessions: GameSession[];
   searchEngagement: Record<string, MediaEngagementEntry>;
 }
 
@@ -157,6 +159,13 @@ export class DatabaseService {
 
   private async runMigrations(): Promise<void> {
     if (!this.db) return;
+
+    try {
+      await this.db.execute('PRAGMA busy_timeout = 5000');
+      await this.db.execute('PRAGMA journal_mode = WAL');
+    } catch {
+      // In-memory sql.js test mock may not support WAL
+    }
 
     const schema = [
       `CREATE TABLE IF NOT EXISTS media (
@@ -308,6 +317,28 @@ export class DatabaseService {
         peer_cursor TEXT,
         paired_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS game_sessions (
+        id TEXT PRIMARY KEY,
+        media_id TEXT NOT NULL,
+        local_file_id TEXT,
+        executable_path TEXT,
+        process_name TEXT,
+        pid INTEGER,
+        process_start_time INTEGER,
+        launch_source TEXT NOT NULL DEFAULT 'external',
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        last_heartbeat TEXT NOT NULL,
+        total_duration_seconds REAL NOT NULL DEFAULT 0,
+        foreground_duration_seconds REAL NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        exit_code INTEGER,
+        device_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT,
+        FOREIGN KEY(media_id) REFERENCES media(id) ON DELETE CASCADE
       )`
     ];
 
@@ -332,6 +363,7 @@ export class DatabaseService {
         DELETE FROM external_ids WHERE media_id = OLD.id;
         DELETE FROM playback_progress WHERE media_id = OLD.id;
         DELETE FROM media_skip_segments WHERE media_id = OLD.id;
+        DELETE FROM game_sessions WHERE media_id = OLD.id;
       END;
     `);
     await this.db.execute('DROP TABLE IF EXISTS wishlist');
@@ -410,6 +442,12 @@ export class DatabaseService {
     await this.db.execute('CREATE INDEX IF NOT EXISTS idx_sync_playback_updated ON playback_progress(updated_at, deleted_at);');
     await this.db.execute('CREATE INDEX IF NOT EXISTS idx_sync_skip_updated ON media_skip_segments(updated_at, deleted_at);');
     await this.db.execute('CREATE INDEX IF NOT EXISTS idx_sync_avail_updated ON availability(updated_at, deleted_at);');
+    await this.db.execute('CREATE INDEX IF NOT EXISTS idx_game_sessions_media_started ON game_sessions(media_id, started_at DESC);');
+    await this.db.execute('CREATE INDEX IF NOT EXISTS idx_game_sessions_status ON game_sessions(status, device_id);');
+    await this.db.execute('CREATE INDEX IF NOT EXISTS idx_sync_game_sessions_updated ON game_sessions(updated_at, deleted_at);');
+    await this.db.execute(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_game_sessions_natural ON game_sessions(device_id, media_id, started_at) WHERE deleted_at IS NULL AND device_id IS NOT NULL;'
+    );
 
     await this.resolveLocalDeviceId();
     await installJournal(this.db);
@@ -757,6 +795,27 @@ export class DatabaseService {
         await this.saveExternalId(ext);
       }
     }
+    if (media.type === 'VideoGame') {
+      this.notifyGameRegistryChanged();
+    }
+  }
+
+  private notifyGameRegistryChanged(): void {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('veyview:game-registry-changed'));
+    }
+  }
+
+  public async getDatabaseFilePath(): Promise<string | null> {
+    if (!this.db) await this.init();
+    if (!this.db) return null;
+    try {
+      const rows = await this.db.select<Array<{ name?: string; file?: string }>>('PRAGMA database_list');
+      const main = rows.find(r => r.name === 'main') || rows[0];
+      return main?.file && main.file.trim().length > 0 ? main.file : null;
+    } catch {
+      return null;
+    }
   }
 
   public async getMediaByExternalId(provider: string, external_id: string): Promise<Media | null> {
@@ -834,10 +893,24 @@ export class DatabaseService {
         [survivingId, now, deviceId, duplicateId]
       );
 
-      // Relink skip segments & soft-delete duplicate playback progress
+      // Relink skip segments, game sessions & soft-delete duplicate playback progress
       await this.db.execute(
         'UPDATE media_skip_segments SET media_id = ?, updated_at = ?, device_id = ? WHERE media_id = ? AND deleted_at IS NULL',
         [survivingId, now, deviceId, duplicateId]
+      );
+      await this.db.execute(
+        `UPDATE game_sessions SET media_id = ?, updated_at = ?, device_id = ?
+         WHERE media_id = ? AND deleted_at IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM game_sessions gs2
+           WHERE gs2.media_id = ? AND gs2.device_id = game_sessions.device_id
+             AND gs2.started_at = game_sessions.started_at AND gs2.deleted_at IS NULL
+         )`,
+        [survivingId, now, deviceId, duplicateId, survivingId]
+      );
+      await this.db.execute(
+        'UPDATE game_sessions SET deleted_at = ?, updated_at = ?, device_id = ? WHERE media_id = ? AND deleted_at IS NULL',
+        [now, now, deviceId, duplicateId]
       );
       await this.db.execute(
         'UPDATE playback_progress SET deleted_at = ?, updated_at = ?, device_id = ? WHERE media_id = ? AND deleted_at IS NULL',
@@ -852,6 +925,7 @@ export class DatabaseService {
 
       // 8. Merge search_engagement stats in settings
       await this.mergeSearchEngagement(survivingId, duplicateId);
+      this.notifyGameRegistryChanged();
     } catch (err) {
       console.error('Failed to merge media entities:', err);
       throw err;
@@ -925,7 +999,8 @@ export class DatabaseService {
         'availability',
         'external_ids',
         'playback_progress',
-        'media_skip_segments'
+        'media_skip_segments',
+        'game_sessions'
       ]) {
         await this.db.execute(
           `UPDATE ${childTable}
@@ -942,6 +1017,7 @@ export class DatabaseService {
         [now, now, deviceId, ...ids]
       );
       await this.pruneSearchEngagement(ids);
+      this.notifyGameRegistryChanged();
       return result.rowsAffected;
     } catch (err) {
       console.error('Failed to delete media and related records:', err);
@@ -1302,6 +1378,7 @@ export class DatabaseService {
   public async linkLocalFileToMedia(file_id: string, media_id: string): Promise<void> {
     if (!this.db) return;
     await this.db.execute('UPDATE local_file SET media_id = ? WHERE id = ?', [media_id, file_id]);
+    this.notifyGameRegistryChanged();
   }
 
   public async updateLocalFileAvailability(
@@ -1345,6 +1422,7 @@ export class DatabaseService {
   public async deleteLocalFile(file_id: string): Promise<void> {
     if (!this.db) return;
     await this.db.execute('DELETE FROM local_file WHERE id = ?', [file_id]);
+    this.notifyGameRegistryChanged();
   }
 
   public async getLocalFilePlaybackPreferences(localFileId: string): Promise<{
@@ -1438,6 +1516,7 @@ export class DatabaseService {
         file_id
       ]
     );
+    this.notifyGameRegistryChanged();
   }
 
   public async deleteHistoryForEpisode(media_id: string, season: number, episode: number): Promise<void> {
@@ -1500,6 +1579,9 @@ export class DatabaseService {
         file.fingerprint ?? null
       ]
     );
+    if (file.file_type === 'game_executable') {
+      this.notifyGameRegistryChanged();
+    }
   }
 
   // ==========================================
@@ -1660,6 +1742,9 @@ export class DatabaseService {
       `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
       [key, strVal]
     );
+    if (key === 'external_game_detection_enabled' || key === 'games_folder') {
+      this.notifyGameRegistryChanged();
+    }
   }
 
   public async recordMediaEngagement(mediaId: string, kind: 'open' | 'search_hit'): Promise<void> {
@@ -2091,13 +2176,123 @@ export class DatabaseService {
     };
   }
 
+  // ==========================================
+  // 13. GAME SESSIONS REPOSITORY
+  // ==========================================
+
+  private mapGameSession(row: Record<string, unknown>): GameSession {
+    return {
+      id: String(row.id),
+      media_id: String(row.media_id),
+      local_file_id: (row.local_file_id as string) || undefined,
+      executable_path: (row.executable_path as string) || undefined,
+      process_name: (row.process_name as string) || undefined,
+      pid: row.pid !== null && row.pid !== undefined ? Number(row.pid) : undefined,
+      process_start_time: row.process_start_time !== null && row.process_start_time !== undefined
+        ? Number(row.process_start_time)
+        : undefined,
+      launch_source: (row.launch_source as GameSession['launch_source']) || 'external',
+      started_at: String(row.started_at),
+      ended_at: (row.ended_at as string) || undefined,
+      last_heartbeat: String(row.last_heartbeat || row.started_at),
+      total_duration_seconds: Number(row.total_duration_seconds || 0),
+      foreground_duration_seconds: Number(row.foreground_duration_seconds || 0),
+      status: (row.status as GameSession['status']) || 'normal',
+      exit_code: row.exit_code !== null && row.exit_code !== undefined ? Number(row.exit_code) : undefined,
+      device_id: (row.device_id as string) || undefined,
+      created_at: String(row.created_at || row.started_at),
+      updated_at: String(row.updated_at || row.last_heartbeat || row.started_at),
+    };
+  }
+
+  public async getGameSessionsForMedia(media_id: string): Promise<GameSession[]> {
+    if (!this.db) return [];
+    const rows = await this.db.select<Record<string, unknown>[]>(
+      'SELECT * FROM game_sessions WHERE media_id = ? AND deleted_at IS NULL ORDER BY started_at DESC',
+      [media_id]
+    );
+    return rows.map(r => this.mapGameSession(r));
+  }
+
+  public async getAllGameSessions(): Promise<GameSession[]> {
+    if (!this.db) return [];
+    const rows = await this.db.select<Record<string, unknown>[]>(
+      'SELECT * FROM game_sessions WHERE deleted_at IS NULL ORDER BY started_at DESC'
+    );
+    return rows.map(r => this.mapGameSession(r));
+  }
+
+  public async saveGameSession(session: GameSession): Promise<void> {
+    if (!this.db) return;
+    const now = new Date().toISOString();
+    const deviceId = session.device_id || await this.resolveLocalDeviceId();
+    const updatedAt = session.updated_at || now;
+    await this.db.execute(
+      `INSERT INTO game_sessions (
+        id, media_id, local_file_id, executable_path, process_name,
+        pid, process_start_time, launch_source, started_at, ended_at,
+        last_heartbeat, total_duration_seconds, foreground_duration_seconds,
+        status, exit_code, device_id, created_at, updated_at, deleted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+      ON CONFLICT(id) DO UPDATE SET
+        media_id = excluded.media_id,
+        local_file_id = excluded.local_file_id,
+        executable_path = excluded.executable_path,
+        process_name = excluded.process_name,
+        pid = excluded.pid,
+        process_start_time = excluded.process_start_time,
+        launch_source = excluded.launch_source,
+        started_at = excluded.started_at,
+        ended_at = excluded.ended_at,
+        last_heartbeat = excluded.last_heartbeat,
+        total_duration_seconds = excluded.total_duration_seconds,
+        foreground_duration_seconds = excluded.foreground_duration_seconds,
+        status = excluded.status,
+        exit_code = excluded.exit_code,
+        device_id = excluded.device_id,
+        updated_at = excluded.updated_at,
+        deleted_at = NULL`,
+      [
+        session.id,
+        session.media_id,
+        session.local_file_id ?? null,
+        session.executable_path ?? null,
+        session.process_name ?? null,
+        session.pid ?? null,
+        session.process_start_time ?? null,
+        session.launch_source,
+        session.started_at,
+        session.ended_at ?? null,
+        session.last_heartbeat,
+        session.total_duration_seconds,
+        session.foreground_duration_seconds,
+        session.status,
+        session.exit_code ?? null,
+        deviceId,
+        session.created_at || session.started_at,
+        updatedAt,
+      ]
+    );
+  }
+
+  public async deleteGameSession(sessionId: string): Promise<void> {
+    if (!this.db) return;
+    const now = new Date().toISOString();
+    const deviceId = await this.resolveLocalDeviceId();
+    await this.db.execute(
+      'UPDATE game_sessions SET deleted_at = ?, updated_at = ?, device_id = ? WHERE id = ? AND deleted_at IS NULL',
+      [now, now, deviceId, sessionId]
+    );
+  }
+
   /** Fetches the consolidated local dataset required by the Analytics view. */
   public async getAnalyticsDataset(): Promise<AnalyticsDataset> {
-    const [media, history, playbackProgress, localFiles, settings] = await Promise.all([
+    const [media, history, playbackProgress, localFiles, gameSessions, settings] = await Promise.all([
       this.getAllMedia(),
       this.getAllHistory(),
       this.getAllPlaybackProgress(),
       this.getAllLocalFiles(),
+      this.getAllGameSessions(),
       this.getSettings()
     ]);
     return {
@@ -2105,6 +2300,7 @@ export class DatabaseService {
       history,
       playbackProgress,
       localFiles,
+      gameSessions,
       searchEngagement: settings.search_engagement || {}
     };
   }

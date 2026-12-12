@@ -11,6 +11,7 @@ export const SYNC_TABLES = [
   'playback_progress',
   'media_skip_segments',
   'availability',
+  'game_sessions',
 ] as const;
 
 export type SyncTableName = (typeof SYNC_TABLES)[number];
@@ -118,6 +119,24 @@ export interface SyncAvailabilityRow extends SyncRowBase {
   last_checked: string;
 }
 
+export interface SyncGameSessionRow extends SyncRowBase {
+  media_id: string;
+  local_file_id: string | null;
+  executable_path: string | null;
+  process_name: string | null;
+  pid: number | null;
+  process_start_time: number | null;
+  launch_source: string;
+  started_at: string;
+  ended_at: string | null;
+  last_heartbeat: string;
+  total_duration_seconds: number;
+  foreground_duration_seconds: number;
+  status: string;
+  exit_code: number | null;
+  created_at: string;
+}
+
 export interface SyncTableRowMap {
   media: SyncMediaRow;
   media_history: SyncMediaHistoryRow;
@@ -125,6 +144,7 @@ export interface SyncTableRowMap {
   playback_progress: SyncPlaybackProgressRow;
   media_skip_segments: SyncSkipSegmentsRow;
   availability: SyncAvailabilityRow;
+  game_sessions: SyncGameSessionRow;
 }
 
 export type SyncDeltaTables = {
