@@ -10,11 +10,21 @@ import type {
 import { alignComponentsToTitle, type AlignedRegion, type AlignmentResult } from "./alignment.js";
 import { extractSourceCropCoverage, traceCropToFontContours } from "./contourTracer.js";
 import { downsampleRgba, generateMaskCandidates } from "./masks.js";
-import { headingInkSpan, measureStemWidth, deriveGlobalFontMetrics, estimateRowMetrics, glyphRecordToDualGlyph } from "./metrics.js";
+import {
+  computeHeadingSideBearing,
+  deriveGlobalFontMetrics,
+  estimateCropStyleTraits,
+  estimateRowMetrics,
+  glyphRecordToDualGlyph,
+  headingInkSpan,
+  measureHorizontalStrokeWidth,
+  measureStemWidth,
+} from "./metrics.js";
 import {
   LOGO_ENGINE_VERSION,
   type LogoEngineInput,
   type LogoEngineOutput,
+  type LogoGradient,
   type MaskCandidate,
   type TracedGlyphOutput,
 } from "./types.js";
@@ -90,23 +100,116 @@ function makeEmptyOutput(
   };
 }
 
-type InkColor = { rgb: number[]; hex: string };
+type InkColor = { rgb: number[]; hex: string; h: number; s: number; l: number; chroma: number };
+
+function rgbToHsl(r: number, g: number, b: number): { h: number; s: number; l: number } {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) * 0.5;
+  if (max === min) return { h: 0, s: 0, l };
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  return { h: h * 60, s, l };
+}
+
+function hueDistanceDeg(h1: number, h2: number): number {
+  const d = Math.abs(h1 - h2) % 360;
+  return d > 180 ? 360 - d : d;
+}
+
+function sameVisualInkColor(a: InkColor, b: InkColor): boolean {
+  const rgbDist = Math.hypot(a.rgb[0] - b.rgb[0], a.rgb[1] - b.rgb[1], a.rgb[2] - b.rgb[2]);
+  if (rgbDist < 34) return true;
+  // Treat low-chroma near-whites (#f9f9ed, chroma 12) as neutral despite high HSL saturation
+  const aNeutral = a.chroma <= 32 || a.s < 0.24;
+  const bNeutral = b.chroma <= 32 || b.s < 0.24;
+  if (aNeutral && bNeutral && Math.abs(a.l - b.l) < 0.36) return true;
+  // Bright brushed/silver metallic highlights vs cool steel blue-grey (#fdfdfe vs #9abbc8)
+  if (a.chroma <= 52 && b.chroma <= 52 && a.l >= 0.52 && b.l >= 0.52 && Math.abs(a.l - b.l) < 0.44) {
+    return true;
+  }
+  // Same chromatic hue with moderate shading / bevel variation -> same visual ink
+  if (
+    a.s >= 0.2 &&
+    b.s >= 0.2 &&
+    a.chroma > 32 &&
+    b.chroma > 32 &&
+    hueDistanceDeg(a.h, b.h) < 26 &&
+    Math.abs(a.l - b.l) < 0.34 &&
+    Math.abs(a.s - b.s) < 0.4
+  ) {
+    return true;
+  }
+  return false;
+}
 
 function sampleLetterColor(
-  crop: ReturnType<typeof extractSourceCropCoverage>, rgba: LogoEngineInput["rgba"],
-  width: number, x: number, y: number,
+  crop: ReturnType<typeof extractSourceCropCoverage>,
+  rgba: LogoEngineInput["rgba"],
+  width: number,
+  x: number,
+  y: number,
 ): InkColor | undefined {
-  // Vote for a joint RGB color. Independent channel medians can invent a hue,
-  // and transparent shadows should contribute less than the opaque letter face.
+  const cw = crop.width;
+  const ch = crop.height;
+  const total = cw * ch;
+
+  // 2-level interior mask erosion so dark outlines, bevels, and anti-aliased fringes
+  // contribute far less than the solid interior face of the letter.
+  const interior1 = new Uint8Array(total);
+  const interior2 = new Uint8Array(total);
+  let hasInt1 = false;
+  let hasInt2 = false;
+  for (let cy = 1; cy < ch - 1; cy++) {
+    for (let cx = 1; cx < cw - 1; cx++) {
+      const i = cy * cw + cx;
+      if (crop.mask[i] && crop.mask[i - 1] && crop.mask[i + 1] && crop.mask[i - cw] && crop.mask[i + cw]) {
+        interior1[i] = 1;
+        hasInt1 = true;
+      }
+    }
+  }
+  if (hasInt1) {
+    for (let cy = 2; cy < ch - 2; cy++) {
+      for (let cx = 2; cx < cw - 2; cx++) {
+        const i = cy * cw + cx;
+        if (interior1[i] && interior1[i - 1] && interior1[i + 1] && interior1[i - cw] && interior1[i + cw]) {
+          interior2[i] = 1;
+          hasInt2 = true;
+        }
+      }
+    }
+  }
+
+  // Vote for a joint RGB color weighted by alpha^3 and interior depth.
   const bins = new Map<number, { weight: number; rgb: number[] }>();
-  const stride = Math.max(1, Math.floor(Math.sqrt(crop.width * crop.height / 8192)));
-  for (let cy = 0; cy < crop.height; cy += stride) {
-    for (let cx = 0; cx < crop.width; cx += stride) {
-      if (!crop.mask[cy * crop.width + cx]) continue;
+  const stride = Math.max(1, Math.floor(Math.sqrt((cw * ch) / 8192)));
+  for (let cy = 0; cy < ch; cy += stride) {
+    for (let cx = 0; cx < cw; cx += stride) {
+      const cIdx = cy * cw + cx;
+      if (!crop.mask[cIdx]) continue;
       const i = ((y + cy) * width + x + cx) * 4;
       const [r, g, b, a] = rgba.subarray(i, i + 4);
+      const depthW = hasInt2
+        ? interior2[cIdx]
+          ? 6.0
+          : interior1[cIdx]
+            ? 2.2
+            : 0.35
+        : hasInt1
+          ? interior1[cIdx]
+            ? 4.0
+            : 0.45
+          : 1.0;
       const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
-      const weight = (a / 255) ** 3;
+      const weight = (a / 255) ** 3 * depthW;
       const bin = bins.get(key) ?? { weight: 0, rgb: [0, 0, 0] };
       bin.weight += weight;
       bin.rgb[0] += r * weight;
@@ -117,51 +220,182 @@ function sampleLetterColor(
   }
   const best = [...bins.values()].sort((a, b) => b.weight - a.weight)[0];
   if (!best?.weight) return;
-  const rgb = best.rgb.map(sum => Math.round(sum / best.weight));
-  return { rgb, hex: "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("") };
+  const rgb = best.rgb.map((sum) => Math.round(sum / best.weight));
+  const { h, s, l } = rgbToHsl(rgb[0], rgb[1], rgb[2]);
+  const chroma = Math.max(rgb[0], rgb[1], rgb[2]) - Math.min(rgb[0], rgb[1], rgb[2]);
+  return {
+    rgb,
+    hex: "#" + rgb.map((v) => v.toString(16).padStart(2, "0")).join(""),
+    h,
+    s,
+    l,
+    chroma,
+  };
+}
+
+function detectHorizontalGradient(
+  sampled: Array<{ reg: AlignedRegion; rawInk: InkColor }>,
+): LogoGradient | undefined {
+  const byRow = new Map<number, Array<{ reg: AlignedRegion; rawInk: InkColor }>>();
+  for (const s of sampled) {
+    if (!byRow.has(s.reg.rowIndex)) byRow.set(s.reg.rowIndex, []);
+    byRow.get(s.reg.rowIndex)!.push(s);
+  }
+
+  let bestGradient: { stops: string[]; span: number } | null = null;
+  for (const row of byRow.values()) {
+    if (row.length < 4) continue;
+    const sorted = [...row].sort((a, b) => a.reg.x - b.reg.x);
+    const first = sorted[0].rawInk;
+    const last = sorted[sorted.length - 1].rawInk;
+    const v = [last.rgb[0] - first.rgb[0], last.rgb[1] - first.rgb[1], last.rgb[2] - first.rgb[2]];
+    const len = Math.hypot(v[0], v[1], v[2]);
+    if (len < 45) continue;
+
+    // Check if colors progress smoothly from first to last along X (must have >= 1 intermediate shade
+    // between 8% and 92% and no abrupt step jump > 65% of the total color span).
+    let prevProj = -0.15;
+    let monotonic = true;
+    let maxPerp = 0;
+    let intermediateCount = 0;
+    let maxJump = 0;
+    let lastProj = 0;
+    for (let idx = 0; idx < sorted.length; idx++) {
+      const item = sorted[idx];
+      const d = [
+        item.rawInk.rgb[0] - first.rgb[0],
+        item.rawInk.rgb[1] - first.rgb[1],
+        item.rawInk.rgb[2] - first.rgb[2],
+      ];
+      const proj = (d[0] * v[0] + d[1] * v[1] + d[2] * v[2]) / (len * len);
+      const perp = Math.hypot(d[0] - proj * v[0], d[1] - proj * v[1], d[2] - proj * v[2]);
+      if (perp > maxPerp) maxPerp = perp;
+      if (proj < prevProj - 0.12 || proj < -0.15 || proj > 1.15) {
+        monotonic = false;
+        break;
+      }
+      if (idx > 0) {
+        maxJump = Math.max(maxJump, Math.abs(proj - lastProj));
+      }
+      if (proj > 0.08 && proj < 0.92) intermediateCount++;
+      lastProj = proj;
+      prevProj = Math.max(prevProj, proj);
+    }
+
+    if (monotonic && maxPerp < 55 && intermediateCount >= 1 && maxJump <= 0.65) {
+      if (!bestGradient || len > bestGradient.span) {
+        bestGradient = { stops: [first.hex, last.hex], span: len };
+      }
+    }
+  }
+
+  if (!bestGradient) return undefined;
+  return { direction: "horizontal", stops: bestGradient.stops };
 }
 
 function extractRegionLetterColors(
-  input: LogoEngineInput, regions: readonly AlignedRegion[], scaleX: number, scaleY: number,
-  mask: MaskCandidate, title: string,
-): Pick<LogoEngineOutput, "logoColor" | "logoColors" | "logoColorMode" | "letterColors"> {
-  const palette: InkColor[] = [];
-  const letterColors: Record<string, string> = {};
-  const letters: { ch: string; color: string }[] = [];
-  for (const reg of regions) {
-    if (reg.status !== "accepted" || !reg.assignedChar) continue;
+  input: LogoEngineInput,
+  regions: readonly AlignedRegion[],
+  scaleX: number,
+  scaleY: number,
+  mask: MaskCandidate,
+  title: string,
+): Pick<LogoEngineOutput, "logoColor" | "logoColors" | "logoColorMode" | "letterColors" | "logoGradient"> {
+  const acceptedAlnum = regions.filter(
+    (r) => r.status === "accepted" && r.assignedChar && !/^[.,:;'"\-_!?]$/.test(r.assignedChar),
+  );
+  const targetRegions =
+    acceptedAlnum.length > 0
+      ? acceptedAlnum
+      : regions.filter((r) => r.status === "accepted" && r.assignedChar);
+
+  const rawSamples: Array<{ reg: AlignedRegion; rawInk: InkColor }> = [];
+  for (const reg of targetRegions) {
     const x = Math.floor(reg.x * scaleX);
     const y = Math.floor(reg.y * scaleY);
-    const crop = extractSourceCropCoverage(input.rgba, input.width, input.height, x, y,
-      Math.ceil((reg.x + reg.width) * scaleX) - x, Math.ceil((reg.y + reg.height) * scaleY) - y,
-      mask.strategy, mask);
+    const crop = extractSourceCropCoverage(
+      input.rgba,
+      input.width,
+      input.height,
+      x,
+      y,
+      Math.ceil((reg.x + reg.width) * scaleX) - x,
+      Math.ceil((reg.y + reg.height) * scaleY) - y,
+      mask.strategy,
+      mask,
+      { region: reg, scaleX, scaleY },
+    );
     const ink = sampleLetterColor(crop, input.rgba, input.width, x, y);
-    if (!ink) continue;
-    const similar = palette.find(p => Math.hypot(...p.rgb.map((v, i) => v - ink.rgb[i])) < 24);
-    if (!similar) palette.push(ink);
-    const color = (similar ?? ink).hex;
-    letters.push({ ch: reg.assignedChar, color });
+    if (ink) rawSamples.push({ reg, rawInk: ink });
+  }
+  if (!rawSamples.length) return {};
+
+  // Check for smooth left-to-right color gradient (e.g. yellow -> white) before quantizing
+  const gradient = detectHorizontalGradient(rawSamples);
+
+  const palette: InkColor[] = [];
+  const letterColors: Record<string, string> = {};
+  const letters: { ch: string; color: string; wordIdx: number }[] = [];
+
+  for (const { reg, rawInk } of rawSamples) {
+    const similar = palette.find((p) => sameVisualInkColor(p, rawInk));
+    if (!similar) palette.push(rawInk);
+    const color = (similar ?? rawInk).hex;
+    letters.push({ ch: reg.assignedChar, color, wordIdx: reg.wordIndex ?? 0 });
     letterColors[reg.assignedChar] ??= color;
   }
-  if (!letters.length) return {};
-  const colors = letters.map(l => l.color);
+
+  const colors = letters.map((l) => l.color);
   const counts = new Map<string, number>();
   for (const color of colors) counts.set(color, (counts.get(color) ?? 0) + 1);
   const logoColor = [...counts].sort((a, b) => b[1] - a[1])[0][0];
-  if (palette.length === 1) return { logoColor, logoColors: [logoColor], logoColorMode: "uniform" };
 
+  if (palette.length === 1) {
+    return { logoColor, logoColors: [logoColor], logoColorMode: "uniform" };
+  }
+
+  if (gradient) {
+    return {
+      logoColor: gradient.stops[0],
+      logoColors: gradient.stops,
+      logoColorMode: "gradient",
+      logoGradient: gradient,
+    };
+  }
+
+  // Group colors per word using wordIndex when available
   const words = title.trim().split(/\s+/);
-  if (words.length > 1 && words.join("") === letters.map(l => l.ch).join("")) {
-    let offset = 0;
-    const groups = words.map(word => {
-      const start = offset;
-      offset += Array.from(word).length;
-      return colors.slice(start, offset);
-    });
-    if (groups.every(group => group.every(c => c === group[0]))) {
-      return { logoColor, logoColors: groups.map(group => group[0]), logoColorMode: "per-word" };
+  if (words.length > 1) {
+    const byWord = new Map<number, string[]>();
+    for (const l of letters) {
+      if (!byWord.has(l.wordIdx)) byWord.set(l.wordIdx, []);
+      byWord.get(l.wordIdx)!.push(l.color);
+    }
+    const wordList = Array.from(byWord.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([, cs]) => cs);
+
+    if (wordList.length > 1) {
+      const wordDominants = wordList.map((group) => {
+        const wc = new Map<string, number>();
+        for (const c of group) wc.set(c, (wc.get(c) ?? 0) + 1);
+        return [...wc].sort((a, b) => b[1] - a[1])[0];
+      });
+      const allUniformPerWord = wordList.every((group, idx) => wordDominants[idx][1] >= Math.ceil(group.length * 0.72));
+      const distinctWordColors = new Set(wordDominants.map((w) => w[0]));
+      if (allUniformPerWord && distinctWordColors.size >= 2) {
+        return { logoColor, logoColors: wordDominants.map((w) => w[0]), logoColorMode: "per-word" };
+      }
     }
   }
+
+  // If >= 72% of letters share the main color and per-word words did not establish distinct colors,
+  // collapse isolated 1-letter bevel/background bleeds (e.g. orange globe grazing 'E' in JOHNNY ENGLISH) to uniform.
+  const dominantCount = counts.get(logoColor) ?? 0;
+  if (dominantCount >= Math.ceil(letters.length * 0.72) && letters.length >= 5) {
+    return { logoColor, logoColors: [logoColor], logoColorMode: "uniform" };
+  }
+
   return { logoColor, logoColors: colors, logoColorMode: "per-letter", letterColors };
 }
 
@@ -172,7 +406,10 @@ function extractRegionLetterColors(
 export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
   const { rgba, width, height, titleCandidates, locale = "en", targetMetrics, options } = input;
   const maxDecodedPixels = options?.maxDecodedPixels ?? 16_000_000;
-  const detectionMaxEdge = options?.detectionMaxEdge ?? 640;
+  const aspectRatioImg = Math.max(width, height) / Math.max(1, Math.min(width, height));
+  const detectionMaxEdge =
+    options?.detectionMaxEdge ??
+    Math.max(640, Math.min(1024, Math.round(Math.sqrt(360_000 * aspectRatioImg))));
   const minConfidence = options?.minConfidence ?? 0.45;
   const minCompanionDistinctLetters = options?.minCompanionDistinctLetters ?? 4;
 
@@ -222,12 +459,26 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
     );
   }
 
-  // 3. Jointly align components and text across top-2 mask candidates
+  // 3. Jointly align components and text across top mask candidates
   let bestPair: { mask: MaskCandidate; alignment: AlignmentResult; combinedScore: number } | null =
     null;
   for (const mc of maskCandidates) {
     const al = alignComponentsToTitle(mc, normalizedTitles);
-    const combinedScore = mc.score * 2.0 + al.score;
+    // Penalize thin hollow luminance bevel highlights (e.g. 2-3px edge outline on tall letters)
+    let hollowBevelPenalty = 0;
+    if (mc.strategy === "lum_light_on_dark" || mc.strategy === "lum_dark_on_light") {
+      const tallAcc = al.regions.filter(
+        (r) => r.status === "accepted" && r.height >= 32 && r.strokeWidthPx !== undefined,
+      );
+      if (tallAcc.length >= 3) {
+        const ratios = tallAcc
+          .map((r) => (r.strokeWidthPx ?? 0) / Math.max(1, r.height))
+          .sort((a, b) => a - b);
+        const medRatio = ratios[Math.floor(ratios.length / 2)];
+        if (medRatio < 0.05) hollowBevelPenalty = -3.0;
+      }
+    }
+    const combinedScore = mc.score * 2.0 + al.score + hollowBevelPenalty;
     if (!bestPair || combinedScore > bestPair.combinedScore) {
       bestPair = { mask: mc, alignment: al, combinedScore };
     }
@@ -244,6 +495,8 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
   const rowMetrics = estimateRowMetrics(winningAlignment.regions, ds.scaleX, ds.scaleY);
   const estimatedMetrics = deriveGlobalFontMetrics(rowMetrics, targetMetrics);
   const rowByIndex = new Map(rowMetrics.map((r) => [r.rowIndex, r]));
+  const headingSideBearing =
+    options?.variant === "heading" ? computeHeadingSideBearing(estimatedMetrics, rowMetrics) : undefined;
 
   // 5. Evaluate all occurrences per character and select the cleanest verified candidate
   const byChar = new Map<string, AlignedRegion[]>();
@@ -308,7 +561,9 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
       srcY,
       srcW,
       srcH,
-      winningMask.strategy, winningMask,
+      winningMask.strategy,
+      winningMask,
+      { region: winner, scaleX: ds.scaleX, scaleY: ds.scaleY },
     );
 
     const span = options?.variant === "heading" ? headingInkSpan(ch, estimatedMetrics) : null;
@@ -323,6 +578,7 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
       strokeWidthPx,
       estimatedMetrics,
       `logo_${ch.codePointAt(0) ?? 0}`,
+      headingSideBearing,
     );
 
     if (traced.contours.length === 0) {
@@ -356,6 +612,10 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
     const sourceRegion = sourceRegions.find((r) => r.id === winner.id)!;
     sourceRegion.evidenceCount = occurrences.length;
 
+    const vertUnits = measureStemWidth(crop.mask, crop.width, crop.height, strokeWidthPx) * scale;
+    const horizUnits = measureHorizontalStrokeWidth(crop.mask, crop.width, crop.height, strokeWidthPx) * scale;
+    const traits = estimateCropStyleTraits(crop.mask, crop.width, crop.height, ch);
+
     acceptedGlyphs.push({
       unicode,
       char: ch,
@@ -366,8 +626,22 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
       dualGlyph,
       evidenceCount: occurrences.length,
       silhouetteIoU: Number(traced.silhouetteIoU.toFixed(4)),
-      stemWidthUnits: measureStemWidth(crop.mask, crop.width, crop.height, strokeWidthPx) * scale,
+      stemWidthUnits: vertUnits,
+      horizStrokeUnits: horizUnits,
+      slantDeg: traits.slantDeg,
+      hasSerif: traits.hasSerif,
     });
+  }
+
+  let completion = undefined;
+  if (input.requestedCharacters && acceptedGlyphs.length > 0) {
+    completion = completeAlphabet(
+      acceptedGlyphs,
+      estimatedMetrics,
+      input.requestedCharacters,
+      options?.variant ?? "studio",
+      rowMetrics,
+    );
   }
 
   // 7. Heading recommendation
@@ -383,8 +657,43 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
     runRejections.add("SPARSE_MONOGRAM");
   }
 
+  // Verify coherent letterforms when completion templates/procedural metrics exist so splatters
+  // (Aavesham) or illustrative wings (Premam) do not masquerade as companion headings,
+  // while preserving clean single-row outlined display fonts (e.g. outlined TRON).
+  const bestShapeIoU = completion
+    ? Math.max(
+        completion.routeReport.proceduralMeanIoU,
+        ...Object.values(completion.routeReport.donorScores),
+      )
+    : 1;
+  const allAcceptedAlnum = winningAlignment.regions.filter(
+    (r) => r.status === "accepted" && /^[A-Za-z0-9]$/.test(r.assignedChar),
+  );
+  const allAlnumHeights = allAcceptedAlnum.map((r) => r.height);
+  const heightSpread =
+    allAlnumHeights.length >= 2
+      ? Math.max(...allAlnumHeights) / Math.max(1, Math.min(...allAlnumHeights))
+      : 1;
+  const acceptedPixelSum = winningAlignment.regions
+    .filter((r) => r.status === "accepted")
+    .reduce((s, r) => s + r.pixelCount, 0);
+  const totalRegionPixelSum = winningAlignment.regions.reduce((s, r) => s + r.pixelCount, 0);
+  const acceptedInkRatio = totalRegionPixelSum > 0 ? acceptedPixelSum / totalRegionPixelSum : 1;
+  const cleanUniformOutline =
+    acceptedInkRatio >= 0.45 && heightSpread <= 1.6 && avgConf >= 0.85 && distinctAcceptedCount >= 4;
+  const incoherentArtwork =
+    Boolean(completion) &&
+    ((heightSpread > 2.8 && bestShapeIoU < 0.24) ||
+      (bestShapeIoU < 0.16 && !cleanUniformOutline));
+
+  if (incoherentArtwork) {
+    runRejections.add("NON_LETTER_ARTWORK");
+  }
+
   const eligible =
-    distinctAcceptedCount >= minCompanionDistinctLetters && avgConf >= minConfidence;
+    distinctAcceptedCount >= minCompanionDistinctLetters &&
+    avgConf >= minConfidence &&
+    !incoherentArtwork;
 
   const rejectionReasons = Array.from(runRejections);
   const headingRecommendation: HeadingRecommendation = {
@@ -394,9 +703,11 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
     distinctAcceptedCount,
     reason: eligible
       ? `Accepted ${distinctAcceptedCount} distinct traced glyphs (avg confidence ${avgConf.toFixed(2)})`
-      : distinctAcceptedCount < minCompanionDistinctLetters
-        ? `Only ${distinctAcceptedCount} distinct letters accepted (minimum ${minCompanionDistinctLetters} required for companion heading font)`
-        : `Average confidence ${avgConf.toFixed(2)} below threshold ${minConfidence}`,
+      : incoherentArtwork
+        ? `Accepted regions do not match coherent letterforms (best template IoU ${bestShapeIoU.toFixed(2)}, height spread ${heightSpread.toFixed(1)}x)`
+        : distinctAcceptedCount < minCompanionDistinctLetters
+          ? `Only ${distinctAcceptedCount} distinct letters accepted (minimum ${minCompanionDistinctLetters} required for companion heading font)`
+          : `Average confidence ${avgConf.toFixed(2)} below threshold ${minConfidence}`,
     rejectionReasons,
   };
 
@@ -424,16 +735,6 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
     logoCaseStyle = "uppercase";
   } else if (hasLowerInTitle && !hasUpperInTitle) {
     logoCaseStyle = "lowercase";
-  }
-  let completion = undefined;
-  if (input.requestedCharacters && acceptedGlyphs.length > 0) {
-    completion = completeAlphabet(
-      acceptedGlyphs,
-      estimatedMetrics,
-      input.requestedCharacters,
-      options?.variant ?? "studio",
-      rowMetrics,
-    );
   }
 
   return {

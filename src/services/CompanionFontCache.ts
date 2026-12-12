@@ -7,7 +7,8 @@ export interface CompanionFontCacheEntry {
   unsupportedChars: string[];
   logoColor?: string;
   logoColors?: string[];
-  logoColorMode?: "uniform" | "per-word" | "per-letter";
+  logoColorMode?: "uniform" | "per-word" | "per-letter" | "gradient";
+  logoGradient?: { direction: "horizontal" | "vertical"; stops: string[] };
   logoCaseStyle?: "uppercase" | "lowercase" | "mixed";
   reason: string;
   updatedAt: number;

@@ -3,11 +3,13 @@ import { Media } from '../types/media';
 import { tmdbProvider } from '../providers/TMDBProvider';
 import { igdbProvider } from '../providers/IGDBProvider';
 import { artworkCacheProvider } from '../providers/ArtworkCacheProvider';
-import { Image as ImageIcon, X, Loader2, CheckCircle2 } from 'lucide-react';
+import { Image as ImageIcon, X, Loader2, CheckCircle2, FolderOpen } from 'lucide-react';
 import { dbService } from '../services/DatabaseService';
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
 import { searchMediaMetadata } from '../services/MediaSearchService';
 import { getModalTheme } from '../helper/mediaDetailTheme';
+import { pickCustomBackdropImage } from '../helper/customBackdrop';
+import { useTvMode } from '../tv/TvModeContext';
 import { useTvBackHandler } from '../tv/useTvNavigation';
 import { popFocusSnapshot, pushFocusSnapshot } from '../tv/spatialNavigation';
 
@@ -19,6 +21,7 @@ interface BackdropPickerModalProps {
   isCollapsed: boolean;
   sidebarHideEnabled?: boolean;
   accentColor?: string;
+  hasLocalFiles?: boolean;
 }
 
 type QualityLevel = 'veryHigh'| 'high' | 'med' | 'low';
@@ -37,12 +40,17 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
   onBackgroundUpdated,
   isCollapsed,
   sidebarHideEnabled = typeof document !== 'undefined' ? document.body.classList.contains('sidebar-hide-enabled') : false,
-  accentColor
+  accentColor,
+  hasLocalFiles = false,
 }) => {
+  const { isTvMode } = useTvMode();
   const [backdrops, setBackdrops] = useState<{ url: string; thumbnailUrl: string; width: number; height: number }[]>([]);
+  const [customLocalBackdrops, setCustomLocalBackdrops] = useState<{ url: string; thumbnailUrl: string; width: number; height: number }[]>([]);
   const [resolvedExternalIds, setResolvedExternalIds] = useState(media.external_ids || []);
   const [selectedBackdrop, setSelectedBackdrop] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isPickingLocal, setIsPickingLocal] = useState(false);
+  const [localPickError, setLocalPickError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [quality, setQuality] = useState<QualityLevel>('veryHigh'); // default to high
 
@@ -204,11 +212,13 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
         updated_at: now,
       };
 
-      // Update cache so it's immediate
-      artworkCacheProvider.setCachedArtwork(
-        media.id,
-        { backdrop: finalUrl }
-      );
+      // Update cache only when applying or restoring a valid backdrop
+      if (shouldClose || overrideUrl === initialBackdropRef.current) {
+        artworkCacheProvider.setCachedArtwork(
+          media.id,
+          { backdrop: finalUrl }
+        );
+      }
 
       onBackgroundUpdated(updatedMedia, shouldClose);
       if (shouldClose) {
@@ -220,6 +230,37 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
       console.error('Failed to apply selected backdrop:', err);
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handlePickCustomBackdrop = async () => {
+    setLocalPickError('');
+    setIsPickingLocal(true);
+    try {
+      const picked = await pickCustomBackdropImage();
+      if (!picked) return;
+
+      const customItem = {
+        url: picked.dataUrl,
+        thumbnailUrl: picked.dataUrl,
+        width: picked.width,
+        height: picked.height,
+      };
+      setCustomLocalBackdrops((prev) => [
+        customItem,
+        ...prev.filter((item) => item.url !== picked.dataUrl),
+      ]);
+      setSelectedBackdrop(picked.dataUrl);
+      await handleApply(picked.dataUrl, false);
+    } catch (err) {
+      console.error('Failed to pick custom backdrop:', err);
+      setLocalPickError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not load the selected image file.'
+      );
+    } finally {
+      setIsPickingLocal(false);
     }
   };
 
@@ -262,42 +303,106 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
         </div>
 
         <div className="p-6 flex-1 overflow-y-auto">
-        {/* 2. Add the Quality Dropdown UI */}
-        {!isLoading && backdrops.length > 0 && (
-          <div className="flex items-center justify-end mb-4 space-x-2">
-            <label htmlFor="quality-select" className={`text-sm ${modalTheme.textMuted}`}>
-              Quality:
-            </label>
-            <select
-              id="quality-select"
-              value={quality}
-              onChange={(e) => setQuality(e.target.value as QualityLevel)}
-              className={`${modalTheme.input} border rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:border-sky-500 cursor-pointer`}
-            >
-              { qualityCounts.veryHigh > 0 && (
-              <option value="veryHigh" className="bg-[#14161f] text-white">Highest ({qualityCounts.veryHigh})</option>)}
-              { qualityCounts.high > 0 && (
-              <option value="high" className="bg-[#14161f] text-white">High({qualityCounts.high})</option>)}
-              { qualityCounts.med> 0 && (
-              <option value="med" className="bg-[#14161f] text-white">Medium({qualityCounts.med})</option>)}
-              { qualityCounts.low > 0 && (
-              <option value="low" className="bg-[#14161f] text-white">Low({qualityCounts.low})</option>)}
-            </select>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <button
+            type="button"
+            onClick={() => { void handlePickCustomBackdrop(); }}
+            disabled={isPickingLocal || isSaving}
+            className={`inline-flex items-center space-x-2 rounded-xl border ${modalTheme.divider} ${modalTheme.input} hover:border-sky-500/60 font-semibold transition-all cursor-pointer disabled:opacity-50 ${
+              isTvMode ? 'px-5 py-2.5 text-sm' : 'px-3.5 py-2 text-xs'
+            }`}
+          >
+            {isPickingLocal ? (
+              <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+            ) : (
+              <FolderOpen className="w-4 h-4 text-sky-400" />
+            )}
+            <span>{isPickingLocal ? 'Loading Image...' : 'Browse Local Image'}</span>
+          </button>
+
+          {/* 2. Add the Quality Dropdown UI */}
+          {!isLoading && backdrops.length > 0 && (
+            <div className="flex items-center space-x-2 ml-auto">
+              <label htmlFor="quality-select" className={`text-sm ${modalTheme.textMuted}`}>
+                Quality:
+              </label>
+              <select
+                id="quality-select"
+                value={quality}
+                onChange={(e) => setQuality(e.target.value as QualityLevel)}
+                className={`${modalTheme.input} border rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:border-sky-500 cursor-pointer`}
+              >
+                { qualityCounts.veryHigh > 0 && (
+                <option value="veryHigh" className="bg-[#14161f] text-white">Highest ({qualityCounts.veryHigh})</option>)}
+                { qualityCounts.high > 0 && (
+                <option value="high" className="bg-[#14161f] text-white">High({qualityCounts.high})</option>)}
+                { qualityCounts.med> 0 && (
+                <option value="med" className="bg-[#14161f] text-white">Medium({qualityCounts.med})</option>)}
+                { qualityCounts.low > 0 && (
+                <option value="low" className="bg-[#14161f] text-white">Low({qualityCounts.low})</option>)}
+              </select>
+            </div>
+          )}
+        </div>
+
+        {localPickError && (
+          <div className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+            {localPickError}
           </div>
         )}
 
-        {isLoading ? (
+        {isLoading && customLocalBackdrops.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 space-y-4">
             <Loader2 className="w-8 h-8 animate-spin text-sky-400" />
             <p className={`${modalTheme.textMuted} text-sm`}>Fetching official backdrops...</p>
           </div>
-        ) : backdrops.length === 0 ? (
-          <div className="text-center py-20">
-            <ImageIcon className={`w-12 h-12 ${modalTheme.textFaint} mx-auto mb-4`} />
-            <p className={modalTheme.textMuted}>No additional backdrops found for this title.</p>
+        ) : backdrops.length === 0 && customLocalBackdrops.length === 0 ? (
+          <div className="text-center py-16 space-y-4">
+            <ImageIcon className={`w-12 h-12 ${modalTheme.textFaint} mx-auto`} />
+            <p className={modalTheme.textMuted}>
+              {hasLocalFiles
+                ? 'No online backdrops found for this local title. Choose an image from your device.'
+                : 'No additional backdrops found for this title.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => { void handlePickCustomBackdrop(); }}
+              disabled={isPickingLocal || isSaving}
+              className="inline-flex items-center space-x-2 px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-bold transition-all shadow-md cursor-pointer"
+            >
+              {isPickingLocal ? <Loader2 className="w-4 h-4 animate-spin" /> : <FolderOpen className="w-4 h-4" />}
+              <span>{isPickingLocal ? 'Loading Image...' : 'Choose Local Image'}</span>
+            </button>
           </div>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
+            {customLocalBackdrops.map((backdrop, idx) => (
+              <button
+                type="button"
+                key={`custom-${idx}`}
+                onClick={() => {
+                  setSelectedBackdrop(backdrop.url);
+                  handleApply(backdrop.url, false);
+                }}
+                className={`group relative aspect-video rounded-xl overflow-hidden cursor-pointer transition-all border-4 text-left ${
+                  selectedBackdrop === backdrop.url ? 'border-sky-500 scale-95 shadow-lg' : 'border-transparent hover:border-gray-600'
+                }`}
+              >
+                <img
+                  src={backdrop.thumbnailUrl}
+                  alt="Custom local backdrop"
+                  className="w-full h-full object-cover"
+                />
+                <span className="absolute bottom-2 left-2 rounded-md bg-black/70 px-2 py-0.5 text-[10px] font-semibold text-white">
+                  Custom
+                </span>
+                {selectedBackdrop === backdrop.url && (
+                  <div className="absolute top-2 right-2 bg-sky-500 text-white rounded-full p-1 shadow-md">
+                    <CheckCircle2 className="w-3 h-3" />
+                  </div>
+                )}
+              </button>
+            ))}
             {backdrops
             .filter((backdrop) => 
               {
@@ -319,13 +424,14 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
             })
 
             .map((backdrop, idx) => (
-              <div
+              <button
+                type="button"
                 key={idx}
                 onClick={() => {
                   setSelectedBackdrop(backdrop.url);
                   handleApply(backdrop.url, false);
                 }}
-                className={`group relative aspect-video rounded-xl overflow-hidden cursor-pointer transition-all border-4 ${
+                className={`group relative aspect-video rounded-xl overflow-hidden cursor-pointer transition-all border-4 text-left ${
                   selectedBackdrop === backdrop.url ? 'border-sky-500 scale-95 shadow-lg' : 'border-transparent hover:border-gray-600'
                 }`}
               >
@@ -341,7 +447,7 @@ export const BackdropPickerModal: React.FC<BackdropPickerModalProps> = ({
                     <CheckCircle2 className="w-3 h-3" />
                   </div>
                 )}
-              </div>
+              </button>
             ))}
           </div>
         )}

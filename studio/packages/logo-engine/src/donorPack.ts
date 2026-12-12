@@ -131,6 +131,7 @@ export function buildDonorGlyphContours(
   fitWidthScale: number = 1.0,
   fitWeightScale: number = 1.0,
   slantDeg: number = 0,
+  observed?: { contrastRatio?: number; hasSerif?: boolean; sideBearing?: number },
 ): { contours: VectorContour[]; advanceWidth: number } {
   const p = DONOR_PROFILES[donorId];
   const wScale = p.widthScale * Math.max(0.55, Math.min(1.6, fitWidthScale));
@@ -148,22 +149,31 @@ export function buildDonorGlyphContours(
     return { contours: [], advanceWidth: Math.round(400 * wScale) };
   }
 
-  const baseWeight = Math.max(8, Math.min(metrics.capHeight * 0.48, Math.round(p.stemWidth * fitWeightScale)));
+  const baseWeight = Math.max(14, Math.min(metrics.capHeight * 0.36, Math.round(p.stemWidth * fitWeightScale)));
   const xHeightRatio = Math.max(0.5, Math.min(0.85, metrics.xHeight / Math.max(1, metrics.capHeight)));
+
+  const profileContrast = p.contrast < 1 ? 1 / Math.max(0.25, p.contrast) : p.contrast;
+  const obsContrast = observed?.contrastRatio ? Math.max(0.75, Math.min(3.5, observed.contrastRatio)) : profileContrast;
+  const contrastRatio = observed?.contrastRatio
+    ? Math.max(0.75, Math.min(3.5, profileContrast * 0.35 + obsContrast * 0.65))
+    : p.contrast;
+
+  const useSerif = p.serifSize > 0 || Boolean(observed?.hasSerif);
+  const serifWidth = p.serifSize > 0 ? p.serifSize : observed?.hasSerif ? Math.round(baseWeight * 0.45) : 0;
 
   const donorDna: StyleDNA = {
     baseWeight,
-    contrastRatio: p.contrast,
+    contrastRatio,
     stressAngle: 0,
     slantAngle: Math.max(-18, Math.min(18, slantDeg)),
-    aspectRatio: Math.max(0.45, Math.min(1.25, 0.72 * wScale)),
+    aspectRatio: Math.max(0.42, Math.min(1.25, 0.72 * wScale)),
     xHeightRatio,
     barHeight: 0.52,
     squircleFactor: p.squircleFactor,
-    terminalStyle: p.terminalStyle,
+    terminalStyle: useSerif ? "serif" : p.terminalStyle,
     serifMetrics: {
-      width: p.serifSize,
-      height: p.serifSize > 0 ? Math.max(18, Math.round(baseWeight * 0.38)) : 0,
+      width: serifWidth,
+      height: serifWidth > 0 ? Math.max(16, Math.round(baseWeight * 0.36)) : 0,
     },
     organicMetrics: {
       baselineJitter: 0,
@@ -184,12 +194,11 @@ export function buildDonorGlyphContours(
     .filter((ring) => ring.length >= 3)
     .map((ring, idx) => pointsToContour(`d_${donorId}_${ch.codePointAt(0) ?? 0}_${idx}`, ring));
 
-  const lsb = Math.round(45 * wScale);
-  const rsb = Math.round(45 * wScale);
-  const glyphW = Math.max(80, Math.round(styled.bbox.width));
+  const sb = observed?.sideBearing ?? Math.round(45 * wScale);
+  const glyphW = Math.max(60, Math.round(styled.bbox.width));
 
   return {
     contours,
-    advanceWidth: Math.max(140, glyphW + lsb + rsb),
+    advanceWidth: Math.max(120, glyphW + sb * 2),
   };
 }

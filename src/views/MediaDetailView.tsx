@@ -7,7 +7,13 @@ import { useCompanionHeadingFont } from '../hooks/useCompanionHeadingFont';
 import { calculateResumeTarget } from '../helper/episodeProgress';
 import { getValidOutroStart, isPlaybackCompleted } from '../helper/playbackCompletion';
 import { useDominantColor } from '../helper/useDominantColour';
-import { getMediaTheme, getModalSurfaceStyle, getModalTheme } from '../helper/mediaDetailTheme';
+import {
+  adjustCompanionHeadingColor,
+  getMediaTheme,
+  getModalSurfaceStyle,
+  getModalTheme,
+  needsLightBackdropShadow,
+} from '../helper/mediaDetailTheme';
 import { getHighQualityBackdropUrl, getLastWatchedEpisodeArtwork, isEpisodeWatched } from '../helper/episodeProgress';
 import { captureVideoFrameAtTime, getCachedVideoFrame } from '../helper/videoFrameCapture';
 import { dbService } from '../services/DatabaseService';
@@ -1651,16 +1657,19 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     logoUrl,
     titleCandidates: companionTitleCandidates,
   });
-  const companionHeadingProps = (text: string) =>
-    companionFont.isHeadingSupported(text)
-      ? {
-          'data-companion-font': 'true' as const,
-          style: {
-            fontFamily: `"${companionFont.fontFamily}", sans-serif`,
-            ...(companionFont.logoColor ? { color: companionFont.logoColor } : {}),
-          },
-        }
-      : {};
+  const companionHeadingProps = (text: string) => {
+    if (!companionFont.isHeadingSupported(text)) return {};
+    const primaryColor = companionFont.logoColor
+      ? adjustCompanionHeadingColor(companionFont.logoColor, theme.tone)
+      : undefined;
+    return {
+      'data-companion-font': 'true' as const,
+      style: {
+        fontFamily: `"${companionFont.fontFamily}", sans-serif`,
+        ...(primaryColor ? { color: primaryColor } : {}),
+      },
+    };
+  };
 
   const renderCompanionHeadingText = (text: string) => {
     if (!companionFont.isHeadingSupported(text)) {
@@ -1673,9 +1682,48 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           ? text.toLowerCase()
           : text;
 
+    if (
+      companionFont.logoColorMode === 'gradient' &&
+      companionFont.logoGradient &&
+      companionFont.logoGradient.stops.length >= 2
+    ) {
+      const dir = companionFont.logoGradient.direction === 'vertical' ? '180deg' : '90deg';
+      const stops = companionFont.logoGradient.stops.map((c) =>
+        adjustCompanionHeadingColor(c, theme.tone),
+      );
+      const needsShadow = companionFont.logoGradient.stops.some((c) =>
+        needsLightBackdropShadow(c, theme.tone),
+      );
+      return (
+        <span
+          style={{
+            display: 'inline-block',
+            backgroundImage: `linear-gradient(${dir}, ${stops.join(', ')})`,
+            WebkitBackgroundClip: 'text',
+            backgroundClip: 'text',
+            color: 'transparent',
+            WebkitTextFillColor: 'transparent',
+            ...(needsShadow ? { filter: 'drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5))' } : {}),
+          }}
+        >
+          {displayText}
+        </span>
+      );
+    }
+
+    const lightShadowStyle = { textShadow: '0 1px 2px rgba(0, 0, 0, 0.52)' };
     const colors = companionFont.logoColors;
     if (!colors || colors.length <= 1) {
-      return <span>{displayText}</span>;
+      const single = companionFont.logoColor;
+      return (
+        <span
+          style={
+            single && needsLightBackdropShadow(single, theme.tone) ? lightShadowStyle : undefined
+          }
+        >
+          {displayText}
+        </span>
+      );
     }
 
     if (companionFont.logoColorMode === 'per-word') {
@@ -1687,10 +1735,15 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
             if (!/[\p{L}\p{N}]/u.test(tok)) {
               return <React.Fragment key={idx}>{tok}</React.Fragment>;
             }
-            const color = colors[wordIdx % colors.length];
+            const rawColor = colors[wordIdx % colors.length];
+            const color = adjustCompanionHeadingColor(rawColor, theme.tone);
+            const hasShadow = needsLightBackdropShadow(rawColor, theme.tone);
             wordIdx++;
             return (
-              <span key={idx} style={{ color }}>
+              <span
+                key={idx}
+                style={{ color, ...(hasShadow ? lightShadowStyle : {}) }}
+              >
                 {tok}
               </span>
             );
@@ -1706,10 +1759,15 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           if (!/[\p{L}\p{N}]/u.test(ch) && !companionFont.letterColors?.[ch]) {
             return <React.Fragment key={idx}>{ch}</React.Fragment>;
           }
-          const color = companionFont.letterColors?.[ch] ?? colors[charIdx % colors.length];
+          const rawColor = companionFont.letterColors?.[ch] ?? colors[charIdx % colors.length];
+          const color = adjustCompanionHeadingColor(rawColor, theme.tone);
+          const hasShadow = needsLightBackdropShadow(rawColor, theme.tone);
           charIdx++;
           return (
-            <span key={idx} style={{ color }}>
+            <span
+              key={idx}
+              style={{ color, ...(hasShadow ? lightShadowStyle : {}) }}
+            >
               {ch}
             </span>
           );
@@ -3448,6 +3506,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           isCollapsed={isCollapsed}
           sidebarHideEnabled={sidebarHideEnabled}
           accentColor={detailAccentColor}
+          hasLocalFiles={localFiles.length > 0}
         />
       )}
 

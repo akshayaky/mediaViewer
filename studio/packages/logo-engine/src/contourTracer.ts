@@ -9,9 +9,23 @@ export interface SourceCropCoverage {
   mask: Uint8Array;
 }
 
+export interface CropOwnershipFilter {
+  region: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    sourceLabelIds?: number[];
+    ownerMask?: Uint8Array;
+  };
+  scaleX: number;
+  scaleY: number;
+}
+
 /**
  * Extract high-resolution coverage and binary mask for a single region crop
- * directly from the original untouched RGBA buffer.
+ * directly from the original untouched RGBA buffer, optionally clipped to
+ * non-rectangular component pixel ownership.
  */
 export function extractSourceCropCoverage(
   rgba: Uint8ClampedArray | Uint8Array,
@@ -23,6 +37,7 @@ export function extractSourceCropCoverage(
   cropH: number,
   strategy: MaskStrategyId,
   detection?: MaskCandidate,
+  ownership?: CropOwnershipFilter,
 ): SourceCropCoverage {
   const x0 = Math.max(0, Math.floor(cropX));
   const y0 = Math.max(0, Math.floor(cropY));
@@ -33,6 +48,19 @@ export function extractSourceCropCoverage(
 
   const coverage = new Float32Array(w * h);
   const mask = new Uint8Array(w * h);
+
+  // Detect whether source image actually has transparency
+  let hasTransparency = false;
+  if (detection) {
+    let trans = 0;
+    const step = Math.max(1, Math.floor((srcW * srcH) / 512));
+    let samp = 0;
+    for (let i = 0; i < srcW * srcH; i += step) {
+      samp++;
+      if (rgba[i * 4 + 3] < 20) trans++;
+    }
+    hasTransparency = samp > 0 && trans / samp > 0.03;
+  }
 
   // Compute local luminance threshold if needed
   let lumThresh = 128;
@@ -45,9 +73,10 @@ export function extractSourceCropCoverage(
       for (let x = 0; x < w; x++) {
         const idx = ((y0 + y) * srcW + (x0 + x)) * 4;
         const af = rgba[idx + 3] / 255;
-        const r = rgba[idx] * af + 255 * (1 - af);
-        const g = rgba[idx + 1] * af + 255 * (1 - af);
-        const b = rgba[idx + 2] * af + 255 * (1 - af);
+        if (hasTransparency && af < 0.5) continue;
+        const r = hasTransparency ? rgba[idx] : rgba[idx] * af + 255 * (1 - af);
+        const g = hasTransparency ? rgba[idx + 1] : rgba[idx + 1] * af + 255 * (1 - af);
+        const b = hasTransparency ? rgba[idx + 2] : rgba[idx + 2] * af + 255 * (1 - af);
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
         if (lum < minL) minL = lum;
         if (lum > maxL) maxL = lum;
@@ -67,46 +96,187 @@ export function extractSourceCropCoverage(
       if (strategy === "alpha") {
         coverage[dIdx] = af;
         mask[dIdx] = af >= 0.45 ? 1 : 0;
-      } else if (strategy === "lum_dark_on_light") {
-        if (af < 0.15) {
+      } else if (strategy === "alpha_core") {
+        coverage[dIdx] = Math.max(0, Math.min(1, (a - 150) / 85));
+        mask[dIdx] = a >= 210 ? 1 : 0;
+      } else if (strategy === "achromatic_light") {
+        if (a < 96) {
           coverage[dIdx] = 0;
           mask[dIdx] = 0;
         } else {
-          const r = rgba[idx] * af + 255 * (1 - af);
-          const g = rgba[idx + 1] * af + 255 * (1 - af);
-          const b = rgba[idx + 2] * af + 255 * (1 - af);
+          const r = rgba[idx], g = rgba[idx + 1], b = rgba[idx + 2];
+          const chroma = Math.max(r, g, b) - Math.min(r, g, b);
           const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-          const cov = Math.max(0, Math.min(1, (lumThresh + 24 - lum) / 48));
+          const lumCov = Math.max(0, Math.min(1, (lum - 96) / 36));
+          const chromaCov = Math.max(0, Math.min(1, (72 - chroma) / 24));
+          coverage[dIdx] = Math.min(lumCov, chromaCov) * af;
+          mask[dIdx] = a >= 150 && chroma <= 58 && lum >= 108 ? 1 : 0;
+        }
+      } else if (strategy === "lum_dark_on_light") {
+        if (hasTransparency ? a < 48 : af < 0.15) {
+          coverage[dIdx] = 0;
+          mask[dIdx] = 0;
+        } else {
+          const r = hasTransparency ? rgba[idx] : rgba[idx] * af + 255 * (1 - af);
+          const g = hasTransparency ? rgba[idx + 1] : rgba[idx + 1] * af + 255 * (1 - af);
+          const b = hasTransparency ? rgba[idx + 2] : rgba[idx + 2] * af + 255 * (1 - af);
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          const cov = Math.max(0, Math.min(1, (lumThresh + 20 - lum) / 40));
           coverage[dIdx] = cov * af;
-          mask[dIdx] = cov >= 0.5 ? 1 : 0;
+          mask[dIdx] = cov >= 0.5 && (!hasTransparency || a >= 128) ? 1 : 0;
         }
       } else if (strategy === "lum_light_on_dark") {
-        if (af < 0.15) {
+        if (hasTransparency ? a < 48 : af < 0.15) {
           coverage[dIdx] = 0;
           mask[dIdx] = 0;
         } else {
-          const r = rgba[idx] * af + 255 * (1 - af);
-          const g = rgba[idx + 1] * af + 255 * (1 - af);
-          const b = rgba[idx + 2] * af + 255 * (1 - af);
+          const r = hasTransparency ? rgba[idx] : rgba[idx] * af + 255 * (1 - af);
+          const g = hasTransparency ? rgba[idx + 1] : rgba[idx + 1] * af + 255 * (1 - af);
+          const b = hasTransparency ? rgba[idx + 2] : rgba[idx + 2] * af + 255 * (1 - af);
           const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-          const cov = Math.max(0, Math.min(1, (lum - (lumThresh - 24)) / 48));
+          const cov = Math.max(0, Math.min(1, (lum - (lumThresh - 20)) / 40));
           coverage[dIdx] = cov * af;
-          mask[dIdx] = cov >= 0.5 ? 1 : 0;
+          mask[dIdx] = cov >= 0.5 && (!hasTransparency || a >= 128) ? 1 : 0;
+        }
+      } else if (detection?.vividHue) {
+        const { targetHue, maxDist, minChroma } = detection.vividHue;
+        if (a < 96) {
+          coverage[dIdx] = 0;
+          mask[dIdx] = 0;
+        } else {
+          const r = rgba[idx], g = rgba[idx + 1], b = rgba[idx + 2];
+          const max = Math.max(r, g, b), min = Math.min(r, g, b);
+          const d = max - min;
+          const l = (max + min) / 510;
+          if (d < minChroma - 12 || max < 65 || l < 0.15 || l > 0.86) {
+            coverage[dIdx] = 0;
+            mask[dIdx] = 0;
+          } else {
+            let hVal = 0;
+            if (max === r) hVal = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+            else if (max === g) hVal = ((b - r) / d + 2) * 60;
+            else hVal = ((r - g) / d + 4) * 60;
+            const hd = Math.min(Math.abs(hVal - targetHue), 360 - Math.abs(hVal - targetHue));
+            const hueCov = Math.max(0, Math.min(1, (maxDist + 6 - hd) / 10));
+            const satCov = Math.max(0, Math.min(1, (d - (minChroma - 12)) / 24));
+            coverage[dIdx] = Math.min(hueCov, satCov) * af;
+            mask[dIdx] = a >= 150 && hd <= maxDist && d >= minChroma ? 1 : 0;
+          }
         }
       } else if (detection?.centroids) {
+        if (a < 128) {
+          coverage[dIdx] = 0;
+          mask[dIdx] = 0;
+          continue;
+        }
         let nearest = -1;
         let distance = Infinity;
-        detection.centroids.forEach(([r,g,b], index) => {
-          const d = (rgba[idx]-r)**2 + (rgba[idx+1]-g)**2 + (rgba[idx+2]-b)**2;
-          if (d < distance) { distance = d; nearest = index; }
+        detection.centroids.forEach(([r, g, b], index) => {
+          const d = (rgba[idx] - r) ** 2 + (rgba[idx + 1] - g) ** 2 + (rgba[idx + 2] - b) ** 2;
+          if (d < distance) {
+            distance = d;
+            nearest = index;
+          }
         });
-        const ink = detection.backgroundCluster === undefined ? nearest === cluster : nearest !== detection.backgroundCluster;
+        const ink =
+          detection.backgroundCluster === undefined
+            ? nearest === cluster
+            : nearest !== detection.backgroundCluster;
         coverage[dIdx] = ink ? af : 0;
         mask[dIdx] = coverage[dIdx] >= 0.5 ? 1 : 0;
       } else {
         // Color cluster fallback: use alpha + local contrast
         coverage[dIdx] = af;
         mask[dIdx] = af >= 0.45 ? 1 : 0;
+      }
+    }
+  }
+
+  // Apply non-rectangular component pixel ownership mask so overlapping/slanted/interlocking
+  // neighbor letters (e.g. Avenue 5 orbital arc over E, Johnny English italic letters, Lucifer L)
+  // are never traced into this glyph's crop.
+  if (ownership && detection?.labelMap) {
+    const { region, scaleX, scaleY } = ownership;
+    const detW = detection.width;
+    const detH = detection.height;
+    const labelMap = detection.labelMap;
+    const allowed = region.sourceLabelIds?.length ? new Set(region.sourceLabelIds) : null;
+    const oMask = region.ownerMask;
+
+    for (let y = 0; y < h; y++) {
+      const sy = y0 + y;
+      const dy = (sy + 0.5) / scaleY - 0.5;
+      const iy = Math.max(0, Math.min(detH - 1, Math.round(dy)));
+      const iy0 = Math.max(0, Math.min(detH - 1, Math.floor(dy)));
+      const iy1 = Math.max(0, Math.min(detH - 1, Math.ceil(dy)));
+
+      for (let x = 0; x < w; x++) {
+        const dIdx = y * w + x;
+        if (coverage[dIdx] <= 0 && mask[dIdx] === 0) continue;
+
+        const sx = x0 + x;
+        const dx = (sx + 0.5) / scaleX - 0.5;
+        const ix = Math.max(0, Math.min(detW - 1, Math.round(dx)));
+        const ix0 = Math.max(0, Math.min(detW - 1, Math.floor(dx)));
+        const ix1 = Math.max(0, Math.min(detW - 1, Math.ceil(dx)));
+
+        let keep = true;
+        if (oMask) {
+          const rx = ix - region.x;
+          const ry = iy - region.y;
+          if (rx < 0 || ry < 0 || rx >= region.width || ry >= region.height) {
+            // Allow 1-px AA halo just outside the split sub-box only if touching an owned pixel
+            let nearOwned = false;
+            for (const ny of [iy0, iy1]) {
+              for (const nx of [ix0, ix1]) {
+                const nrx = nx - region.x;
+                const nry = ny - region.y;
+                if (nrx >= 0 && nry >= 0 && nrx < region.width && nry < region.height) {
+                  if (oMask[nry * region.width + nrx] === 1) nearOwned = true;
+                }
+              }
+            }
+            keep = nearOwned;
+          } else if (oMask[ry * region.width + rx] === 0) {
+            // Inside bbox, allow 1px AA halo if adjacent to owned pixel AND not inside a foreign label
+            let nearOwned = false;
+            for (const ny of [iy0, iy1]) {
+              for (const nx of [ix0, ix1]) {
+                const nrx = nx - region.x;
+                const nry = ny - region.y;
+                if (nrx >= 0 && nry >= 0 && nrx < region.width && nry < region.height) {
+                  if (oMask[nry * region.width + nrx] === 1) nearOwned = true;
+                }
+              }
+            }
+            const lbl = labelMap[iy * detW + ix];
+            const foreign = allowed ? lbl > 0 && !allowed.has(lbl) : false;
+            keep = nearOwned && !foreign;
+          }
+        } else if (allowed) {
+          const lbl = labelMap[iy * detW + ix];
+          if (lbl > 0 && !allowed.has(lbl)) {
+            keep = false;
+          } else if (lbl === 0) {
+            let hasAllowed = false;
+            let hasForeign = false;
+            for (const ny of [iy0, iy1]) {
+              for (const nx of [ix0, ix1]) {
+                const nLbl = labelMap[ny * detW + nx];
+                if (nLbl > 0) {
+                  if (allowed.has(nLbl)) hasAllowed = true;
+                  else hasForeign = true;
+                }
+              }
+            }
+            if (hasForeign && !hasAllowed) keep = false;
+          }
+        }
+
+        if (!keep) {
+          coverage[dIdx] = 0;
+          mask[dIdx] = 0;
+        }
       }
     }
   }
@@ -446,6 +616,7 @@ export function traceCropToFontContours(
   strokeWidthPx: number,
   targetMetrics: FontMetricsGlobal,
   glyphIdPrefix: string,
+  sideBearingUnits?: number,
 ): {
   contours: VectorContour[];
   advanceWidth: number;
@@ -457,11 +628,12 @@ export function traceCropToFontContours(
   // Filter tiny noise loops (< 2 px^2 area)
   const validLoops = rawLoops.filter((loop) => Math.abs(signedArea(loop)) >= 2.0);
   if (validLoops.length === 0) {
+    const sb = sideBearingUnits ?? 40;
     return {
       contours: [],
       advanceWidth: Math.round(targetMetrics.unitsPerEm * 0.5),
-      leftSideBearing: 40,
-      rightSideBearing: 40,
+      leftSideBearing: sb,
+      rightSideBearing: sb,
       silhouetteIoU: 0,
     };
   }
@@ -494,8 +666,8 @@ export function traceCropToFontContours(
     }
   }
 
-  const lsb = Math.round(targetMetrics.capHeight * 0.06);
-  const rsb = Math.round(targetMetrics.capHeight * 0.06);
+  const lsb = sideBearingUnits ?? Math.round(targetMetrics.capHeight * 0.06);
+  const rsb = sideBearingUnits ?? Math.round(targetMetrics.capHeight * 0.06);
   const buildWithTol = (tolPx: number, polygon = false): VectorContour[] => {
     const out: VectorContour[] = [];
     for (let i = 0; i < validLoops.length; i++) {

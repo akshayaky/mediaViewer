@@ -20,7 +20,8 @@ export interface CompanionWorkerResponse {
   logoColor?: string;
   logoColors?: string[];
   letterColors?: Record<string, string>;
-  logoColorMode?: "uniform" | "per-word" | "per-letter";
+  logoColorMode?: "uniform" | "per-word" | "per-letter" | "gradient";
+  logoGradient?: { direction: "horizontal" | "vertical"; stops: string[] };
   logoCaseStyle?: "uppercase" | "lowercase" | "mixed";
   reason: string;
 }
@@ -76,6 +77,7 @@ self.onmessage = async (event: MessageEvent<CompanionWorkerRequest>) => {
       logoColors: out.logoColors,
       letterColors: out.letterColors,
       logoColorMode: out.logoColorMode,
+      logoGradient: out.logoGradient,
       logoCaseStyle: out.logoCaseStyle,
       reason: out.headingRecommendation.reason,
     };

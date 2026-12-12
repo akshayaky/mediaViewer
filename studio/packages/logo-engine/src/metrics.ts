@@ -21,8 +21,26 @@ const CAP_OR_ASCENDER_CHARS = new Set([
   "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
 ]);
 
+function lengthWeightedMedian(runs: number[], minSpanForNoiseFilter: number, fallback: number): number {
+  const maxRun = runs.reduce((m, v) => Math.max(m, v), 0);
+  const filtered =
+    minSpanForNoiseFilter >= 20 && maxRun >= 4 ? runs.filter((r) => r >= 2) : runs;
+  const active = filtered.length > 0 ? filtered : runs;
+  if (active.length === 0) return fallback;
+  const sorted = [...active].sort((a, b) => a - b);
+  const totalLen = sorted.reduce((s, r) => s + r, 0);
+  const target = totalLen * 0.5;
+  let acc = 0;
+  for (const r of sorted) {
+    acc += r;
+    if (acc >= target) return r;
+  }
+  return sorted[sorted.length - 1];
+}
+
 // Measure transverse ink runs away from top/bottom serifs and crossbar joins.
-// Use each scanline once so a busy glyph cannot dominate the font's weight.
+// Use each scanline once so a busy glyph cannot dominate the font's weight,
+// and use length-weighted median to ignore 1px anti-alias pinholes inside solid strokes.
 export function measureStemWidth(mask: Uint8Array, width: number, height: number, fallback: number) {
   const rows: number[] = [];
   const step = Math.max(1, Math.floor(height / 32));
@@ -32,13 +50,120 @@ export function measureStemWidth(mask: Uint8Array, width: number, height: number
     for (let x = 0; x <= width; x++) {
       if (x < width && mask[y * width + x]) run++;
       else if (run) {
-        if (run <= height * 0.48) runs.push(run);
+        if (run <= height * 0.45 && run < width * 0.65) runs.push(run);
         run = 0;
       }
     }
-    if (runs.length) rows.push(median(runs, fallback));
+    if (runs.length) rows.push(lengthWeightedMedian(runs, height, fallback));
   }
   return median(rows, fallback);
+}
+
+export function measureHorizontalStrokeWidth(mask: Uint8Array, width: number, height: number, fallback: number) {
+  const cols: number[] = [];
+  const step = Math.max(1, Math.floor(width / 32));
+  for (let x = Math.floor(width * 0.15); x < width * 0.85; x += step) {
+    const runs: number[] = [];
+    let run = 0;
+    for (let y = 0; y <= height; y++) {
+      if (y < height && mask[y * width + x]) run++;
+      else if (run) {
+        if (run <= width * 0.45 && run < height * 0.65) runs.push(run);
+        run = 0;
+      }
+    }
+    if (runs.length) cols.push(lengthWeightedMedian(runs, width, fallback));
+  }
+  return median(cols, fallback);
+}
+
+export function estimateCropStyleTraits(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  ch: string,
+): { slantDeg?: number; hasSerif?: boolean } {
+  const res: { slantDeg?: number; hasSerif?: boolean } = {};
+  if (height < 12 || width < 4) return res;
+
+  // Slant estimation on tall vertical-stem characters using stem centroids across middle band
+  if (/^[IHLFEBTPRKMNhklbdt1]$/.test(ch)) {
+    const pts: Array<{ y: number; x: number }> = [];
+    const step = Math.max(1, Math.floor(height / 16));
+    for (let y = Math.floor(height * 0.18); y <= Math.floor(height * 0.82); y += step) {
+      let first = -1;
+      for (let x = 0; x < width; x++) {
+        if (mask[y * width + x]) {
+          first = x;
+          break;
+        }
+      }
+      if (first >= 0) {
+        let end = first;
+        while (end + 1 < width && mask[y * width + end + 1]) end++;
+        const runW = end - first + 1;
+        if (runW <= height * 0.45) {
+          pts.push({ y: height - y, x: (first + end) * 0.5 });
+        }
+      }
+    }
+    if (pts.length >= 4) {
+      const meanY = pts.reduce((s, p) => s + p.y, 0) / pts.length;
+      const meanX = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+      let num = 0, den = 0;
+      for (const p of pts) {
+        const dy = p.y - meanY;
+        num += dy * (p.x - meanX);
+        den += dy * dy;
+      }
+      if (den > 10) {
+        const deg = (Math.atan(num / den) * 180) / Math.PI;
+        if (Math.abs(deg) <= 28) res.slantDeg = deg;
+      }
+    }
+  }
+
+  // Serif / flare detection on stem top/bottom tips vs middle
+  if (/^[IHMNLTRKFE]$/.test(ch) && width >= 6 && height >= 16) {
+    const spanAt = (y: number) => {
+      let first = width, last = -1;
+      for (let x = 0; x < width; x++) {
+        if (mask[y * width + x]) {
+          if (x < first) first = x;
+          last = x;
+        }
+      }
+      return last >= first ? last - first + 1 : 0;
+    };
+    const midSpan = spanAt(Math.floor(height * 0.5));
+    const topSpan = spanAt(Math.floor(height * 0.04));
+    const botSpan = spanAt(Math.floor(height * 0.96));
+    if (ch === "I" && midSpan > 0) {
+      res.hasSerif = Math.max(topSpan, botSpan) > midSpan * 1.45;
+    } else if ((ch === "H" || ch === "M" || ch === "N") && midSpan > 0) {
+      // Check first vertical stem width near bottom vs mid-stem
+      let runMid = 0, runTip = 0;
+      const ym = Math.floor(height * 0.3);
+      const yt = Math.floor(height * 0.96);
+      for (let x = 0; x < width; x++) if (mask[ym * width + x]) runMid++; else if (runMid > 0) break;
+      for (let x = 0; x < width; x++) if (mask[yt * width + x]) runTip++; else if (runTip > 0) break;
+      if (runMid > 0 && runTip > 0) res.hasSerif = runTip > runMid * 1.35;
+    }
+  }
+  return res;
+}
+
+export function computeHeadingSideBearing(
+  metrics: FontMetricsGlobal,
+  rowMetrics?: readonly RowTypographyMetrics[],
+): number {
+  const baseSb = Math.round(metrics.capHeight * 0.06);
+  if (!rowMetrics || rowMetrics.length === 0) return baseSb;
+  const primary = [...rowMetrics].sort((a, b) => b.capHeightPx - a.capHeightPx)[0];
+  if (!primary || primary.capHeightPx <= 0) return baseSb;
+  const spacingRatio = Math.max(0.04, Math.min(0.75, primary.typicalSpacingPx / primary.capHeightPx));
+  const extra = Math.round(metrics.capHeight * Math.min(0.15, Math.max(0, spacingRatio - 0.12) * 0.45));
+  return baseSb + extra;
 }
 
 export function headingInkSpan(ch: string, metrics: FontMetricsGlobal): [number, number] | null {

@@ -15,14 +15,22 @@ export function useDominantColor(imageSrc?: string | null) {
 
     const extractColor = async () => {
       try {
-        const response = await tauriFetch(imageSrc);
+        const isInlineUrl = imageSrc.startsWith('data:') || imageSrc.startsWith('blob:');
+        let resolvedSrc = imageSrc;
 
-        if (!response.ok) {
-          throw new Error(`Image request failed: ${response.status}`);
+        if (!isInlineUrl) {
+          const isLocalHttp = imageSrc.startsWith('http://127.0.0.1') || imageSrc.startsWith('http://localhost');
+          const fetcher = isTauri() && !isLocalHttp ? tauriFetch : fetch;
+          const response = await fetcher(imageSrc);
+
+          if (!response.ok) {
+            throw new Error(`Image request failed: ${response.status}`);
+          }
+
+          const blob = await response.blob();
+          objectUrl = URL.createObjectURL(blob);
+          resolvedSrc = objectUrl;
         }
-
-        const blob = await response.blob();
-        objectUrl = URL.createObjectURL(blob);
 
         const img = new Image();
 
@@ -66,7 +74,7 @@ export function useDominantColor(imageSrc?: string | null) {
           }
         };
 
-        img.src = objectUrl;
+        img.src = resolvedSrc;
       } catch (error) {
         if (!cancelled) {
           console.error("Color extraction failed:", error);
@@ -103,14 +111,21 @@ export function useLogoLuminance(imageSrc?: string | null): { isDarkLogo: boolea
 
     const sampleLuminance = async () => {
       try {
-        const fetcher = isTauri() ? tauriFetch : fetch;
-        const response = await fetcher(imageSrc);
-        if (!response.ok) {
-          throw new Error(`Logo request failed: ${response.status}`);
-        }
+        const isInlineUrl = imageSrc.startsWith('data:') || imageSrc.startsWith('blob:');
+        let resolvedSrc = imageSrc;
 
-        const blob = await response.blob();
-        objectUrl = URL.createObjectURL(blob);
+        if (!isInlineUrl) {
+          const isLocalHttp = imageSrc.startsWith('http://127.0.0.1') || imageSrc.startsWith('http://localhost');
+          const fetcher = isTauri() && !isLocalHttp ? tauriFetch : fetch;
+          const response = await fetcher(imageSrc);
+          if (!response.ok) {
+            throw new Error(`Logo request failed: ${response.status}`);
+          }
+
+          const blob = await response.blob();
+          objectUrl = URL.createObjectURL(blob);
+          resolvedSrc = objectUrl;
+        }
 
         const img = new Image();
         img.onload = () => {
@@ -147,7 +162,7 @@ export function useLogoLuminance(imageSrc?: string | null): { isDarkLogo: boolea
           if (!cancelled) setIsDarkLogo(false);
         };
 
-        img.src = objectUrl;
+        img.src = resolvedSrc;
       } catch {
         if (!cancelled) setIsDarkLogo(false);
       }

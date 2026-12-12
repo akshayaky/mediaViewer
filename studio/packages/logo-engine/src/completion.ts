@@ -21,7 +21,7 @@ import {
   type DonorAttribution,
   type DonorFamilyId,
 } from "./donorPack.js";
-import { headingInkSpan, median } from "./metrics.js";
+import { computeHeadingSideBearing, headingInkSpan, median } from "./metrics.js";
 import type { TracedGlyphOutput } from "./types.js";
 
 export interface CompletionRouteReport {
@@ -195,9 +195,20 @@ function estimateObservedFit(
   if (duals.length === 0) {
     return { widthScale: 1.0, weightScale: 1.0, slantDeg: 0 };
   }
-  const avgWidthRatio =
-    duals.reduce((s, d) => s + d.bbox.width / Math.max(1, metrics.capHeight), 0) / duals.length;
-  const widthScale = Math.max(0.72, Math.min(1.35, avgWidthRatio / 0.72));
+  const narrow = new Set(["I", "i", "l", "j", "1", "!", "|", "'", "."]);
+  const wide = new Set(["M", "W", "m", "w"]);
+  const lower = new Set("acemnorsuvwxz".split(""));
+  const normRatios: number[] = [];
+  for (const d of duals) {
+    if (d.bbox.height <= 0 || d.bbox.width <= 0) continue;
+    // Skip punctuation/symbols for width scale
+    if (!/[A-Za-z0-9]/.test(d.char)) continue;
+    const raw = d.bbox.width / Math.max(1, metrics.capHeight);
+    const factor = narrow.has(d.char) ? 0.38 : wide.has(d.char) ? 1.35 : lower.has(d.char) ? 0.84 : 1.0;
+    normRatios.push(Math.max(0.32, Math.min(1.45, raw / factor)));
+  }
+  const medRatio = normRatios.length > 0 ? median(normRatios, 0.72) : 0.72;
+  const widthScale = Math.max(0.62, Math.min(1.38, medRatio / 0.72));
 
   const weightScale = dna.baseWeight / 90;
   const slantDeg = Math.max(-18, Math.min(18, dna.slantAngle ?? 0));
@@ -241,13 +252,52 @@ export function completeAlphabet(
   let proceduralMeanIoU = 0;
   const hiddenLettersTested: string[] = [];
 
-  function fitStroke(glyphs: readonly TracedGlyphOutput[], dna: StyleDNA) {
-    const measured = glyphs.map(g => g.stemWidthUnits).filter((w): w is number => w !== undefined && w > 0);
-    const primary = rowMetrics?.length ? rowMetrics.reduce((tallest, row) => row.capHeightPx > tallest.capHeightPx ? row : tallest) : undefined;
+  const sideBearing =
+    variant === "heading"
+      ? computeHeadingSideBearing(estimatedMetrics, rowMetrics)
+      : 45;
+
+  function applyObservedTraits(glyphs: readonly TracedGlyphOutput[], dna: StyleDNA): { hasSerif: boolean } {
+    const measured = glyphs.map((g) => g.stemWidthUnits).filter((w): w is number => w !== undefined && w > 0);
+    const primary = rowMetrics?.length
+      ? rowMetrics.reduce((tallest, row) => (row.capHeightPx > tallest.capHeightPx ? row : tallest))
+      : undefined;
     const fallback = primary?.capHeightPx
-      ? primary.medianStrokeWidthPx * estimatedMetrics.capHeight / primary.capHeightPx
+      ? (primary.medianStrokeWidthPx * estimatedMetrics.capHeight) / primary.capHeightPx
       : dna.baseWeight;
-    dna.baseWeight = Math.max(8, Math.min(estimatedMetrics.capHeight * 0.48, median(measured, fallback)));
+    dna.baseWeight = Math.max(12, Math.min(estimatedMetrics.capHeight * 0.42, median(measured, fallback)));
+
+    const contrasts: number[] = [];
+    const slants: number[] = [];
+    let serifYes = 0;
+    let serifTested = 0;
+    for (const g of glyphs) {
+      if (g.stemWidthUnits && g.horizStrokeUnits && g.horizStrokeUnits > 0) {
+        contrasts.push(Math.max(0.65, Math.min(3.2, g.stemWidthUnits / g.horizStrokeUnits)));
+      }
+      if (typeof g.slantDeg === "number") slants.push(g.slantDeg);
+      if (typeof g.hasSerif === "boolean") {
+        serifTested++;
+        if (g.hasSerif) serifYes++;
+      }
+    }
+    if (contrasts.length > 0) {
+      const medC = median(contrasts, 1.0);
+      dna.contrastRatio = medC >= 0.88 && medC <= 1.15 ? 1.0 : medC;
+    }
+    if (slants.length >= 2) {
+      const medSlant = median(slants, 0);
+      dna.slantAngle = Math.abs(medSlant) >= 2.5 ? Math.max(-18, Math.min(18, medSlant)) : 0;
+    }
+    const hasSerif = serifTested > 0 && serifYes >= Math.max(1, Math.ceil(serifTested * 0.5));
+    if (hasSerif) {
+      dna.terminalStyle = "serif";
+      dna.serifMetrics = {
+        width: Math.round(dna.baseWeight * 0.45),
+        height: Math.max(16, Math.round(dna.baseWeight * 0.36)),
+      };
+    }
+    return { hasSerif };
   }
 
   // Cross-validate when >= 4 distinct accepted letters exist
@@ -263,9 +313,11 @@ export function completeAlphabet(
 
       hiddenLettersTested.push(hidden.char);
       const subDna = extractDualStyleDNA(remainingDuals, estimatedMetrics);
-      fitStroke(acceptedGlyphs.filter(g => g !== hidden), subDna);
+      const subTraits = applyObservedTraits(acceptedGlyphs.filter((g) => g !== hidden), subDna);
       const subBank = buildComponentBank(remainingDuals);
       const gtRast = rasterizeFontContours(hidden.glyph.contours, estimatedMetrics);
+      const hiddenSbSum =
+        (hidden.glyph.metrics.leftSideBearing ?? 45) + (hidden.glyph.metrics.rightSideBearing ?? 45);
 
       // 1. Procedural prediction
       try {
@@ -275,7 +327,7 @@ export function completeAlphabet(
         const procRast = rasterizeFontContours(procContours, estimatedMetrics);
         const iou = maskIoU(gtRast.mask, procRast.mask);
         const advErr =
-          Math.abs(procStyled.bbox.width - (hidden.glyph.metrics.advanceWidth - 80)) /
+          Math.abs(procStyled.bbox.width - (hidden.glyph.metrics.advanceWidth - hiddenSbSum)) /
           Math.max(1, estimatedMetrics.capHeight);
         procSum += Math.max(0, iou - advErr * 0.15);
       } catch {
@@ -292,6 +344,7 @@ export function completeAlphabet(
           fit.widthScale / DONOR_PROFILES[did].widthScale,
           fit.weightScale,
           fit.slantDeg,
+          { contrastRatio: subDna.contrastRatio, hasSerif: subTraits.hasSerif, sideBearing },
         );
         const dRast = rasterizeFontContours(built.contours, estimatedMetrics);
         const iou = maskIoU(gtRast.mask, dRast.mask);
@@ -327,7 +380,7 @@ export function completeAlphabet(
   // Refit using ALL accepted letters
   const fullDna =
     allDuals.length > 0 ? extractDualStyleDNA(allDuals, estimatedMetrics) : null;
-  if (fullDna) fitStroke(acceptedGlyphs, fullDna);
+  const fullTraits = fullDna ? applyObservedTraits(acceptedGlyphs, fullDna) : { hasSerif: false };
   const fullBank = allDuals.length > 0 ? buildComponentBank(allDuals) : null;
   const fullFit = fullDna
     ? estimateObservedFit(allDuals, fullDna, estimatedMetrics)
@@ -349,6 +402,26 @@ export function completeAlphabet(
     if (code === undefined) continue;
     if (glyphs[code.toString()]) continue; // Never overwrite traced glyphs
 
+    if (ch === " ") {
+      const baseSb = Math.round(estimatedMetrics.capHeight * 0.06);
+      const extraSb = Math.max(0, sideBearing - baseSb);
+      const spaceAdv = Math.round(estimatedMetrics.unitsPerEm * 0.28 + extraSb * 1.4);
+      provenanceByChar[ch] = "adapted";
+      glyphs[code.toString()] = {
+        unicode: code,
+        char: ch,
+        origin: "reconstructed_interpolated",
+        provenance: "adapted",
+        locked: false,
+        confidence: 0.9,
+        rulesApplied: [`route:${winningRoute}`, `variant:${variant}`],
+        rawStrokes: [],
+        contours: [],
+        metrics: { advanceWidth: spaceAdv, leftSideBearing: 0, rightSideBearing: 0 },
+      };
+      continue;
+    }
+
     // Support precomposed Latin accents via NFD decomposition
     const nfd = ch.normalize("NFD");
     const baseChar = nfd[0];
@@ -364,7 +437,7 @@ export function completeAlphabet(
         const raw = constructDualGlyph(baseChar, fullDna, fullBank, estimatedMetrics);
         const styled = applyStyleDNAToGlyph(raw, fullDna);
         contours = dualGlyphToVectorContours(styled, `proc_${code}`);
-        advanceWidth = Math.max(140, Math.round(styled.bbox.width + 90));
+        advanceWidth = Math.max(140, Math.round(styled.bbox.width + sideBearing * 2));
       } catch {
         provenance = "adapted";
       }
@@ -381,6 +454,7 @@ export function completeAlphabet(
         fullFit.widthScale / DONOR_PROFILES[donorId].widthScale,
         fullFit.weightScale,
         fullFit.slantDeg,
+        { contrastRatio: fullDna?.contrastRatio, hasSerif: fullTraits.hasSerif, sideBearing },
       );
       contours = built.contours;
       advanceWidth = built.advanceWidth;
@@ -406,12 +480,12 @@ export function completeAlphabet(
       for (const contour of contours) {
         for (const { values } of contour.commands) {
           for (let i = 0; i < values.length; i += 2) {
-            values[i] = Math.round(45 + values[i] - left);
+            values[i] = Math.round(sideBearing + values[i] - left);
             values[i + 1] = Math.round(span[0] + (values[i + 1] - low) * yScale);
           }
         }
       }
-      advanceWidth = Math.round(right - left) + 90;
+      advanceWidth = Math.round(right - left) + sideBearing * 2;
     }
 
     if (combiningMark && contours.length > 0) {
@@ -445,8 +519,8 @@ export function completeAlphabet(
       contours,
       metrics: {
         advanceWidth,
-        leftSideBearing: 45,
-        rightSideBearing: 45,
+        leftSideBearing: sideBearing,
+        rightSideBearing: sideBearing,
       },
     };
   }

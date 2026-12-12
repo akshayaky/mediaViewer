@@ -96,6 +96,105 @@ fn select_local_files() -> Result<Vec<String>, String> {
     Err("Use the system document picker on mobile.".to_string())
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tauri::command]
+async fn select_image_file(app: AppHandle) -> Option<String> {
+    app.dialog()
+        .file()
+        .add_filter("Image Files", &["png", "jpg", "jpeg", "webp", "avif", "bmp", "gif"])
+        .blocking_pick_file()
+        .and_then(|file_path| file_path.into_path().ok())
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+fn select_image_file() -> Result<Option<String>, String> {
+    Err("Use the system document picker on mobile.".to_string())
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((triple >> 6) & 0x3F) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(triple & 0x3F) as usize] as char } else { '=' });
+    }
+    out
+}
+
+#[tauri::command]
+async fn read_local_image_data_url(app: tauri::AppHandle, path: String) -> Result<String, String> {
+    const MAX_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
+
+    if path.starts_with("content://") {
+        #[cfg(target_os = "android")]
+        {
+            use std::io::Read;
+            use tauri_plugin_android_fs::AndroidFsExt;
+            let uri = tauri_plugin_android_fs::FsUri::from_uri(&path);
+            let mut file = app
+                .android_fs()
+                .open_file_readable(&uri)
+                .map_err(|e| format!("Failed to open Android image URI: {e}"))?;
+            let mut bytes = Vec::new();
+            file.by_ref()
+                .take(MAX_IMAGE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("Failed to read Android image: {e}"))?;
+            if bytes.len() as u64 > MAX_IMAGE_BYTES {
+                return Err("Selected image is too large (max 25 MB).".to_string());
+            }
+            let mime = app
+                .android_fs()
+                .get_mime_type(&uri)
+                .ok()
+                .filter(|m| m.starts_with("image/"))
+                .unwrap_or_else(|| "image/jpeg".to_string());
+            return Ok(format!("data:{};base64,{}", mime, encode_base64(&bytes)));
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = app;
+            return Err("Android content URIs are not supported on this platform.".to_string());
+        }
+    }
+
+    let _ = app;
+    let file_path = Path::new(&path);
+    if !file_path.is_file() {
+        return Err("Selected image file does not exist.".to_string());
+    }
+    let ext = file_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
+        .unwrap_or_default();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "gif" => "image/gif",
+        _ => return Err("Unsupported image format.".to_string()),
+    };
+    let metadata = std::fs::metadata(file_path)
+        .map_err(|e| format!("Failed to inspect image file: {e}"))?;
+    if metadata.len() > MAX_IMAGE_BYTES {
+        return Err("Selected image is too large (max 25 MB).".to_string());
+    }
+    let bytes = std::fs::read(file_path)
+        .map_err(|e| format!("Failed to read image file: {e}"))?;
+    Ok(format!("data:{};base64,{}", mime, encode_base64(&bytes)))
+}
+
 #[tauri::command]
 async fn scan_directory(
     app: tauri::AppHandle,
@@ -471,6 +570,8 @@ pub fn run() {
             select_subtitle_file,
             select_local_file,
             select_local_files,
+            select_image_file,
+            read_local_image_data_url,
             scan_directory,
             local_files::inspect_local_files,
             get_video_stream_url,

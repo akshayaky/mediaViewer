@@ -10,7 +10,7 @@ import type {
   RowTypographyMetrics,
 } from "@pfs/schema";
 
-export const LOGO_ENGINE_VERSION = "0.3.0";
+export const LOGO_ENGINE_VERSION = "0.4.0";
 
 export interface LogoEngineOptions {
   /** Maximum allowed decoded pixels (width * height) before rejecting. Default 16_000_000. */
@@ -48,9 +48,17 @@ export interface TracedGlyphOutput {
   evidenceCount: number;
   silhouetteIoU?: number;
   stemWidthUnits?: number;
+  horizStrokeUnits?: number;
+  slantDeg?: number;
+  hasSerif?: boolean;
 }
 
 import type { CompletedAlphabetResult } from "./completion.js";
+
+export interface LogoGradient {
+  direction: "horizontal" | "vertical";
+  stops: string[];
+}
 
 export interface LogoEngineOutput {
   engineVersion: string;
@@ -70,7 +78,9 @@ export interface LogoEngineOutput {
   logoColors?: string[];
   letterColors?: Record<string, string>;
   /** How multi-color logos distribute colors across letters/words */
-  logoColorMode?: "uniform" | "per-word" | "per-letter";
+  logoColorMode?: "uniform" | "per-word" | "per-letter" | "gradient";
+  /** Detected linear color gradient across logo letters */
+  logoGradient?: LogoGradient;
   /** Detected casing style of the original logo */
   logoCaseStyle?: "uppercase" | "lowercase" | "mixed";
   completion?: CompletedAlphabetResult;
@@ -86,25 +96,31 @@ export interface DownsampledImage {
 
 export type MaskStrategyId =
   | "alpha"
+  | "alpha_core"
   | "lum_dark_on_light"
   | "lum_light_on_dark"
+  | "achromatic_light"
   | "color_foreground"
   | "color_cluster_0"
   | "color_cluster_1"
   | "color_cluster_2"
-  | "color_cluster_3";
+  | "color_cluster_3"
+  | "color_cluster_4";
 
 export interface MaskCandidate {
   strategy: MaskStrategyId;
   centroids?: number[][];
   backgroundCluster?: number;
   luminanceThreshold?: number;
+  vividHue?: { targetHue: number; maxDist: number; minChroma: number };
   width: number;
   height: number;
   /** Binary foreground mask (0 or 1) */
   mask: Uint8Array;
   /** Continuous coverage field in [0, 1] for subpixel marching squares */
   coverage: Float32Array;
+  /** 1-based connected component label map on detection grid */
+  labelMap?: Int32Array;
   score: number;
   components: RawComponent[];
 }

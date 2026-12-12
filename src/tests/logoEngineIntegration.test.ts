@@ -14,6 +14,10 @@ import {
   isCompanionHeadingFontEnabled,
   setCompanionHeadingFontEnabled,
 } from "../hooks/useCompanionHeadingFont";
+import {
+  adjustCompanionHeadingColor,
+  needsLightBackdropShadow,
+} from "../helper/mediaDetailTheme";
 
 function makeLogoRgba(
   word: string,
@@ -331,5 +335,185 @@ describe("Veyview companion logo-to-font integration", () => {
       generatedStems.push(stem);
     }
     expect(generatedStems[1] / generatedStems[0]).toBeGreaterThan(4);
+  });
+
+  it("detects horizontal yellow-to-white color gradients without random per-letter stops", () => {
+    const gradColors: Array<[number, number, number]> = [
+      [254, 254, 1],
+      [254, 254, 65],
+      [254, 254, 130],
+      [254, 254, 195],
+      [255, 255, 240],
+      [255, 255, 253],
+    ];
+    const rgba = makeLogoRgba("DUNEIT", 640, 140, gradColors);
+    const out = extractLogoFont({
+      rgba,
+      width: 640,
+      height: 140,
+      titleCandidates: ["DUNEIT"],
+      requestedCharacters: "DUNEIT",
+      options: { variant: "heading" },
+    });
+    expect(out.headingRecommendation.eligible).toBe(true);
+    expect(out.logoColorMode).toBe("gradient");
+    expect(out.logoGradient?.direction).toBe("horizontal");
+    expect(out.logoGradient?.stops[0]).toBe("#fefe01");
+    expect(out.logoGradient?.stops[1]).toBe("#fffffd");
+  });
+
+  it("extracts white foreground faces instead of semi-transparent dark drop shadows", () => {
+    const width = 560;
+    const height = 140;
+    const rgba = makeLogoRgba("DUNE", width, height, [
+      [255, 255, 255],
+      [255, 255, 255],
+      [255, 255, 255],
+      [255, 255, 255],
+    ]);
+    // Add dark (#020202) semi-transparent drop shadow halos around opaque white strokes
+    const copy = new Uint8ClampedArray(rgba);
+    for (let y = 3; y < height; y++) {
+      for (let x = 3; x < width; x++) {
+        const dst = (y * width + x) * 4;
+        if (rgba[dst + 3] === 0 && rgba[((y - 3) * width + (x - 3)) * 4 + 3] === 255) {
+          copy[dst] = 2;
+          copy[dst + 1] = 2;
+          copy[dst + 2] = 2;
+          copy[dst + 3] = 85;
+        }
+      }
+    }
+    const out = extractLogoFont({
+      rgba: copy,
+      width,
+      height,
+      titleCandidates: ["DUNE"],
+      options: { variant: "heading" },
+    });
+    expect(out.headingRecommendation.eligible).toBe(true);
+    expect(out.logoColor).toBe("#ffffff");
+  });
+
+  it("consolidates silver highlights and isolated edge background bleed into uniform color", () => {
+    const metallicColors: Array<[number, number, number]> = [
+      [253, 253, 254],
+      [154, 187, 200],
+      [253, 253, 254],
+      [244, 105, 37], // isolated orange globe grazing one letter
+      [154, 187, 200],
+      [253, 253, 254],
+    ];
+    const rgba = makeLogoRgba("DUNEIT", 640, 140, metallicColors);
+    const out = extractLogoFont({
+      rgba,
+      width: 640,
+      height: 140,
+      titleCandidates: ["DUN EIT"],
+      options: { variant: "heading" },
+    });
+    expect(out.logoColorMode).toBe("uniform");
+    expect(out.logoColors).toHaveLength(1);
+  });
+
+  it("preserves wide tracking via adaptive heading sidebearings", () => {
+    const buildTracked = (gap: number) => {
+      const width = 900;
+      const height = 140;
+      const rgba = new Uint8ClampedArray(width * height * 4);
+      const cell = 12;
+      const bmD = ["####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."];
+      let curX = 20;
+      for (let i = 0; i < 4; i++) {
+        for (let gy = 0; gy < 7; gy++) {
+          for (let gx = 0; gx < 5; gx++) {
+            if (bmD[gy][gx] !== "#") continue;
+            for (let py = 0; py < cell; py++) {
+              for (let px = 0; px < cell; px++) {
+                const idx = ((28 + gy * cell + py) * width + (curX + gx * cell + px)) * 4;
+                rgba[idx] = rgba[idx + 1] = rgba[idx + 2] = rgba[idx + 3] = 255;
+              }
+            }
+          }
+        }
+        curX += 5 * cell + gap;
+      }
+      return rgba;
+    };
+
+    const tightOut = extractLogoFont({
+      rgba: buildTracked(8),
+      width: 900,
+      height: 140,
+      titleCandidates: ["DDDD"],
+      requestedCharacters: "DO",
+      options: { variant: "heading" },
+    });
+    const wideOut = extractLogoFont({
+      rgba: buildTracked(90),
+      width: 900,
+      height: 140,
+      titleCandidates: ["DDDD"],
+      requestedCharacters: "DO",
+      options: { variant: "heading" },
+    });
+    const tightLsb = tightOut.completion?.glyphs["68"]?.metrics.leftSideBearing ?? 0;
+    const wideLsb = wideOut.completion?.glyphs["68"]?.metrics.leftSideBearing ?? 0;
+    expect(wideLsb).toBeGreaterThan(tightLsb + 40);
+  });
+
+  it("isolates overlapping orbital extensions without stealing enclosed letters or floating dots", () => {
+    const width = 560;
+    const height = 160;
+    const rgba = makeLogoRgba("DUNE", width, height);
+    // Shift "DUNE" down by 16px, paint a floating 9x9 planet dot at top (x=210, y=4),
+    // and draw a thin orbital bar connected to 'D' that arches over 'U'.
+    const shifted = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < 140; y++) {
+      for (let x = 0; x < width; x++) {
+        const s = (y * width + x) * 4;
+        if (rgba[s + 3] === 0) continue;
+        const d = ((y + 16) * width + x) * 4;
+        shifted[d] = shifted[d + 1] = shifted[d + 2] = shifted[d + 3] = 255;
+      }
+    }
+    const fillRect = (x0: number, y0: number, rw: number, rh: number) => {
+      for (let y = y0; y < y0 + rh; y++) {
+        for (let x = x0; x < x0 + rw; x++) {
+          const i = (y * width + x) * 4;
+          shifted[i] = shifted[i + 1] = shifted[i + 2] = shifted[i + 3] = 255;
+        }
+      }
+    };
+    // Floating dot at top + vertical riser on D connecting to an orbital arc above U
+    fillRect(210, 4, 9, 9);
+    fillRect(92, 16, 8, 28);
+    fillRect(92, 16, 130, 6);
+
+    const out = extractLogoFont({
+      rgba: shifted,
+      width,
+      height,
+      titleCandidates: ["DUNE"],
+      requestedCharacters: "DUNE",
+      options: { variant: "heading" },
+    });
+    expect(out.acceptedGlyphs.map((g) => g.char)).toEqual(["D", "U", "N", "E"]);
+    const uRegion = out.acceptedGlyphs.find((g) => g.char === "U")!.sourceRegion;
+    expect(uRegion.bbox.y).toBeGreaterThanOrEqual(40);
+    // Non-rectangular ownership keeps U's contour pixels clean (not overwritten by D's orbital bar)
+    const dGlyph = out.acceptedGlyphs.find((g) => g.char === "D")!.glyph;
+    expect(dGlyph.contours.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("keeps companion heading colors readable without altering brand reds and upgrades TMDB w500 URLs", () => {
+    expect(adjustCompanionHeadingColor("#870c24", "dark")).toBe("#870c24");
+    expect(adjustCompanionHeadingColor("#221f1f", "dark")).not.toBe("#221f1f");
+    expect(needsLightBackdropShadow("#ffffff", "light")).toBe(true);
+    expect(needsLightBackdropShadow("#ffffff", "dark")).toBe(false);
+    expect(buildTmdbHiResUrl("https://image.tmdb.org/t/p/w500/abc123.png")).toBe(
+      "https://image.tmdb.org/t/p/original/abc123.png",
+    );
+    expect(buildTmdbHiResUrl("https://image.tmdb.org/t/p/original/abc123.png")).toBeNull();
   });
 });

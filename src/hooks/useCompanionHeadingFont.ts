@@ -40,6 +40,55 @@ export function buildTmdbHiResUrl(url: string): string | null {
 
 let nextFaceId = 0;
 
+async function decodeBlobWithImageElement(
+  blob: Blob,
+  isSvg: boolean,
+  signal: AbortSignal,
+): Promise<{ width: number; height: number; draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void }> {
+  const typedBlob = isSvg && !blob.type.includes("svg")
+    ? new Blob([blob], { type: "image/svg+xml" })
+    : blob;
+  const objectUrl = URL.createObjectURL(typedBlob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      const onAbort = () => {
+        el.src = "";
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      el.onload = () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(el);
+      };
+      el.onerror = () => {
+        signal.removeEventListener("abort", onAbort);
+        reject(new Error("Image decode failed"));
+      };
+      el.src = objectUrl;
+    });
+    const nw = img.naturalWidth || 600;
+    const nh = img.naturalHeight || 200;
+    // Upscale compact SVGs for crisp contour extraction while bounding huge bitmaps
+    const minScale = nw < 600 ? 800 / Math.max(1, nw) : 1;
+    const maxScale = Math.max(nw, nh) > 2000 ? 2000 / Math.max(nw, nh) : 1;
+    const scale = nw < 600 && isSvg ? minScale : Math.min(1, maxScale);
+    const width = Math.max(1, Math.round(nw * scale));
+    const height = Math.max(1, Math.round(nh * scale));
+    return {
+      width,
+      height,
+      draw: (ctx, w, h) => ctx.drawImage(img, 0, 0, w, h),
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 async function decodeImageToRgba(
   url: string,
   signal: AbortSignal,
@@ -52,15 +101,39 @@ async function decodeImageToRgba(
   }
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   const blob = await resp.blob();
-  const bitmap = await createImageBitmap(blob);
+  const isSvg = blob.type.includes("svg") || /\.svg(?:$|[?#])/i.test(url);
+
+  let width = 0;
+  let height = 0;
   const canvas = document.createElement("canvas");
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
-  const ctx = canvas.getContext("2d")!;
-  ctx.drawImage(bitmap, 0, 0);
-  bitmap.close();
-  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  return { rgba: imgData.data, width: canvas.width, height: canvas.height };
+  let ctx: CanvasRenderingContext2D;
+
+  if (!isSvg) {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      const longest = Math.max(bitmap.width, bitmap.height);
+      const scale = longest > 2000 ? 2000 / longest : 1;
+      width = Math.max(1, Math.round(bitmap.width * scale));
+      height = Math.max(1, Math.round(bitmap.height * scale));
+      canvas.width = width;
+      canvas.height = height;
+      ctx = canvas.getContext("2d")!;
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      bitmap.close();
+      const imgData = ctx.getImageData(0, 0, width, height);
+      return { rgba: imgData.data, width, height };
+    } catch {
+      // Fallback to HTMLImageElement if createImageBitmap rejects the payload
+    }
+  }
+
+  const decoded = await decodeBlobWithImageElement(blob, isSvg, signal);
+  canvas.width = decoded.width;
+  canvas.height = decoded.height;
+  ctx = canvas.getContext("2d")!;
+  decoded.draw(ctx, decoded.width, decoded.height);
+  const imgData = ctx.getImageData(0, 0, decoded.width, decoded.height);
+  return { rgba: imgData.data, width: decoded.width, height: decoded.height };
 }
 
 export interface CompanionHeadingFontState {
@@ -68,7 +141,8 @@ export interface CompanionHeadingFontState {
   fontFamily: string | null;
   logoColor: string | null;
   logoColors: string[] | null;
-  logoColorMode: "uniform" | "per-word" | "per-letter" | null;
+  logoColorMode: "uniform" | "per-word" | "per-letter" | "gradient" | null;
+  logoGradient: { direction: "horizontal" | "vertical"; stops: string[] } | null;
   logoCaseStyle: "uppercase" | "lowercase" | "mixed" | null;
   isHeadingSupported: (text: string) => boolean;
 }
@@ -101,7 +175,7 @@ export function useCompanionHeadingFont(params: {
     // While the extractor is in development every detail-page visit owns a fresh job.
     async function generate(url: string) {
       let decoded = await decodeImageToRgba(url, signal);
-      if (decoded.width < 320 && !signal.aborted) {
+      if ((decoded.width < 320 || decoded.height < 180) && !signal.aborted) {
         const original = buildTmdbHiResUrl(url);
         if (original) {
           try { decoded = await decodeImageToRgba(original, signal); } catch { /* Use the preview. */ }
@@ -143,6 +217,7 @@ export function useCompanionHeadingFont(params: {
     logoColor: result?.logoColor ?? null,
     logoColors: result?.logoColors ?? null,
     logoColorMode: result?.logoColorMode ?? null,
+    logoGradient: result?.logoGradient ?? null,
     logoCaseStyle: result?.logoCaseStyle ?? null,
     isHeadingSupported: (text) => {
       if (!result) return false;

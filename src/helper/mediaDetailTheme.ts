@@ -179,6 +179,45 @@ export function getModalTheme(accentColor?: string): ModalTheme {
   };
 }
 
+const toHex = ([r, g, b]: RGB): string =>
+  `#${[r, g, b].map(v => clamp(v).toString(16).padStart(2, '0')).join('')}`;
+
+function mixToMinLuminance(from: RGB, toward: RGB, minLuminance: number): RGB {
+  if (luminance(from) >= minLuminance) return from;
+  if (luminance(toward) < minLuminance) return toward;
+  let low = 0;
+  let high = 1;
+  for (let i = 0; i < 16; i++) {
+    const amount = (low + high) / 2;
+    if (luminance(mix(from, toward, amount)) < minLuminance) low = amount;
+    else high = amount;
+  }
+  return mix(from, toward, high);
+}
+
+/**
+ * Keeps extracted logo ink readable on dark/light detail cards while preserving
+ * vivid brand hues (only lifting near-black text on dark tones).
+ */
+export function adjustCompanionHeadingColor(color: string, tone: PageTone): string {
+  const rgb = parseColor(color);
+  if (!rgb) return color;
+  if (tone === 'dark' && luminance(rgb) < 0.032) {
+    return toHex(mixToMinLuminance(rgb, WHITE, 0.14));
+  }
+  return color;
+}
+
+/**
+ * Returns true when bright extracted ink needs a subtle dark outline/shadow to
+ * stay legible over frosted light detail cards.
+ */
+export function needsLightBackdropShadow(color: string, tone: PageTone): boolean {
+  if (tone !== 'light') return false;
+  const rgb = parseColor(color);
+  return rgb ? luminance(rgb) > 0.72 : false;
+}
+
 /** "r, g, b" string used by rgba(var(--accent-rgb), 0.3) in the stylesheet. */
 export function getAccentRgb(accentColor?: string): string {
   if (!accentColor) return DEFAULT_ACCENT_RGB;
