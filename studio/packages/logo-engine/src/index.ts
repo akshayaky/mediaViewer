@@ -19,6 +19,7 @@ import {
   headingInkSpan,
   measureHorizontalStrokeWidth,
   measureStemWidth,
+  median,
 } from "./metrics.js";
 import {
   LOGO_ENGINE_VERSION,
@@ -612,9 +613,13 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
     const sourceRegion = sourceRegions.find((r) => r.id === winner.id)!;
     sourceRegion.evidenceCount = occurrences.length;
 
-    const vertUnits = measureStemWidth(crop.mask, crop.width, crop.height, strokeWidthPx) * scale;
-    const horizUnits = measureHorizontalStrokeWidth(crop.mask, crop.width, crop.height, strokeWidthPx) * scale;
-    const traits = estimateCropStyleTraits(crop.mask, crop.width, crop.height, ch);
+    const traits = estimateCropStyleTraits(crop.mask, crop.width, crop.height, ch, strokeWidthPx);
+    const vertUnits = measureStemWidth(crop.mask, crop.width, crop.height, strokeWidthPx, traits.slantDeg ?? 0, ch) * scale;
+    const horizUnits = measureHorizontalStrokeWidth(crop.mask, crop.width, crop.height, strokeWidthPx, ch) * scale;
+    const shearTan = Math.tan(((traits.slantDeg ?? 0) * Math.PI) / 180);
+    const cropUnitsW = srcW * scale;
+    const cropUnitsH = srcH * scale;
+    const unslantedWidthUnits = Math.max(cropUnitsW * 0.4, cropUnitsW - cropUnitsH * Math.abs(shearTan) * 0.7);
 
     acceptedGlyphs.push({
       unicode,
@@ -629,8 +634,62 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
       stemWidthUnits: vertUnits,
       horizStrokeUnits: horizUnits,
       slantDeg: traits.slantDeg,
+      slantQuality: traits.slantQuality,
       hasSerif: traits.hasSerif,
+      terminalStyle: traits.terminalStyle as TracedGlyphOutput["terminalStyle"],
+      serifWidthUnits: traits.serifWidthPx !== undefined ? traits.serifWidthPx * scale : undefined,
+      serifHeightUnits: traits.serifHeightPx !== undefined ? traits.serifHeightPx * scale : undefined,
+      barHeightNorm: traits.barHeightNorm,
+      unslantedWidthUnits,
     });
+  }
+
+  // Adjust italic overhang bearings on traced glyphs in heading mode so slanted glyphs
+  // share the same optical origin and unslanted advance widths as generated italic glyphs.
+  if (options?.variant === "heading" && acceptedGlyphs.length > 0) {
+    const validSlants = acceptedGlyphs
+      .map((g) => g.slantDeg)
+      .filter((s): s is number => typeof s === "number");
+    const medSlant = median(validSlants, 0);
+    if (Math.abs(medSlant) >= 4.0) {
+      const shearTan = Math.tan((Math.abs(medSlant) * Math.PI) / 180);
+      const baseSb = headingSideBearing ?? Math.round(estimatedMetrics.capHeight * 0.06);
+      for (const ag of acceptedGlyphs) {
+        let minY = Infinity, maxY = -Infinity, minX = Infinity, maxX = -Infinity;
+        for (const c of ag.glyph.contours) {
+          for (const cmd of c.commands) {
+            for (let i = 0; i + 1 < cmd.values.length; i += 2) {
+              minX = Math.min(minX, cmd.values[i]);
+              maxX = Math.max(maxX, cmd.values[i]);
+              minY = Math.min(minY, cmd.values[i + 1]);
+              maxY = Math.max(maxY, cmd.values[i + 1]);
+            }
+          }
+        }
+        if (!Number.isFinite(minX)) continue;
+        const hSpan = Math.max(50, maxY - minY);
+        const overhang = hSpan * shearTan * 0.65;
+        const shiftX = medSlant > 0 ? Math.round(-overhang * 0.35) : 0;
+        if (shiftX !== 0) {
+          for (const c of ag.glyph.contours) {
+            for (const cmd of c.commands) {
+              for (let i = 0; i + 1 < cmd.values.length; i += 2) {
+                cmd.values[i] += shiftX;
+              }
+            }
+          }
+          ag.dualGlyph = glyphRecordToDualGlyph(ag.glyph, estimatedMetrics);
+        }
+        const nextLsb = Math.round(baseSb + shiftX);
+        const rawW = maxX - minX;
+        const nextAdv = Math.max(120, Math.round(rawW - overhang * 0.8 + baseSb * 2));
+        ag.glyph.metrics = {
+          advanceWidth: nextAdv,
+          leftSideBearing: nextLsb,
+          rightSideBearing: Math.max(-200, nextAdv - (maxX + shiftX)),
+        };
+      }
+    }
   }
 
   let completion = undefined;
@@ -679,12 +738,21 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
     .reduce((s, r) => s + r.pixelCount, 0);
   const totalRegionPixelSum = winningAlignment.regions.reduce((s, r) => s + r.pixelCount, 0);
   const acceptedInkRatio = totalRegionPixelSum > 0 ? acceptedPixelSum / totalRegionPixelSum : 1;
+  const acceptedRegionFrac =
+    winningAlignment.regions.length > 0
+      ? allAcceptedAlnum.length / winningAlignment.regions.length
+      : 1;
   const cleanUniformOutline =
     acceptedInkRatio >= 0.45 && heightSpread <= 1.6 && avgConf >= 0.85 && distinctAcceptedCount >= 4;
+  const scatteredNonLetterClutter =
+    acceptedRegionFrac < 0.45 &&
+    (heightSpread >= 1.75 || acceptedInkRatio < 0.52) &&
+    bestShapeIoU < 0.36;
   const incoherentArtwork =
     Boolean(completion) &&
-    ((heightSpread > 2.8 && bestShapeIoU < 0.24) ||
-      (bestShapeIoU < 0.16 && !cleanUniformOutline));
+    ((heightSpread > 2.8 && bestShapeIoU < 0.36) ||
+      (bestShapeIoU < 0.16 && !cleanUniformOutline) ||
+      scatteredNonLetterClutter);
 
   if (incoherentArtwork) {
     runRejections.add("NON_LETTER_ARTWORK");

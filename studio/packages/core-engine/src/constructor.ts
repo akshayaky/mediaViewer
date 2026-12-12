@@ -750,18 +750,19 @@ function isStraightishComponent(comp: ComponentPrimitive): boolean {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const chord = Math.hypot(dx, dy);
-  if (chord < 30) return false;
+  if (chord < 180) return false;
   let maxDev = 0;
   for (const p of pts) {
     const d = Math.abs(dy * p.x - dx * p.y + b.x * a.y - b.y * a.x) / chord;
     if (d > maxDev) maxDev = d;
   }
-  return maxDev / chord < 0.18;
+  return maxDev / chord < 0.14;
 }
 
 function isClosedLoopComponent(comp: ComponentPrimitive): boolean {
   const pts = comp.skeleton.points;
-  if (pts.length < 6) return false;
+  if (pts.length < 8) return false;
+  if (comp.bbox.width < 120 || comp.bbox.height < 120) return false;
   let arcLen = 0;
   for (let i = 1; i < pts.length; i++) {
     arcLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
@@ -770,25 +771,35 @@ function isClosedLoopComponent(comp: ComponentPrimitive): boolean {
     pts[pts.length - 1].x - pts[0].x,
     pts[pts.length - 1].y - pts[0].y,
   );
-  return arcLen > 40 && chord < arcLen * 0.30;
+  return arcLen > 240 && chord < arcLen * 0.25;
 }
 
 /** Look up the best matching harvested primitive in `ComponentBank` for `role`. */
 function findMatchingComponent(
   role: SkeletonPathRole,
   bank: ComponentBank,
+  targetChar?: string,
 ): ComponentPrimitive | undefined {
+  const isLower = targetChar ? targetChar >= "a" && targetChar <= "z" : false;
   switch (role) {
     case "stem":
     case "bar":
     case "diagonal": {
       const valid = bank.stems.filter(isStraightishComponent);
       if (valid.length === 0) return undefined;
-      return valid.find((p) => p.skeleton.role === role) ?? valid[0];
+      return (
+        valid.find((p) => p.skeleton.role === role && (p.sourceChar >= "a") === isLower) ??
+        valid.find((p) => p.skeleton.role === role) ??
+        valid[0]
+      );
     }
     case "bowl": {
       const valid = bank.bowls.filter(isClosedLoopComponent);
-      return valid[0];
+      if (valid.length === 0) return undefined;
+      return (
+        valid.find((p) => (p.sourceChar >= "a") === isLower) ??
+        valid[0]
+      );
     }
     // Directional open curves (arches like B/D/P/R/S/n/u, tails, dots) use
     // parametric blueprints warped by StyleDNA so bulge direction never flips.
@@ -873,7 +884,23 @@ function generateParametricPrimitive(
     const center = resolveAnchor({ x: cx, y: cy }, refWidth, yMin, yMax, barHeight);
     const radX = rx * refWidth;
     const radY = ry * (yMax - yMin);
-    return sampleArc(center.x, center.y, radX, radY, startRad, endRad, 20);
+    const steps = Math.abs(endRad - startRad) > Math.PI * 1.2 ? 24 : 20;
+    return sampleArc(center.x, center.y, radX, radY, startRad, endRad, steps);
+  }
+
+  if (prim.segments && prim.segments.length > 0) {
+    const out: Pt[] = [];
+    let cur = p0;
+    for (let i = 0; i < prim.segments.length; i++) {
+      const seg = prim.segments[i];
+      const c1 = resolveAnchor(seg.c1, refWidth, yMin, yMax, barHeight);
+      const c2 = resolveAnchor(seg.c2, refWidth, yMin, yMax, barHeight);
+      const end = resolveAnchor(seg.end, refWidth, yMin, yMax, barHeight);
+      const pts = sampleCubic(cur, c1, c2, end, 10);
+      out.push(...(i === 0 ? pts : pts.slice(1)));
+      cur = end;
+    }
+    return out;
   }
 
   if (prim.controls && prim.controls.length >= 2) {
@@ -899,12 +926,11 @@ export function computeWidthAtAngle(tangentAngle: number, styleDNA: StyleDNA): n
   // Angle difference from stress (thinnest) direction
   const diff = tangentAngle - stressRad;
   const sinSq = Math.sin(diff) * Math.sin(diff);
-  const contrast = Math.max(0.2, styleDNA.contrastRatio);
-  // When contrast > 1 (vertical thicker than horizontal), vertical weight = baseWeight,
-  // horizontal weight = baseWeight / contrast.
-  const maxW = styleDNA.baseWeight;
-  const minW = contrast >= 1 ? maxW / contrast : maxW * contrast;
-  const fullW = minW + (maxW - minW) * sinSq;
+  const wVert = Math.max(4, styleDNA.baseWeight);
+  const contrast = Math.max(0.25, Math.min(4.5, styleDNA.contrastRatio));
+  const minHorizFloor = Math.max(6, wVert * 0.2);
+  const wHoriz = Math.max(minHorizFloor, wVert / contrast);
+  const fullW = wHoriz + (wVert - wHoriz) * sinSq;
   return Math.max(4, fullW * 0.5);
 }
 
@@ -1039,21 +1065,23 @@ export function constructDualGlyph(
       prim.role === "diagonal" ||
       (prim.role === "bowl" && isClosedArc);
     const harvested = canTransplant
-      ? findMatchingComponent(prim.role, bank)
+      ? findMatchingComponent(prim.role, bank, char)
       : undefined;
 
     let pathPts: Pt[];
     let relWidths: number[] | undefined;
 
     if (harvested && harvested.skeleton.points.length >= 2) {
-      // Preserve relative along-stroke width modulation from the harvested primitive
-      const srcW = harvested.skeleton.points.map((p) => p.width).filter((w) => w > 0);
-      const sortedW = [...srcW].sort((a, b) => a - b);
-      const medW = sortedW.length > 0 ? sortedW[Math.floor(sortedW.length / 2)] : 0;
-      if (medW > 1) {
-        relWidths = harvested.skeleton.points.map((p) =>
-          Math.max(0.4, Math.min(1.8, (p.width > 0 ? p.width : medW) / medW)),
-        );
+      // Preserve relative along-stroke width modulation only when not double-counting high-contrast angle modulation
+      if (prim.role !== "bowl" || Math.abs(styleDNA.contrastRatio - 1) < 0.2) {
+        const srcW = harvested.skeleton.points.map((p) => p.width).filter((w) => w > 0);
+        const sortedW = [...srcW].sort((a, b) => a - b);
+        const medW = sortedW.length > 0 ? sortedW[Math.floor(sortedW.length / 2)] : 0;
+        if (medW > 1) {
+          relWidths = harvested.skeleton.points.map((p) =>
+            Math.max(0.55, Math.min(1.55, (p.width > 0 ? p.width : medW) / medW)),
+          );
+        }
       }
 
       if (prim.arc && isClosedArc) {

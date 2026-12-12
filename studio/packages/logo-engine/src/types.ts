@@ -10,7 +10,7 @@ import type {
   RowTypographyMetrics,
 } from "@pfs/schema";
 
-export const LOGO_ENGINE_VERSION = "0.4.0";
+export const LOGO_ENGINE_VERSION = "0.5.0";
 
 export interface LogoEngineOptions {
   /** Maximum allowed decoded pixels (width * height) before rejecting. Default 16_000_000. */
@@ -50,7 +50,13 @@ export interface TracedGlyphOutput {
   stemWidthUnits?: number;
   horizStrokeUnits?: number;
   slantDeg?: number;
+  slantQuality?: number;
   hasSerif?: boolean;
+  terminalStyle?: "flat" | "rounded" | "flared" | "serif";
+  serifWidthUnits?: number;
+  serifHeightUnits?: number;
+  barHeightNorm?: number;
+  unslantedWidthUnits?: number;
 }
 
 import type { CompletedAlphabetResult } from "./completion.js";

@@ -489,6 +489,8 @@ export interface StyleDNA {
   widthProfile?: number[];
   /** Coefficient of variation (0–1) of stroke thickness along drawn strokes. */
   widthVariance?: number;
+  /** Width / height ratio multiplier specifically for round glyphs (O, C, G, Q, D, o, c, e). */
+  roundWidthScale?: number;
   /** Median sidebearing ratio relative to capHeight (e.g. 0.08). */
   sideBearingRatio?: number;
 }

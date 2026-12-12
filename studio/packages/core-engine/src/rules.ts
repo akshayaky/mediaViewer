@@ -140,6 +140,8 @@ export interface BlueprintPrimitive {
   end: BlueprintAnchor;
   /** Optional cubic/quadratic control anchors for curved primitives. */
   controls?: BlueprintAnchor[];
+  /** Optional multi-segment cubic spline (all anchors in [0..1] space). */
+  segments?: Array<{ c1: BlueprintAnchor; c2: BlueprintAnchor; end: BlueprintAnchor }>;
   /** Optional elliptical arc specification in [0..1] space. */
   arc?: {
     cx: number;
@@ -232,6 +234,26 @@ const dot = (x: number, y: number): BlueprintPrimitive => ({
   end: pt(x, y),
 });
 
+const spline = (
+  x0: number,
+  y0: number | "barHeight",
+  segments: Array<[number, number | "barHeight", number, number | "barHeight", number, number | "barHeight"]>,
+  stencilBreak = false,
+): BlueprintPrimitive => {
+  const last = segments[segments.length - 1];
+  return {
+    role: "arch",
+    start: pt(x0, y0),
+    end: pt(last[4], last[5]),
+    segments: segments.map(([c1x, c1y, c2x, c2y, ex, ey]) => ({
+      c1: pt(c1x, c1y),
+      c2: pt(c2x, c2y),
+      end: pt(ex, ey),
+    })),
+    stencilBreak,
+  };
+};
+
 /**
  * Topological skeleton blueprints for A–Z, a–z, 0–9, and basic punctuation
  * in normalized [0..1] space.
@@ -243,11 +265,17 @@ export const GLYPH_BLUEPRINTS: Record<string, GlyphBlueprint> = {
     primitives: [diag(0, 0, 0.5, 1), diag(0.5, 1, 1, 0), bar(0.18, "barHeight", 0.82, "barHeight")],
   },
   B: {
-    char: "B", verticalZone: "cap", widthMultiplier: 0.95,
+    char: "B", verticalZone: "cap", widthMultiplier: 0.94,
     primitives: [
       stem(0, 0, 0, 1),
-      arch(0, 1, 0, 0.52, 0.95, 1, 0.95, 0.52, true),
-      arch(0, 0.52, 0, 0, 1, 0.52, 1, 0, true),
+      spline(0, 1, [
+        [0.58, 1, 0.94, 0.92, 0.94, 0.76],
+        [0.94, 0.60, 0.58, "barHeight", 0, "barHeight"],
+      ], true),
+      spline(0, "barHeight", [
+        [0.64, "barHeight", 1.0, 0.44, 1.0, 0.25],
+        [1.0, 0.06, 0.64, 0, 0, 0],
+      ], true),
     ],
   },
   C: {
@@ -256,14 +284,20 @@ export const GLYPH_BLUEPRINTS: Record<string, GlyphBlueprint> = {
   },
   D: {
     char: "D", verticalZone: "cap", widthMultiplier: 1.0,
-    primitives: [stem(0, 0, 0, 1), arch(0, 1, 0, 0, 1.05, 1, 1.05, 0, true)],
+    primitives: [
+      stem(0, 0, 0, 1),
+      spline(0, 1, [
+        [0.60, 1, 1.0, 0.85, 1.0, 0.5],
+        [1.0, 0.15, 0.60, 0, 0, 0],
+      ], true),
+    ],
   },
   E: {
-    char: "E", verticalZone: "cap", widthMultiplier: 0.9,
+    char: "E", verticalZone: "cap", widthMultiplier: 0.88,
     primitives: [stem(0, 0, 0, 1), bar(0, 1, 0.92, 1), bar(0, "barHeight", 0.78, "barHeight"), bar(0, 0, 0.95, 0)],
   },
   F: {
-    char: "F", verticalZone: "cap", widthMultiplier: 0.88,
+    char: "F", verticalZone: "cap", widthMultiplier: 0.84,
     primitives: [stem(0, 0, 0, 1), bar(0, 1, 0.92, 1), bar(0, "barHeight", 0.76, "barHeight")],
   },
   G: {
@@ -271,7 +305,7 @@ export const GLYPH_BLUEPRINTS: Record<string, GlyphBlueprint> = {
     primitives: [
       bowl(0.95, 0.8, 0.98, 0.15, 0.52, 0.5, 0.5, 0.5, Math.PI * 0.2, Math.PI * 1.88),
       bar(0.55, "barHeight", 1, "barHeight"),
-      stem(1, 0, 1, 0.48),
+      stem(1, 0, 1, "barHeight"),
     ],
   },
   H: {
@@ -283,15 +317,15 @@ export const GLYPH_BLUEPRINTS: Record<string, GlyphBlueprint> = {
     primitives: [stem(0.5, 0, 0.5, 1)],
   },
   J: {
-    char: "J", verticalZone: "cap", widthMultiplier: 0.78,
+    char: "J", verticalZone: "cap", widthMultiplier: 0.74,
     primitives: [stem(0.85, 0.3, 0.85, 1), arch(0.85, 0.3, 0.08, 0.18, 0.85, 0, 0.15, 0)],
   },
   K: {
     char: "K", verticalZone: "cap", widthMultiplier: 0.95,
-    primitives: [stem(0, 0, 0, 1), diag(0.95, 1, 0, 0.45), diag(0.15, 0.55, 1, 0)],
+    primitives: [stem(0, 0, 0, 1), diag(0.95, 1, 0, 0.45), diag(0.18, 0.54, 1, 0)],
   },
   L: {
-    char: "L", verticalZone: "cap", widthMultiplier: 0.85,
+    char: "L", verticalZone: "cap", widthMultiplier: 0.82,
     primitives: [stem(0, 0, 0, 1), bar(0, 0, 0.95, 0)],
   },
   M: {
@@ -307,8 +341,14 @@ export const GLYPH_BLUEPRINTS: Record<string, GlyphBlueprint> = {
     primitives: [bowl(1, 0.5, 1, 0.5, 0.5, 0.5, 0.5, 0.5, 0, Math.PI * 2, true)],
   },
   P: {
-    char: "P", verticalZone: "cap", widthMultiplier: 0.92,
-    primitives: [stem(0, 0, 0, 1), arch(0, 1, 0, "barHeight", 1, 1, 1, 0.48, true)],
+    char: "P", verticalZone: "cap", widthMultiplier: 0.9,
+    primitives: [
+      stem(0, 0, 0, 1),
+      spline(0, 1, [
+        [0.62, 1, 1.0, 0.90, 1.0, 0.72],
+        [1.0, 0.54, 0.62, "barHeight", 0, "barHeight"],
+      ], true),
+    ],
   },
   Q: {
     char: "Q", verticalZone: "cap", widthMultiplier: 1.05,
@@ -316,13 +356,24 @@ export const GLYPH_BLUEPRINTS: Record<string, GlyphBlueprint> = {
   },
   R: {
     char: "R", verticalZone: "cap", widthMultiplier: 0.95,
-    primitives: [stem(0, 0, 0, 1), arch(0, 1, 0, "barHeight", 1, 1, 1, 0.48, true), diag(0.45, "barHeight", 1, 0)],
+    primitives: [
+      stem(0, 0, 0, 1),
+      spline(0, 1, [
+        [0.62, 1, 1.0, 0.90, 1.0, 0.72],
+        [1.0, 0.54, 0.62, "barHeight", 0, "barHeight"],
+      ], true),
+      diag(0.45, "barHeight", 1, 0),
+    ],
   },
   S: {
-    char: "S", verticalZone: "cap", widthMultiplier: 0.92,
+    char: "S", verticalZone: "cap", widthMultiplier: 0.88,
     primitives: [
-      arch(0.92, 0.82, 0.5, 0.52, 0.75, 1, 0.05, 0.85),
-      arch(0.5, 0.52, 0.08, 0.18, 0.98, 0.28, 0.25, 0),
+      spline(0.88, 0.85, [
+        [0.74, 1.02, 0.12, 1.02, 0.12, 0.76],
+        [0.12, 0.57, 0.28, 0.54, 0.50, 0.50],
+        [0.72, 0.46, 0.90, 0.43, 0.90, 0.24],
+        [0.90, -0.02, 0.22, -0.02, 0.08, 0.15],
+      ]),
     ],
   },
   T: {
@@ -451,8 +502,12 @@ export const GLYPH_BLUEPRINTS: Record<string, GlyphBlueprint> = {
   s: {
     char: "s", verticalZone: "xHeight", widthMultiplier: 0.76,
     primitives: [
-      arch(0.9, 0.82, 0.5, 0.52, 0.72, 1, 0.05, 0.85),
-      arch(0.5, 0.52, 0.1, 0.18, 0.95, 0.28, 0.28, 0),
+      spline(0.88, 0.84, [
+        [0.74, 1.02, 0.12, 1.02, 0.12, 0.76],
+        [0.12, 0.57, 0.28, 0.54, 0.50, 0.50],
+        [0.72, 0.46, 0.90, 0.43, 0.90, 0.24],
+        [0.90, -0.02, 0.22, -0.02, 0.08, 0.15],
+      ]),
     ],
   },
   t: {
@@ -496,16 +551,24 @@ export const GLYPH_BLUEPRINTS: Record<string, GlyphBlueprint> = {
   "2": {
     char: "2", verticalZone: "cap", widthMultiplier: 0.88,
     primitives: [
-      arch(0.08, 0.76, 0.9, 0.72, 0.22, 1.02, 0.92, 1.02),
-      diag(0.9, 0.72, 0, 0),
-      bar(0, 0, 0.98, 0),
+      spline(0.08, 0.76, [
+        [0.16, 1.02, 0.92, 1.02, 0.92, 0.72],
+        [0.92, 0.48, 0.42, 0.26, 0.04, 0],
+      ]),
+      bar(0.04, 0, 0.98, 0),
     ],
   },
   "3": {
     char: "3", verticalZone: "cap", widthMultiplier: 0.88,
     primitives: [
-      arch(0.1, 0.82, 0.4, 0.52, 0.95, 1.02, 0.95, 0.52),
-      arch(0.4, 0.52, 0.08, 0.16, 0.98, 0.52, 0.98, -0.02),
+      spline(0.10, 0.82, [
+        [0.32, 1.02, 0.92, 0.98, 0.92, 0.74],
+        [0.92, 0.56, 0.66, 0.52, 0.38, 0.52],
+      ]),
+      spline(0.38, 0.52, [
+        [0.70, 0.52, 0.96, 0.44, 0.96, 0.24],
+        [0.96, 0.02, 0.30, -0.02, 0.08, 0.16],
+      ]),
     ],
   },
   "4": {
@@ -587,9 +650,13 @@ export const GLYPH_BLUEPRINTS: Record<string, GlyphBlueprint> = {
   "$": {
     char: "$", verticalZone: "cap", widthMultiplier: 0.92,
     primitives: [
-      arch(0.9, 0.8, 0.5, 0.52, 0.72, 0.96, 0.08, 0.82),
-      arch(0.5, 0.52, 0.1, 0.2, 0.92, 0.28, 0.25, 0.04),
-      stem(0.5, -0.08, 0.5, 1.08),
+      spline(0.86, 0.82, [
+        [0.72, 0.96, 0.14, 0.96, 0.14, 0.72],
+        [0.14, 0.55, 0.30, 0.52, 0.50, 0.49],
+        [0.70, 0.46, 0.88, 0.43, 0.88, 0.25],
+        [0.88, 0.02, 0.24, 0.02, 0.10, 0.18],
+      ]),
+      stem(0.5, -0.06, 0.5, 1.06),
     ],
   },
   "%": {
@@ -601,11 +668,17 @@ export const GLYPH_BLUEPRINTS: Record<string, GlyphBlueprint> = {
     ],
   },
   "&": {
-    char: "&", verticalZone: "cap", widthMultiplier: 0.96,
+    char: "&", verticalZone: "cap", widthMultiplier: 0.98,
     primitives: [
-      bowl(0.62, 0.76, 0.62, 0.76, 0.42, 0.76, 0.22, 0.22, 0, Math.PI * 2),
-      arch(0.28, 0.6, 0.92, 0, 0.02, 0.25, 0.4, -0.05),
-      diag(0.32, 0.58, 0.92, 0),
+      spline(0.56, 0.56, [
+        [0.72, 0.70, 0.70, 0.98, 0.44, 0.98],
+        [0.18, 0.98, 0.20, 0.72, 0.36, 0.54],
+        [0.54, 0.34, 0.76, 0.16, 0.94, 0],
+      ]),
+      spline(0.46, 0.54, [
+        [0.20, 0.44, 0.06, 0.34, 0.06, 0.19],
+        [0.06, 0.0, 0.58, -0.02, 0.92, 0.36],
+      ]),
     ],
   },
   "*": {

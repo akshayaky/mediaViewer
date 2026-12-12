@@ -149,9 +149,14 @@ function deterministicNoise1D(x: number, seed: number): number {
 /**
  * Step 2: Warp curved skeleton paths (`bowl`, `arch`) using `squircleFactor` (n).
  * n = 2.0 is circular, n > 3.0 is boxy/sci-fi, n < 1.8 is angular/diamond.
+ * Anchors half-bowls (D, B, P, R) on their stem side so stem attachments stay flat,
+ * and avoids distorting S-shaped inflection curves around a single global center.
  */
-function warpSquircle(pts: SkeletonPoint[], n: number): SkeletonPoint[] {
+function warpSquircle(pts: SkeletonPoint[], n: number, char?: string): SkeletonPoint[] {
   if (pts.length < 3 || Math.abs(n - 2.0) < 0.05) return pts;
+
+  // S-curves and ampersands have inflections that collapse toward a rectangle under single-center warping
+  if (char && /^[Ss$23&]$/.test(char)) return pts;
 
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const p of pts) {
@@ -161,12 +166,31 @@ function warpSquircle(pts: SkeletonPoint[], n: number): SkeletonPoint[] {
     if (p.y > maxY) maxY = p.y;
   }
 
-  const rx = (maxX - minX) * 0.5;
-  const ry = (maxY - minY) * 0.5;
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  if (spanX < 10 || spanY < 10) return pts;
+
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  const isRightHalfBowl =
+    Math.abs(first.x - minX) < spanX * 0.14 &&
+    Math.abs(last.x - minX) < spanX * 0.14 &&
+    Math.abs(first.y - last.y) > spanY * 0.5;
+  const isLeftHalfBowl =
+    Math.abs(first.x - maxX) < spanX * 0.14 &&
+    Math.abs(last.x - maxX) < spanX * 0.14 &&
+    Math.abs(first.y - last.y) > spanY * 0.5;
+  const isBottomU =
+    Math.abs(first.y - maxY) < spanY * 0.15 &&
+    Math.abs(last.y - maxY) < spanY * 0.15 &&
+    Math.abs(first.x - last.x) > spanX * 0.5;
+
+  const cx = isRightHalfBowl ? minX : isLeftHalfBowl ? maxX : (minX + maxX) * 0.5;
+  const cy = isBottomU ? maxY : (minY + maxY) * 0.5;
+  const rx = isRightHalfBowl || isLeftHalfBowl ? spanX : spanX * 0.5;
+  const ry = isBottomU ? spanY : spanY * 0.5;
   if (rx < 5 || ry < 5) return pts;
 
-  const cx = (minX + maxX) * 0.5;
-  const cy = (minY + maxY) * 0.5;
   const exp = Math.max(1.1, Math.min(8.0, n));
 
   return pts.map((p) => {
@@ -305,7 +329,9 @@ export function applyStyleDNAToGlyph(
   widthMultiplier?: number,
 ): DualGlyph {
   const blueprint = getGlyphBlueprint(glyph.char);
-  const opticalMult = widthMultiplier ?? blueprint?.widthMultiplier ?? 1.0;
+  const roundGlyph = /^[OCGQDoce0689]$/.test(glyph.char);
+  const roundMult = roundGlyph && styleDNA.roundWidthScale ? styleDNA.roundWidthScale : 1.0;
+  const opticalMult = (widthMultiplier ?? blueprint?.widthMultiplier ?? 1.0) * roundMult;
   const xScale = Math.max(0.25, styleDNA.aspectRatio * opticalMult);
   const shearTan = Math.tan((styleDNA.slantAngle * Math.PI) / 180);
   const charSeed = glyph.char.codePointAt(0) ?? 65;
@@ -404,11 +430,17 @@ export function applyStyleDNAToGlyph(
 
     // 2. Warp curved paths using squircleFactor
     if (skel.role === "bowl" || skel.role === "arch") {
-      pts = warpSquircle(pts, styleDNA.squircleFactor);
+      pts = warpSquircle(pts, styleDNA.squircleFactor, glyph.char);
     }
 
-    // 2b. Apply corner filleting from organicMetrics.cornerRadius
-    if (styleDNA.organicMetrics.cornerRadius > 2 && skel.role !== "dot") {
+    // 2b. Apply corner filleting from organicMetrics.cornerRadius on angular strokes only
+    if (
+      styleDNA.organicMetrics.cornerRadius > 2 &&
+      skel.role !== "dot" &&
+      skel.role !== "bowl" &&
+      skel.role !== "arch" &&
+      skel.role !== "tail"
+    ) {
       pts = filletCorners(pts, styleDNA.organicMetrics.cornerRadius, isClosed);
     }
 

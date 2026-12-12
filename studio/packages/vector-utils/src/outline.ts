@@ -301,10 +301,11 @@ export function strokeWidthAtAngle(theta: number, styleDNA: StyleDNA): number {
   const stressRad = (styleDNA.stressAngle * Math.PI) / 180;
   const diff = theta - stressRad;
   const sinSq = Math.sin(diff) * Math.sin(diff);
-  const wMax = Math.max(4, styleDNA.baseWeight);
-  const contrast = Math.max(0.2, styleDNA.contrastRatio);
-  const wMin = contrast >= 1 ? wMax / contrast : wMax * contrast;
-  return Math.max(4, wMin + (wMax - wMin) * sinSq);
+  const wVert = Math.max(4, styleDNA.baseWeight);
+  const contrast = Math.max(0.25, Math.min(4.5, styleDNA.contrastRatio));
+  const minHorizFloor = Math.max(6, wVert * 0.2);
+  const wHoriz = Math.max(minHorizFloor, wVert / contrast);
+  return Math.max(4, wHoriz + (wVert - wHoriz) * sinSq);
 }
 
 /**
@@ -317,22 +318,34 @@ function buildTerminalCap(
   tangent: Point,
   halfWidth: number,
   styleDNA: StyleDNA,
+  options?: {
+    suppress?: boolean;
+    role?: SkeletonPath["role"];
+    glyphCenterY?: number;
+    serifDepth?: number;
+    leftBase?: Point;
+    rightBase?: Point;
+  },
 ): Point[] {
+  if (options?.suppress) {
+    return [];
+  }
+
   const mx = (leftEnd.x + rightEnd.x) * 0.5;
   const my = (leftEnd.y + rightEnd.y) * 0.5;
   const nx = -tangent.y; // points toward leftEnd
   const ny = tangent.x;
+  const role = options?.role;
+  const isCurvedTip = role === "arch" || role === "bowl" || role === "tail";
 
   switch (styleDNA.terminalStyle) {
     case "rounded": {
       const steps = 6;
       const pts: Point[] = [];
       const baseAngle = Math.atan2(ny, nx);
-      // Sweep 180 deg from leftEnd (+normal) around +tangent to rightEnd (-normal)
       for (let i = 1; i < steps; i++) {
         const frac = i / steps;
         const a = baseAngle - Math.PI * frac;
-        // Check sign of dot with tangent; ensure arc bulges outward (+tangent)
         const px = mx + Math.cos(a) * halfWidth;
         const py = my + Math.sin(a) * halfWidth;
         const dotT = (px - mx) * tangent.x + (py - my) * tangent.y;
@@ -350,7 +363,8 @@ function buildTerminalCap(
     }
 
     case "chiseled": {
-      const bevel = halfWidth * 0.45;
+      if (isCurvedTip) return [];
+      const bevel = halfWidth * 0.22;
       return [
         { x: leftEnd.x + tangent.x * bevel, y: leftEnd.y + tangent.y * bevel },
         { x: rightEnd.x - tangent.x * bevel, y: rightEnd.y - tangent.y * bevel },
@@ -358,8 +372,8 @@ function buildTerminalCap(
     }
 
     case "flared": {
-      const flare = halfWidth * 0.28;
-      const tipExt = halfWidth * 0.18;
+      const flare = halfWidth * (isCurvedTip ? 0.12 : 0.24);
+      const tipExt = halfWidth * 0.14;
       return [
         {
           x: leftEnd.x + nx * flare + tangent.x * tipExt,
@@ -373,13 +387,88 @@ function buildTerminalCap(
     }
 
     case "serif": {
+      const sh = options?.serifDepth ?? Math.max(4, styleDNA.serifMetrics.height);
+      const lb = options?.leftBase ?? leftEnd;
+      const rb = options?.rightBase ?? rightEnd;
+
+      if (isCurvedTip) {
+        // Curved outer tips get a clean non-crossing terminal beak oriented toward glyph center
+        const flare = Math.min(halfWidth * 0.28, styleDNA.serifMetrics.width * 0.26);
+        if (flare <= 2) return [];
+        const cy = options?.glyphCenterY ?? my;
+        const towardCenterY = my >= cy ? -1 : 1;
+        const leftAlign = ny * towardCenterY >= 0 ? flare : flare * 0.12;
+        const rightAlign = -ny * towardCenterY >= 0 ? flare : flare * 0.12;
+        return [
+          { x: lb.x + nx * leftAlign, y: lb.y + ny * leftAlign },
+          { x: leftEnd.x + nx * leftAlign, y: leftEnd.y + ny * leftAlign },
+          { x: rightEnd.x - nx * rightAlign, y: rightEnd.y - ny * rightAlign },
+          { x: rb.x - nx * rightAlign, y: rb.y - ny * rightAlign },
+        ];
+      }
+
       const sw = Math.max(halfWidth * 0.35, styleDNA.serifMetrics.width);
-      const sh = Math.max(4, styleDNA.serifMetrics.height);
+      const isDiagonalOrVertical =
+        (role === "stem" || role === "diagonal") && Math.abs(tangent.y) > 0.45;
+
+      // Diagonal & vertical stem serifs sit horizontally flat along capline / baseline
+      if (isDiagonalOrVertical) {
+        const ySign = tangent.y >= 0 ? 1 : -1;
+        const tipY = my;
+        const baseY = tipY - ySign * sh;
+        // leftSide direction along horizontal X (same horizontal side as `nx`)
+        const hLeftSign = nx !== 0 ? Math.sign(nx) : -ySign;
+        const xHalf = halfWidth / Math.max(0.45, Math.abs(tangent.y));
+        const cxBase = mx - tangent.x * (sh / Math.max(0.45, Math.abs(tangent.y)));
+        const lBaseX = cxBase + hLeftSign * xHalf;
+        const rBaseX = cxBase - hLeftSign * xHalf;
+        const tipLeftX = mx + hLeftSign * xHalf;
+        const tipRightX = mx - hLeftSign * xHalf;
+        const leftWingOut = Math.max(
+          Math.abs(lBaseX - tipLeftX) * 0 + sw,
+          sw * 0.95,
+        );
+        const lOutX = (nx >= 0 ? Math.max(lBaseX, tipLeftX) : Math.min(lBaseX, tipLeftX)) + hLeftSign * leftWingOut;
+        const rOutX = (nx >= 0 ? Math.min(rBaseX, tipRightX) : Math.max(rBaseX, tipRightX)) - hLeftSign * leftWingOut;
+        const useBracket = role !== "diagonal" && styleDNA.contrastRatio > 1.45 && sh >= 6;
+        const bracketPtsLeft = useBracket
+          ? [{ x: lBaseX + hLeftSign * leftWingOut * 0.25, y: baseY - ySign * sh * 0.45 }]
+          : [];
+        const bracketPtsRight = useBracket
+          ? [{ x: rBaseX - hLeftSign * leftWingOut * 0.25, y: baseY - ySign * sh * 0.45 }]
+          : [];
+
+        return [
+          ...bracketPtsLeft,
+          { x: lOutX, y: baseY },
+          { x: lOutX, y: tipY },
+          { x: rOutX, y: tipY },
+          { x: rOutX, y: baseY },
+          ...bracketPtsRight,
+        ];
+      }
+
+      // Horizontal bars (E, F, T, L, Z, G): extend inward without crossing base vertices
+      if (role === "bar" && Math.abs(tangent.x) > Math.abs(tangent.y) * 1.5 && options?.glyphCenterY !== undefined) {
+        const dyCenter = my - options.glyphCenterY;
+        if (Math.abs(dyCenter) > halfWidth * 1.2) {
+          const inwardY = dyCenter > 0 ? -1 : 1;
+          const swLeft = ny * inwardY > 0 ? sw * 1.15 : sw * 0.12;
+          const swRight = -ny * inwardY > 0 ? sw * 1.15 : sw * 0.12;
+          return [
+            { x: lb.x + nx * swLeft, y: lb.y + ny * swLeft },
+            { x: leftEnd.x + nx * swLeft, y: leftEnd.y + ny * swLeft },
+            { x: rightEnd.x - nx * swRight, y: rightEnd.y - ny * swRight },
+            { x: rb.x - nx * swRight, y: rb.y - ny * swRight },
+          ];
+        }
+      }
+
       return [
-        { x: leftEnd.x - tangent.x * sh + nx * sw, y: leftEnd.y - tangent.y * sh + ny * sw },
+        { x: lb.x + nx * sw, y: lb.y + ny * sw },
         { x: leftEnd.x + nx * sw, y: leftEnd.y + ny * sw },
         { x: rightEnd.x - nx * sw, y: rightEnd.y - ny * sw },
-        { x: rightEnd.x - tangent.x * sh - nx * sw, y: rightEnd.y - tangent.y * sh - ny * sw },
+        { x: rb.x - nx * sw, y: rb.y - ny * sw },
       ];
     }
 
@@ -401,6 +490,12 @@ function buildTerminalCap(
 export function expandSkeletonToOutline(
   skeleton: SkeletonPath,
   styleDNA: StyleDNA,
+  capOptions?: {
+    suppressStart?: boolean;
+    suppressEnd?: boolean;
+    glyphCenterY?: number;
+    deferOutlineInset?: boolean;
+  },
 ): Point[][] {
   const pts = skeleton.points;
   if (pts.length === 0) return [];
@@ -415,7 +510,7 @@ export function expandSkeletonToOutline(
       const a = -(i / steps) * Math.PI * 2;
       outer.push({ x: pts[0].x + Math.cos(a) * r, y: pts[0].y + Math.sin(a) * r });
     }
-    if (styleDNA.logoFlags.isOutlineOnly && r > 10) {
+    if (styleDNA.logoFlags.isOutlineOnly && !capOptions?.deferOutlineInset && r > 10) {
       const innerR = Math.max(2, r - Math.max(4, styleDNA.baseWeight * 0.2));
       const inner: Point[] = [];
       for (let i = 0; i < steps; i++) {
@@ -516,28 +611,204 @@ export function expandSkeletonToOutline(
 
   let ring: Point[];
   if (isClosed) {
-    // Closed loop (e.g. 'O', 'o', bowl) -> outer contour + inner counter hole
-    const outer = normalizeSingleWinding(left, true);
-    const inner = normalizeSingleWinding([...right].reverse(), false);
-    // Ensure outer has larger area than inner
+    // Prune any acute cusp reversals when offset approaches curvature radius on sheared bowls
+    const pruneCusps = (ptsPoly: Point[]): Point[] => {
+      let cur = ptsPoly;
+      for (let pass = 0; pass < 3 && cur.length >= 6; pass++) {
+        const next: Point[] = [];
+        let changed = false;
+        const n = cur.length;
+        for (let i = 0; i < n; i++) {
+          const prev = cur[(i - 1 + n) % n];
+          const p = cur[i];
+          const nxt = cur[(i + 1) % n];
+          const v1x = p.x - prev.x, v1y = p.y - prev.y;
+          const v2x = nxt.x - p.x, v2y = nxt.y - p.y;
+          const l1 = Math.hypot(v1x, v1y);
+          const l2 = Math.hypot(v2x, v2y);
+          const dot = l1 > 1e-4 && l2 > 1e-4 ? (v1x * v2x + v1y * v2y) / (l1 * l2) : 1;
+          if (dot < -0.45 && Math.min(l1, l2) < 40) {
+            changed = true;
+            continue;
+          }
+          next.push(p);
+        }
+        cur = next;
+        if (!changed) break;
+      }
+      return cur;
+    };
+    const outer = normalizeSingleWinding(pruneCusps(left), true);
+    const inner = normalizeSingleWinding(pruneCusps([...right].reverse()), false);
     if (Math.abs(signedPolygonArea(inner)) > Math.abs(signedPolygonArea(outer))) {
       return [normalizeSingleWinding(inner, true), normalizeSingleWinding(outer, false)];
     }
     return [outer, inner];
   } else {
+    const isCurvedTip =
+      skeleton.role === "arch" || skeleton.role === "bowl" || skeleton.role === "tail";
+    const endTan = tangents[len - 1];
+    const startOutTan = { x: -tangents[0].x, y: -tangents[0].y };
+
+    let endSh = 0;
+    let startSh = 0;
+    let endLeftOrig = left[len - 1];
+    let endRightOrig = right[len - 1];
+    let endHw = halfWidths[len - 1];
+    let startLeftOrig = left[0];
+    let startRightOrig = right[0];
+    let startHw = halfWidths[0];
+
+    // Trim open stroke rails back by serifDepth (or clip flat diagonal legs horizontally)
+    // so terminal caps never cross the stroke sidewalls.
+    const trimEndPoints = (
+      atEnd: boolean,
+      depth: number,
+      tOut: Point,
+      hwVal: number,
+      flatHorizClip: boolean,
+    ): { lb: Point; rb: Point } => {
+      const tipX = atEnd ? workPts[len - 1].x : workPts[0].x;
+      const tipY = atEnd ? workPts[len - 1].y : workPts[0].y;
+      const useHoriz =
+        (skeleton.role === "stem" || skeleton.role === "diagonal") && Math.abs(tOut.y) > 0.45;
+      const dEff = Math.min(depth, totalArc * 0.28);
+
+      if (atEnd) {
+        const cutArc = totalArc - dEff;
+        while (left.length > 2 && cumArc[left.length - 2] >= cutArc - 1) {
+          left.pop();
+          right.pop();
+        }
+      } else {
+        let dropCount = 0;
+        while (dropCount + 2 < left.length && cumArc[dropCount + 1] <= dEff + 1) {
+          dropCount++;
+        }
+        if (dropCount > 0) {
+          left.splice(0, dropCount);
+          right.splice(0, dropCount);
+        }
+      }
+
+      if (flatHorizClip) {
+        const railSign = atEnd ? Math.sign(-tOut.y || 1) : -Math.sign(-tOut.y || 1);
+        const xHalf = hwVal / Math.max(0.45, Math.abs(tOut.y));
+        const baseL = { x: tipX + railSign * xHalf, y: tipY };
+        const baseR = { x: tipX - railSign * xHalf, y: tipY };
+        if (atEnd) {
+          left[left.length - 1] = baseL;
+          right[right.length - 1] = baseR;
+        } else {
+          left[0] = baseL;
+          right[0] = baseR;
+        }
+        return { lb: baseL, rb: baseR };
+      }
+
+      if (useHoriz) {
+        const ySign = tOut.y >= 0 ? 1 : -1;
+        const baseY = tipY - ySign * dEff;
+        const nx = -tOut.y;
+        const hLeftSign = nx !== 0 ? Math.sign(nx) : -ySign;
+        const xHalf = hwVal / Math.max(0.45, Math.abs(tOut.y));
+        const cxBase = tipX - tOut.x * (dEff / Math.max(0.45, Math.abs(tOut.y)));
+        // Note: when atStart, `left` and `right` rails use `tangents[0]` (-tOut)
+        const railSign = atEnd ? hLeftSign : -hLeftSign;
+        const baseL = { x: cxBase + railSign * xHalf, y: baseY };
+        const baseR = { x: cxBase - railSign * xHalf, y: baseY };
+        if (atEnd) {
+          left[left.length - 1] = baseL;
+          right[right.length - 1] = baseR;
+          return { lb: baseL, rb: baseR };
+        }
+        left[0] = baseL;
+        right[0] = baseR;
+        return { lb: baseR, rb: baseL };
+      }
+
+      const origL = atEnd ? endLeftOrig : right[0];
+      const origR = atEnd ? endRightOrig : left[0];
+      const baseA = { x: origL.x - tOut.x * dEff, y: origL.y - tOut.y * dEff };
+      const baseB = { x: origR.x - tOut.x * dEff, y: origR.y - tOut.y * dEff };
+      if (atEnd) {
+        left[left.length - 1] = baseA;
+        right[right.length - 1] = baseB;
+      } else {
+        right[0] = baseA;
+        left[0] = baseB;
+      }
+      return { lb: baseA, rb: baseB };
+    };
+
+    let endBase = { lb: endLeftOrig, rb: endRightOrig };
+    let startBase = { lb: startRightOrig, rb: startLeftOrig };
+
+    if (!capOptions?.suppressEnd) {
+      if (styleDNA.terminalStyle === "serif") {
+        const nom = isCurvedTip
+          ? Math.max(4, Math.min(endHw * 0.7, styleDNA.serifMetrics.height * 0.7))
+          : Math.max(4, styleDNA.serifMetrics.height);
+        endSh = Math.min(nom, endHw * 1.15, totalArc * 0.28);
+        endBase = trimEndPoints(true, endSh, endTan, endHw, false);
+      } else if (
+        styleDNA.terminalStyle === "flat" &&
+        skeleton.role === "diagonal" &&
+        Math.abs(endTan.y) > 0.45
+      ) {
+        endBase = trimEndPoints(true, 1, endTan, endHw, true);
+        endLeftOrig = endBase.lb;
+        endRightOrig = endBase.rb;
+      }
+    }
+
+    if (!capOptions?.suppressStart) {
+      if (styleDNA.terminalStyle === "serif") {
+        const nom = isCurvedTip
+          ? Math.max(4, Math.min(startHw * 0.7, styleDNA.serifMetrics.height * 0.7))
+          : Math.max(4, styleDNA.serifMetrics.height);
+        startSh = Math.min(nom, startHw * 1.15, totalArc * 0.28);
+        startBase = trimEndPoints(false, startSh, startOutTan, startHw, false);
+      } else if (
+        styleDNA.terminalStyle === "flat" &&
+        skeleton.role === "diagonal" &&
+        Math.abs(startOutTan.y) > 0.45
+      ) {
+        const clipped = trimEndPoints(false, 1, startOutTan, startHw, true);
+        startLeftOrig = clipped.lb;
+        startRightOrig = clipped.rb;
+      }
+    }
+
     const endCap = buildTerminalCap(
-      left[len - 1],
-      right[len - 1],
-      tangents[len - 1],
-      halfWidths[len - 1],
+      endLeftOrig,
+      endRightOrig,
+      endTan,
+      endHw,
       styleDNA,
+      {
+        suppress: capOptions?.suppressEnd,
+        role: skeleton.role,
+        glyphCenterY: capOptions?.glyphCenterY,
+        serifDepth: endSh,
+        leftBase: endBase.lb,
+        rightBase: endBase.rb,
+      },
     );
     const startCap = buildTerminalCap(
-      right[0],
-      left[0],
-      { x: -tangents[0].x, y: -tangents[0].y },
-      halfWidths[0],
+      startRightOrig,
+      startLeftOrig,
+      startOutTan,
+      startHw,
       styleDNA,
+      {
+        suppress: capOptions?.suppressStart,
+        role: skeleton.role,
+        glyphCenterY: capOptions?.glyphCenterY,
+        serifDepth: startSh,
+        leftBase: startBase.lb,
+        rightBase: startBase.rb,
+      },
     );
 
     ring = [...left, ...endCap, ...right.reverse(), ...startCap];
@@ -545,7 +816,7 @@ export function expandSkeletonToOutline(
 
   const outerRing = normalizeSingleWinding(ring, true);
 
-  if (styleDNA.logoFlags.isOutlineOnly) {
+  if (styleDNA.logoFlags.isOutlineOnly && !capOptions?.deferOutlineInset) {
     const inset = Math.max(4, styleDNA.baseWeight * 0.22);
     const innerRing = insetPolygon(outerRing, inset);
     if (innerRing.length >= 3) {
@@ -554,6 +825,39 @@ export function expandSkeletonToOutline(
   }
 
   return [outerRing];
+}
+
+function pointToSegmentDistSq(p: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const l2 = dx * dx + dy * dy;
+  if (l2 < 1e-6) return (p.x - a.x) ** 2 + (p.y - a.y) ** 2;
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+  const qx = a.x + t * dx;
+  const qy = a.y + t * dy;
+  return (p.x - qx) ** 2 + (p.y - qy) ** 2;
+}
+
+function isEndpointAtJunction(
+  pt: Point,
+  skelIdx: number,
+  skeletons: readonly SkeletonPath[],
+  radius: number,
+): boolean {
+  const rSq = radius * radius;
+  for (let j = 0; j < skeletons.length; j++) {
+    if (j === skelIdx) continue;
+    const other = skeletons[j].points;
+    for (let k = 0; k < other.length - 1; k++) {
+      if (pointToSegmentDistSq(pt, other[k], other[k + 1]) <= rSq) {
+        return true;
+      }
+    }
+    if (other.length === 1) {
+      if ((pt.x - other[0].x) ** 2 + (pt.y - other[0].y) ** 2 <= rSq) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -567,12 +871,38 @@ export function expandSkeletonsToOutlines(
   const expandedGroups: Point[][] = [];
   const holes: Point[][] = [];
 
+  let minY = Infinity;
+  let maxY = -Infinity;
   for (const skel of skeletons) {
-    const contours = expandSkeletonToOutline(skel, styleDNA);
+    for (const p of skel.points) {
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+  }
+  const glyphCenterY = Number.isFinite(minY) ? (minY + maxY) * 0.5 : 350;
+  const junctionRadius = Math.max(14, styleDNA.baseWeight * 0.85);
+  const deferOutlineInset = styleDNA.logoFlags.isOutlineOnly;
+
+  for (let i = 0; i < skeletons.length; i++) {
+    const skel = skeletons[i];
+    const pts = skel.points;
+    if (pts.length === 0) continue;
+
+    const suppressStart =
+      pts.length >= 2 && isEndpointAtJunction(pts[0], i, skeletons, junctionRadius);
+    const suppressEnd =
+      pts.length >= 2 && isEndpointAtJunction(pts[pts.length - 1], i, skeletons, junctionRadius);
+
+    const contours = expandSkeletonToOutline(skel, styleDNA, {
+      suppressStart,
+      suppressEnd,
+      glyphCenterY,
+      deferOutlineInset,
+    });
     if (contours.length === 0) continue;
     expandedGroups.push(contours[0]);
-    for (let i = 1; i < contours.length; i++) {
-      holes.push(contours[i]);
+    for (let cIdx = 1; cIdx < contours.length; cIdx++) {
+      holes.push(contours[cIdx]);
     }
   }
 
@@ -582,6 +912,35 @@ export function expandSkeletonsToOutlines(
     expandedGroups.length > 1
       ? booleanUnionPolygons(expandedGroups)
       : expandedGroups;
+
+  if (styleDNA.logoFlags.isOutlineOnly) {
+    // When outline-only, inset the unioned outer shells cleanly after boolean union
+    // so junctions stay hollow rather than colliding per-stroke inner holes.
+    const inset = Math.max(4, Math.min(24, styleDNA.baseWeight * 0.24));
+    const outlined: Point[][] = [];
+    for (const poly of unioned) {
+      const area = signedPolygonArea(poly);
+      const isHole = area > 0;
+      if (isHole) {
+        outlined.push(poly);
+        continue;
+      }
+      outlined.push(poly);
+      // Only inset outer shells if there are no pre-existing counter holes inside it,
+      // or offset inner stroke edge when shell is thick enough
+      const hasInnerCounter = holes.some((h) => {
+        const probe = findInteriorPoint(h);
+        return pointInPolygon(probe, poly);
+      });
+      if (!hasInnerCounter && Math.abs(area) > inset * inset * 12) {
+        const innerRing = insetPolygon(normalizeSingleWinding(poly, true), inset);
+        if (innerRing.length >= 3 && Math.abs(signedPolygonArea(innerRing)) > 36) {
+          outlined.push(normalizeSingleWinding(innerRing, false));
+        }
+      }
+    }
+    return normalizeContourWinding([...outlined, ...holes]);
+  }
 
   const combined = [...unioned, ...holes];
   return normalizeContourWinding(combined);
@@ -625,21 +984,70 @@ function pointInPolygon(pt: Point, poly: readonly Point[]): boolean {
 }
 
 /**
+ * Find a point strictly inside polygon `poly` using horizontal scanline intersections,
+ * avoiding boundary vertices that can give unstable point-in-polygon depth tests.
+ */
+function findInteriorPoint(poly: readonly Point[]): Point {
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of poly) {
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  if (!Number.isFinite(minY) || maxY - minY < 1e-4) return poly[0];
+
+  let bestSpan = -1;
+  let bestPt = poly[0];
+  for (const frac of [0.5, 0.35, 0.65, 0.25, 0.75]) {
+    const y = minY + (maxY - minY) * frac;
+    const xs: number[] = [];
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const a = poly[i];
+      const b = poly[j];
+      if ((a.y > y) !== (b.y > y)) {
+        xs.push(a.x + ((b.x - a.x) * (y - a.y)) / (b.y - a.y));
+      }
+    }
+    xs.sort((u, v) => u - v);
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      const span = xs[k + 1] - xs[k];
+      if (span > bestSpan) {
+        bestSpan = span;
+        bestPt = { x: (xs[k] + xs[k + 1]) * 0.5, y };
+      }
+    }
+    if (bestSpan > 1) break;
+  }
+  return bestPt;
+}
+
+/**
  * Normalize contour winding order:
  * - Outer contours (contained in an even number of other contours) → Clockwise (area < 0)
  * - Holes / counters (contained in an odd number of other contours) → Counter-Clockwise (area > 0)
  */
 export function normalizeContourWinding(contours: readonly Point[][]): Point[][] {
-  const valid = contours.filter((c) => c.length >= 3 && Math.abs(signedPolygonArea(c)) > 1);
-  return valid.map((c, idx) => {
-    const testPt = c[0];
+  const withArea = contours
+    .filter((c) => c.length >= 3)
+    .map((c) => ({ poly: c, absArea: Math.abs(signedPolygonArea(c)) }))
+    .filter((item) => item.absArea > 16);
+
+  if (withArea.length === 0) return [];
+  const maxArea = Math.max(...withArea.map((w) => w.absArea));
+  // Drop tiny degenerate boolean sliver loops (< 0.8% of largest contour area)
+  const validItems = withArea.filter(
+    (item) => item.absArea >= Math.min(40, maxArea * 0.008),
+  );
+
+  return validItems.map((item, idx) => {
+    const testPt = findInteriorPoint(item.poly);
     let depth = 0;
-    for (let j = 0; j < valid.length; j++) {
-      if (j === idx) continue;
-      if (pointInPolygon(testPt, valid[j])) depth++;
+    for (let j = 0; j < validItems.length; j++) {
+      if (j === idx || validItems[j].absArea <= item.absArea) continue;
+      if (pointInPolygon(testPt, validItems[j].poly)) depth++;
     }
     const shouldBeCW = depth % 2 === 0;
-    return normalizeSingleWinding(c, shouldBeCW);
+    return normalizeSingleWinding(item.poly, shouldBeCW);
   });
 }
 
@@ -681,6 +1089,28 @@ function insetPolygon(poly: readonly Point[], dist: number): Point[] {
 interface Seg2D {
   a: Point;
   b: Point;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+interface PolyBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+function makeSeg2D(a: Point, b: Point): Seg2D {
+  return {
+    a,
+    b,
+    minX: Math.min(a.x, b.x),
+    minY: Math.min(a.y, b.y),
+    maxX: Math.max(a.x, b.x),
+    maxY: Math.max(a.y, b.y),
+  };
 }
 
 /**
@@ -695,14 +1125,25 @@ export function booleanUnionPolygons(polygons: readonly Point[][]): Point[][] {
 
   if (cleanPolys.length <= 1) return cleanPolys;
 
-  // Collect all edges
+  const polyBoxes: PolyBox[] = cleanPolys.map((poly) => {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const p of poly) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+    return { minX, minY, maxX, maxY };
+  });
+
+  // Collect all edges with cached bounding boxes for fast intersection pruning
   const edges: Seg2D[] = [];
   for (const poly of cleanPolys) {
     for (let i = 0; i < poly.length; i++) {
       const a = poly[i];
       const b = poly[(i + 1) % poly.length];
       if (Math.hypot(b.x - a.x, b.y - a.y) > 0.1) {
-        edges.push({ a, b });
+        edges.push(makeSeg2D(a, b));
       }
     }
   }
@@ -714,6 +1155,14 @@ export function booleanUnionPolygons(polygons: readonly Point[][]): Point[][] {
     const e1 = edges[i];
     for (let j = i + 1; j < edges.length; j++) {
       const e2 = edges[j];
+      if (
+        e1.maxX < e2.minX - 0.15 ||
+        e2.maxX < e1.minX - 0.15 ||
+        e1.maxY < e2.minY - 0.15 ||
+        e2.maxY < e1.minY - 0.15
+      ) {
+        continue;
+      }
       const hits = intersectSegments(e1.a, e1.b, e2.a, e2.b);
       for (const [t1, t2] of hits) {
         if (t1 > 1e-4 && t1 < 1 - 1e-4) splitParams[i].push(t1);
@@ -726,6 +1175,14 @@ export function booleanUnionPolygons(polygons: readonly Point[][]): Point[][] {
   const boundaryEdges: Seg2D[] = [];
   const seenKeys = new Set<string>();
   const eps = 0.08;
+  const pointInUnion = (pt: Point): boolean => {
+    for (let p = 0; p < cleanPolys.length; p++) {
+      const pb = polyBoxes[p];
+      if (pt.x < pb.minX || pt.x > pb.maxX || pt.y < pb.minY || pt.y > pb.maxY) continue;
+      if (pointInPolygon(pt, cleanPolys[p])) return true;
+    }
+    return false;
+  };
 
   for (let i = 0; i < edges.length; i++) {
     const { a, b } = edges[i];
@@ -752,13 +1209,13 @@ export function booleanUnionPolygons(polygons: readonly Point[][]): Point[][] {
       const leftPt: Point = { x: mx + nx * eps, y: my + ny * eps };
       const rightPt: Point = { x: mx - nx * eps, y: my - ny * eps };
 
-      const inLeft = cleanPolys.some((poly) => pointInPolygon(leftPt, poly));
-      const inRight = cleanPolys.some((poly) => pointInPolygon(rightPt, poly));
+      const inLeft = pointInUnion(leftPt);
+      const inRight = pointInUnion(rightPt);
 
       if (inLeft === inRight) continue; // internal overlap or degenerate
 
       // Orient so interior is on the right (CW outer, CCW hole)
-      const oriented: Seg2D = inRight ? { a: p0, b: p1 } : { a: p1, b: p0 };
+      const oriented = inRight ? makeSeg2D(p0, p1) : makeSeg2D(p1, p0);
       const key = `${Math.round(oriented.a.x * 10)},${Math.round(oriented.a.y * 10)}->${Math.round(oriented.b.x * 10)},${Math.round(oriented.b.y * 10)}`;
       if (!seenKeys.has(key)) {
         seenKeys.add(key);
@@ -861,5 +1318,22 @@ function deduplicateClosePoints(poly: readonly Point[], tol: number): Point[] {
   if (out.length >= 2 && Math.hypot(out[0].x - out[out.length - 1].x, out[0].y - out[out.length - 1].y) <= tol) {
     out.pop();
   }
-  return out;
+  if (out.length < 4) return out;
+  // Prune collinear intermediate vertices along straight stems/bars/diagonals to speed up boolean union
+  const simp: Point[] = [];
+  const n = out.length;
+  for (let i = 0; i < n; i++) {
+    const a = simp.length > 0 ? simp[simp.length - 1] : out[(i - 1 + n) % n];
+    const b = out[i];
+    const c = out[(i + 1) % n];
+    const dx = c.x - a.x;
+    const dy = c.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len > 1e-3) {
+      const dist = Math.abs((b.x - a.x) * dy - (b.y - a.y) * dx) / len;
+      if (dist <= 0.15) continue;
+    }
+    simp.push(b);
+  }
+  return simp.length >= 3 ? simp : out;
 }

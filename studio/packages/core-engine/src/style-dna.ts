@@ -468,10 +468,12 @@ function estimateAspectAndBarHeight(
   glyphs: readonly DualGlyph[],
   slantAngle: number,
   metrics?: Partial<FontMetricsGlobal>,
+  serifOverhangUnits: number = 0,
 ): { aspectRatio: number; barHeight: number; xHeightRatio: number } {
   const narrowChars = new Set(["I", "i", "l", "j", "1", "!", "|"]);
   const wideChars = new Set(["M", "W", "m", "w"]);
   const lowerBodyChars = new Set("acegmnopqrsuvwxyz".split(""));
+  const roundOuterChars = new Set("OCGQSocgqs0689".split(""));
 
   const aspectRatios: number[] = [];
   const barHeights: number[] = [];
@@ -501,11 +503,15 @@ function estimateAspectAndBarHeight(
         unslantedH = mxY - mnY;
       }
     }
+    if (serifOverhangUnits > 0 && !roundOuterChars.has(char)) {
+      unslantedW = Math.max(unslantedW * 0.55, unslantedW - Math.min(unslantedW * 0.25, serifOverhangUnits * 1.35));
+    }
     if (unslantedH > 10 && unslantedW > 0) {
       const rawRatio = unslantedW / unslantedH;
       let factor = 1.0;
       if (narrowChars.has(char)) factor = 0.42;
       else if (wideChars.has(char)) factor = 1.35;
+      else if (lowerBodyChars.has(char)) factor = 0.86;
       aspectRatios.push(clamp(rawRatio / factor, 0.35, 1.5));
 
       if (char >= "A" && char <= "Z") {
@@ -872,6 +878,29 @@ function estimateOrganicMetrics(
 /**
  * 7. Logo flags: outline-only, stencil gaps, and case mode.
  */
+function contourBBox(pts: readonly Point[]): { minX: number; minY: number; maxX: number; maxY: number } {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+function isBoxContained(
+  inner: { minX: number; minY: number; maxX: number; maxY: number },
+  outer: { minX: number; minY: number; maxX: number; maxY: number },
+): boolean {
+  return (
+    inner.minX > outer.minX + 1 &&
+    inner.maxX < outer.maxX - 1 &&
+    inner.minY > outer.minY + 1 &&
+    inner.maxY < outer.maxY - 1
+  );
+}
+
 function estimateLogoFlags(glyphs: readonly DualGlyph[]): LogoFlags {
   const nonHoleChars = new Set(["I", "L", "T", "F", "E", "H", "Z", "C", "G", "K", "M", "N", "S", "U", "V", "W", "X", "Y"]);
   const multiPartChars = new Set(["i", "j", "!", "?", ";", ":", "="]);
@@ -893,24 +922,41 @@ function estimateLogoFlags(glyphs: readonly DualGlyph[]): LogoFlags {
     if (glyph.source !== "logo-image") continue;
     logoCount++;
 
-    if (nonHoleChars.has(glyph.char) && glyph.contours.length >= 2) {
+    const boxes = glyph.contours.map(contourBBox);
+    const outerIndices: number[] = [];
+    let hasNestedContour = false;
+    for (let i = 0; i < boxes.length; i++) {
+      let contained = false;
+      for (let j = 0; j < boxes.length; j++) {
+        if (i !== j && isBoxContained(boxes[i], boxes[j])) {
+          contained = true;
+          hasNestedContour = true;
+          break;
+        }
+      }
+      if (!contained) outerIndices.push(i);
+    }
+
+    if (nonHoleChars.has(glyph.char) && hasNestedContour) {
       outlineEvidence++;
     }
 
-    if (!multiPartChars.has(glyph.char) && glyph.contours.length >= 2 && glyph.skeletons.length >= 2) {
-      // Check if skeletons are disconnected (stencil bridges)
+    // Stencil glyphs have >= 2 disjoint outer contour islands (not nested counter holes)
+    if (!multiPartChars.has(glyph.char) && outerIndices.length >= 2) {
       let minGap = Infinity;
-      for (let i = 0; i < glyph.skeletons.length; i++) {
-        for (let j = i + 1; j < glyph.skeletons.length; j++) {
-          for (const p1 of glyph.skeletons[i].points) {
-            for (const p2 of glyph.skeletons[j].points) {
+      for (let a = 0; a < outerIndices.length; a++) {
+        for (let b = a + 1; b < outerIndices.length; b++) {
+          const ptsA = glyph.contours[outerIndices[a]];
+          const ptsB = glyph.contours[outerIndices[b]];
+          for (const p1 of ptsA) {
+            for (const p2 of ptsB) {
               const d = Math.hypot(p1.x - p2.x, p1.y - p2.y);
               if (d < minGap) minGap = d;
             }
           }
         }
       }
-      if (minGap > 8 && minGap < glyph.bbox.height * 0.25) {
+      if (minGap > 6 && minGap < glyph.bbox.height * 0.28) {
         stencilEvidence++;
         gapWidths.push(minGap);
       }
@@ -1011,9 +1057,10 @@ export function extractDualStyleDNA(
 
   const slantAngle = estimateSlantAngle(glyphs);
   const { baseWeight, contrastRatio, stressAngle } = estimateWeightContrastStress(glyphs);
-  const { aspectRatio, barHeight, xHeightRatio } = estimateAspectAndBarHeight(glyphs, slantAngle, metrics);
-  const squircleFactor = estimateSquircleFactor(glyphs, slantAngle);
   const { terminalStyle, serifMetrics } = estimateTerminalsAndSerifs(glyphs, baseWeight);
+  const serifOverhang = terminalStyle === "serif" && contrastRatio > 1.45 ? serifMetrics.width : 0;
+  const { aspectRatio, barHeight, xHeightRatio } = estimateAspectAndBarHeight(glyphs, slantAngle, metrics, serifOverhang);
+  const squircleFactor = estimateSquircleFactor(glyphs, slantAngle);
   const organicMetrics = estimateOrganicMetrics(glyphs, baseWeight);
   const logoFlags = estimateLogoFlags(glyphs);
   const { widthProfile, widthVariance } = estimateWidthProfile(glyphs);

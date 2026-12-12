@@ -377,6 +377,7 @@ function preMergeStackedFragments(
   rows: RowCluster[],
   stencilBands: boolean,
   ownerMasksByCompId: Map<string, Uint8Array>,
+  maxTitleLen: number = Infinity,
 ): MergedItem[] {
   const all: MergedItem[] = [];
   for (const row of rows) {
@@ -447,7 +448,29 @@ function preMergeStackedFragments(
           Math.max(acc.y + acc.height, other.y + other.height) - Math.min(acc.y, other.y) <=
             medH * 2.6;
 
-        if (isDotOrAccent || isStencilSplit) {
+        // Merge fragmented stencil side-arms (e.g. 'E'/'R' small right bars abutting narrow stem) or horizontally nested sub-stems ('M' inner leg)
+        const minSideX = Math.min(acc.x, other.x);
+        const maxSideX = Math.max(acc.x + acc.width, other.x + other.width);
+        const hGapArm = Math.max(other.x - (acc.x + acc.width), acc.x - (other.x + other.width));
+        const isHorizStencilArm =
+          all.length > maxTitleLen &&
+          acc.height >= medH * 0.65 &&
+          acc.width < acc.height * 0.56 &&
+          other.height < acc.height * 0.42 &&
+          other.height >= acc.height * 0.14 &&
+          other.y >= acc.y - acc.height * 0.08 &&
+          other.y + other.height <= acc.y + acc.height + acc.height * 0.08 &&
+          hGapArm >= -Math.min(acc.width, other.width) * 0.18 &&
+          hGapArm <= acc.height * 0.1 &&
+          maxSideX - minSideX <= acc.height * 1.18;
+        const isNestedBoxFragment =
+          all.length > maxTitleLen &&
+          xOverlap / minW >= 0.8 &&
+          smallerH >= medH * 0.25 &&
+          other.y >= acc.y - medH * 0.08 &&
+          other.y + other.height <= acc.y + acc.height + medH * 0.08;
+
+        if (isDotOrAccent || isStencilSplit || isHorizStencilArm || isNestedBoxFragment) {
           const minX = Math.min(acc.x, other.x);
           const minY = Math.min(acc.y, other.y);
           const maxX = Math.max(acc.x + acc.width, other.x + other.width);
@@ -934,8 +957,9 @@ export function alignComponentsToTitle(
     }
   }
 
-  const items = preMergeStackedFragments(rowClusters, stencilBands, prep.ownerMasksByCompId);
   const variants = buildTitleVariants(titleCandidates);
+  const maxTitleLen = Math.max(0, ...variants.map((v) => v.chars.length));
+  const items = preMergeStackedFragments(rowClusters, stencilBands, prep.ownerMasksByCompId, maxTitleLen);
 
   const ignoredFromPreprocess: AlignedRegion[] = prep.ignored.map((c, idx) => ({
     id: `ign_f_${idx}`,
@@ -1160,7 +1184,7 @@ export function alignComponentsToTitle(
     type BackPtr = {
       pi: number;
       pj: number;
-      op: "match" | "merge2" | "splitK" | "skipComp" | "skipChar";
+      op: "match" | "merge2" | "merge3" | "splitK" | "skipComp" | "skipChar";
       splitEntry?: SplitCacheEntry;
     };
     const back: Array<Array<BackPtr | null>> = Array.from({ length: N + 1 }, () =>
@@ -1229,14 +1253,27 @@ export function alignComponentsToTitle(
             const hGap = b.comp.x - (a.comp.x + a.comp.width);
             const rb = rowBounds.get(a.rowIndex);
             const itemMedH = rb?.medH ?? medH;
+            const minX = Math.min(a.comp.x, b.comp.x);
+            const minY = Math.min(a.comp.y, b.comp.y);
+            const maxX = Math.max(a.comp.x + a.comp.width, b.comp.x + b.comp.width);
+            const maxY = Math.max(a.comp.y + a.comp.height, b.comp.y + b.comp.height);
+            const mergedW = maxX - minX;
+            const mergedH = maxY - minY;
+            const xOv = Math.max(0, Math.min(a.comp.x + a.comp.width, b.comp.x + b.comp.width) - Math.max(a.comp.x, b.comp.x));
+            const minW = Math.max(1, Math.min(a.comp.width, b.comp.width));
+            const hasExcess = N > M;
             const twoStems = Math.max(a.comp.width, b.comp.width) < itemMedH * 0.22;
-            if (hGap >= -2 && hGap <= itemMedH * (twoStems ? 0.48 : 0.22)) {
-              const minX = Math.min(a.comp.x, b.comp.x);
-              const minY = Math.min(a.comp.y, b.comp.y);
-              const maxX = Math.max(a.comp.x + a.comp.width, b.comp.x + b.comp.width);
-              const maxY = Math.max(a.comp.y + a.comp.height, b.comp.y + b.comp.height);
+            const validOverlapMerge =
+              hasExcess &&
+              xOv / minW < 0.65 &&
+              mergedW > Math.max(a.comp.width, b.comp.width) * 1.06 &&
+              hGap >= -itemMedH * 0.24;
+            const maxAllowGap = itemMedH * (twoStems ? 0.48 : hasExcess ? 0.16 : 0.22);
+            const charUpper = variant.chars[j].toUpperCase();
+            const maxMergedWFactor = charUpper === "M" || charUpper === "W" ? 1.85 : 1.55;
+            if ((hGap >= -2 || validOverlapMerge) && hGap <= maxAllowGap && mergedW <= itemMedH * maxMergedWFactor) {
               const shape = coarseCharShapeScore(
-                { x: minX, y: minY, width: maxX - minX, height: maxY - minY, pixelCount: a.comp.pixelCount + b.comp.pixelCount },
+                { x: minX, y: minY, width: mergedW, height: mergedH, pixelCount: a.comp.pixelCount + b.comp.pixelCount },
                 variant.chars[j],
                 itemMedH,
                 rb?.minY,
@@ -1247,11 +1284,70 @@ export function alignComponentsToTitle(
                 prevMatchedRow >= 0 && !variant.spaceBefore[j] && prevMatchedRow !== a.rowIndex
                   ? -0.38
                   : 0;
-              const score = 0.9 * shape - 0.15 + intraWordJumpPen;
+              const mergeReward =
+                hasExcess && shape >= 0.62 && hGap <= itemMedH * 0.14
+                  ? 1.0 * shape - 0.02
+                  : 0.9 * shape - 0.15;
+              const score = mergeReward + intraWordJumpPen;
               if (cur + score > dp[i + 2][j + 1]) {
                 dp[i + 2][j + 1] = cur + score;
                 lastRow[i + 2][j + 1] = a.rowIndex;
                 back[i + 2][j + 1] = { pi: i, pj: j, op: "merge2" };
+              }
+            }
+          }
+        }
+
+        // 4b. 3-to-1 merge (multi-cut stencil letters like M, W, E, R when surplus components exist)
+        if (N > M + 1 && i + 2 < N && j < M) {
+          const a = activeItems[i];
+          const b = activeItems[i + 1];
+          const c = activeItems[i + 2];
+          if (a.rowIndex === b.rowIndex && b.rowIndex === c.rowIndex) {
+            const rb = rowBounds.get(a.rowIndex);
+            const itemMedH = rb?.medH ?? medH;
+            const gapAB = b.comp.x - (a.comp.x + a.comp.width);
+            const gapBC = c.comp.x - (b.comp.x + b.comp.width);
+            const minX = Math.min(a.comp.x, b.comp.x, c.comp.x);
+            const minY = Math.min(a.comp.y, b.comp.y, c.comp.y);
+            const maxX = Math.max(a.comp.x + a.comp.width, b.comp.x + b.comp.width, c.comp.x + c.comp.width);
+            const maxY = Math.max(a.comp.y + a.comp.height, b.comp.y + b.comp.height, c.comp.y + c.comp.height);
+            const mergedW = maxX - minX;
+            const mergedH = maxY - minY;
+            const charUpper3 = variant.chars[j].toUpperCase();
+            const maxMergedWFactor3 = charUpper3 === "M" || charUpper3 === "W" ? 1.85 : 1.6;
+            if (
+              gapAB >= -itemMedH * 0.22 &&
+              gapAB <= itemMedH * 0.14 &&
+              gapBC >= -itemMedH * 0.22 &&
+              gapBC <= itemMedH * 0.14 &&
+              mergedW <= itemMedH * maxMergedWFactor3
+            ) {
+              const shape = coarseCharShapeScore(
+                {
+                  x: minX,
+                  y: minY,
+                  width: mergedW,
+                  height: mergedH,
+                  pixelCount: a.comp.pixelCount + b.comp.pixelCount + c.comp.pixelCount,
+                },
+                variant.chars[j],
+                itemMedH,
+                rb?.minY,
+                rb?.maxY,
+                primaryH,
+              );
+              if (shape >= 0.62) {
+                const intraWordJumpPen =
+                  prevMatchedRow >= 0 && !variant.spaceBefore[j] && prevMatchedRow !== a.rowIndex
+                    ? -0.38
+                    : 0;
+                const score = 0.98 * shape - 0.03 + intraWordJumpPen;
+                if (cur + score > dp[i + 3][j + 1]) {
+                  dp[i + 3][j + 1] = cur + score;
+                  lastRow[i + 3][j + 1] = a.rowIndex;
+                  back[i + 3][j + 1] = { pi: i, pj: j, op: "merge3" };
+                }
               }
             }
           }
@@ -1344,6 +1440,46 @@ export function alignComponentsToTitle(
           sourceLabelIds: [...a.sourceLabelIds, ...b.sourceLabelIds],
           pixelCount: a.comp.pixelCount + b.comp.pixelCount,
           strokeWidthPx: Math.max(a.comp.strokeWidthPx, b.comp.strokeWidthPx),
+        });
+      } else if (ptr.op === "merge3") {
+        const a = activeItems[ptr.pi];
+        const b = activeItems[ptr.pi + 1];
+        const c = activeItems[ptr.pi + 2];
+        const ch = variant.chars[ptr.pj];
+        const minX = Math.min(a.comp.x, b.comp.x, c.comp.x);
+        const minY = Math.min(a.comp.y, b.comp.y, c.comp.y);
+        const maxX = Math.max(a.comp.x + a.comp.width, b.comp.x + b.comp.width, c.comp.x + c.comp.width);
+        const maxY = Math.max(a.comp.y + a.comp.height, b.comp.y + b.comp.height, c.comp.y + c.comp.height);
+        const shape = coarseCharShapeScore(
+          {
+            x: minX,
+            y: minY,
+            width: maxX - minX,
+            height: maxY - minY,
+            pixelCount: a.comp.pixelCount + b.comp.pixelCount + c.comp.pixelCount,
+          },
+          ch,
+          localHeight,
+          rb?.minY,
+          rb?.maxY,
+          primaryH,
+        );
+        aligned.push({
+          id: `reg_${regIdx++}`,
+          x: minX,
+          y: minY,
+          width: maxX - minX,
+          height: maxY - minY,
+          rowIndex: a.rowIndex,
+          assignedChar: ch,
+          wordIndex: variant.wordIndex[ptr.pj],
+          status: shape >= 0.45 ? "accepted" : "uncertain",
+          confidence: Math.max(0, Math.min(1, shape * 0.9)),
+          rejectionReason: shape < 0.45 ? "INSUFFICIENT_EVIDENCE" : undefined,
+          sourceComponentIds: [...a.sourceIds, ...b.sourceIds, ...c.sourceIds],
+          sourceLabelIds: [...a.sourceLabelIds, ...b.sourceLabelIds, ...c.sourceLabelIds],
+          pixelCount: a.comp.pixelCount + b.comp.pixelCount + c.comp.pixelCount,
+          strokeWidthPx: Math.max(a.comp.strokeWidthPx, b.comp.strokeWidthPx, c.comp.strokeWidthPx),
         });
       } else if (ptr.op === "splitK" && ptr.splitEntry) {
         const it = activeItems[ptr.pi];

@@ -119,6 +119,23 @@ function pointsToContour(id: string, ring: readonly Point[]): VectorContour {
   };
 }
 
+export interface ObservedDonorTraits {
+  contrastRatio?: number;
+  stressAngle?: number;
+  hasSerif?: boolean;
+  terminalStyle?: StyleDNA["terminalStyle"];
+  serifWidth?: number;
+  serifHeight?: number;
+  squircleFactor?: number;
+  barHeight?: number;
+  roundWidthScale?: number;
+  sideBearing?: number;
+  isOutlineOnly?: boolean;
+  isStencil?: boolean;
+  stencilGapWidth?: number;
+  bank?: ComponentBank;
+}
+
 /**
  * Generate a clean, valid open-font donor glyph for any supported Latin character,
  * digit, or section-heading punctuation mark using full structural blueprints
@@ -131,7 +148,7 @@ export function buildDonorGlyphContours(
   fitWidthScale: number = 1.0,
   fitWeightScale: number = 1.0,
   slantDeg: number = 0,
-  observed?: { contrastRatio?: number; hasSerif?: boolean; sideBearing?: number },
+  observed?: ObservedDonorTraits,
 ): { contours: VectorContour[]; advanceWidth: number } {
   const p = DONOR_PROFILES[donorId];
   const wScale = p.widthScale * Math.max(0.55, Math.min(1.6, fitWidthScale));
@@ -149,46 +166,72 @@ export function buildDonorGlyphContours(
     return { contours: [], advanceWidth: Math.round(400 * wScale) };
   }
 
-  const baseWeight = Math.max(14, Math.min(metrics.capHeight * 0.36, Math.round(p.stemWidth * fitWeightScale)));
-  const xHeightRatio = Math.max(0.5, Math.min(0.85, metrics.xHeight / Math.max(1, metrics.capHeight)));
+  const baseWeight = Math.max(
+    14,
+    Math.min(metrics.capHeight * 0.42, Math.round(p.stemWidth * fitWeightScale)),
+  );
+  const xHeightRatio = Math.max(0.45, Math.min(0.88, metrics.xHeight / Math.max(1, metrics.capHeight)));
 
   const profileContrast = p.contrast < 1 ? 1 / Math.max(0.25, p.contrast) : p.contrast;
-  const obsContrast = observed?.contrastRatio ? Math.max(0.75, Math.min(3.5, observed.contrastRatio)) : profileContrast;
+  const obsContrast = observed?.contrastRatio
+    ? Math.max(0.65, Math.min(4.2, observed.contrastRatio))
+    : profileContrast;
   const contrastRatio = observed?.contrastRatio
-    ? Math.max(0.75, Math.min(3.5, profileContrast * 0.35 + obsContrast * 0.65))
-    : p.contrast;
+    ? Math.max(0.65, Math.min(4.2, profileContrast * 0.2 + obsContrast * 0.8))
+    : profileContrast;
 
-  const useSerif = p.serifSize > 0 || Boolean(observed?.hasSerif);
-  const serifWidth = p.serifSize > 0 ? p.serifSize : observed?.hasSerif ? Math.round(baseWeight * 0.45) : 0;
+  const terminalStyle: StyleDNA["terminalStyle"] =
+    observed?.terminalStyle ??
+    (observed?.hasSerif || p.serifSize > 0 ? "serif" : p.terminalStyle);
+  const useSerif = terminalStyle === "serif" || p.serifSize > 0 || Boolean(observed?.hasSerif);
+  const serifWidth = useSerif
+    ? Math.max(10, Math.round(observed?.serifWidth ?? (p.serifSize > 0 ? p.serifSize : baseWeight * 0.45)))
+    : 0;
+  const serifHeight = useSerif
+    ? Math.max(10, Math.round(observed?.serifHeight ?? (serifWidth > 0 ? Math.max(16, baseWeight * 0.34) : 0)))
+    : 0;
+
+  const squircleFactor =
+    typeof observed?.squircleFactor === "number"
+      ? Math.max(1.5, Math.min(4.5, p.squircleFactor * 0.25 + observed.squircleFactor * 0.75))
+      : p.squircleFactor;
 
   const donorDna: StyleDNA = {
     baseWeight,
     contrastRatio,
-    stressAngle: 0,
-    slantAngle: Math.max(-18, Math.min(18, slantDeg)),
+    stressAngle: observed?.stressAngle ?? 0,
+    slantAngle: Math.max(-22, Math.min(22, slantDeg)),
     aspectRatio: Math.max(0.42, Math.min(1.25, 0.72 * wScale)),
     xHeightRatio,
-    barHeight: 0.52,
-    squircleFactor: p.squircleFactor,
-    terminalStyle: useSerif ? "serif" : p.terminalStyle,
+    barHeight:
+      typeof observed?.barHeight === "number"
+        ? Math.max(0.28, Math.min(0.72, observed.barHeight))
+        : 0.52,
+    squircleFactor,
+    roundWidthScale:
+      typeof observed?.roundWidthScale === "number"
+        ? Math.max(0.84, Math.min(1.24, observed.roundWidthScale))
+        : undefined,
+    terminalStyle: useSerif && terminalStyle !== "serif" && p.serifSize > 0 ? "serif" : terminalStyle,
     serifMetrics: {
       width: serifWidth,
-      height: serifWidth > 0 ? Math.max(16, Math.round(baseWeight * 0.36)) : 0,
+      height: serifHeight,
     },
     organicMetrics: {
       baselineJitter: 0,
       strokeWobble: 0,
-      cornerRadius: p.roundness * 12,
+      cornerRadius: p.terminalStyle === "rounded" && terminalStyle === "rounded" ? 2.5 : 0,
     },
     logoFlags: {
-      isOutlineOnly: false,
-      isStencil: false,
-      stencilGapWidth: 0,
+      isOutlineOnly: Boolean(observed?.isOutlineOnly),
+      isStencil: Boolean(observed?.isStencil),
+      stencilGapWidth: observed?.stencilGapWidth ?? 0,
       caseMode: "standard",
     },
   };
 
-  const raw = constructDualGlyph(blueprintChar, donorDna, EMPTY_BANK, metrics);
+  const bank = observed?.bank ?? EMPTY_BANK;
+  const raw = constructDualGlyph(blueprintChar, donorDna, bank, metrics);
   const styled = applyStyleDNAToGlyph(raw, donorDna);
   const contours = styled.contours
     .filter((ring) => ring.length >= 3)

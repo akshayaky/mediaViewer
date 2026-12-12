@@ -295,13 +295,14 @@ export async function compileFont(
       }
     }
 
+    const resolvedXMin = Number.isFinite(xMin) ? xMin : 0;
     glyfList.push({
       name: glyph.unicode === 32 ? "space" : `uni${glyph.unicode.toString(16).toUpperCase().padStart(4, "0")}`,
       unicode: [glyph.unicode],
       advanceWidth: Math.max(80, Math.round(glyph.metrics.advanceWidth)),
-      leftSideBearing: Math.round(glyph.metrics.leftSideBearing ?? (Number.isFinite(xMin) ? xMin : 0)),
+      leftSideBearing: glyph.unicode === 32 ? 0 : resolvedXMin,
       contours: ttfContours,
-      xMin: Number.isFinite(xMin) ? xMin : 0,
+      xMin: resolvedXMin,
       xMax: Number.isFinite(xMax) ? xMax : 0,
       yMin: Number.isFinite(yMin) ? yMin : 0,
       yMax: Number.isFinite(yMax) ? yMax : 0,
