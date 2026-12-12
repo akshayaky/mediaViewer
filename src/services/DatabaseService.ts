@@ -39,6 +39,14 @@ export interface HomeHeroData {
   hasMedia: boolean;
 }
 
+export interface AnalyticsDataset {
+  media: Media[];
+  history: MediaHistory[];
+  playbackProgress: PlaybackProgress[];
+  localFiles: LocalFile[];
+  searchEngagement: Record<string, MediaEngagementEntry>;
+}
+
 const PLAYBACK_PROGRESS_WITH_OUTRO = `SELECT p.*, (
   SELECT s.outro_start FROM media_skip_segments s
   WHERE s.media_id = p.media_id AND s.season = p.season AND s.episode = p.episode
@@ -2080,6 +2088,24 @@ export class DatabaseService {
       status: row.status as 'found' | 'not_found' | 'error',
       updated_at: row.updated_at as string,
       raw_data: (row.raw_data as string) || undefined
+    };
+  }
+
+  /** Fetches the consolidated local dataset required by the Analytics view. */
+  public async getAnalyticsDataset(): Promise<AnalyticsDataset> {
+    const [media, history, playbackProgress, localFiles, settings] = await Promise.all([
+      this.getAllMedia(),
+      this.getAllHistory(),
+      this.getAllPlaybackProgress(),
+      this.getAllLocalFiles(),
+      this.getSettings()
+    ]);
+    return {
+      media,
+      history,
+      playbackProgress,
+      localFiles,
+      searchEngagement: settings.search_engagement || {}
     };
   }
 }

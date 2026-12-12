@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@tauri-apps/plugin-sql', async () => {
   const { loadTauriSqlMock } = await import('./tauriSqlMock');
@@ -7,7 +7,13 @@ vi.mock('@tauri-apps/plugin-sql', async () => {
 
 import { dbService } from '../services/DatabaseService';
 import { getMediaCardMaxWidth, getMediaCardWidth, getPortraitGridColumnCount } from '../helper/mediaCardSizing';
-import { scoreCandidate } from '../tv/spatialNavigation';
+import {
+  clearFocusSnapshots,
+  focusElementSafely,
+  popFocusSnapshot,
+  pushFocusSnapshot,
+  scoreCandidate,
+} from '../tv/spatialNavigation';
 import { dispatchTvBack, registerTvBackHandler } from '../tv/useTvNavigation';
 
 function rect(left: number, top: number, width: number, height: number) {
@@ -124,5 +130,123 @@ describe('TV Mode Settings Persistence', () => {
     expect(settings.tv_mode).toBe('on');
     expect(settings.tv_overscan_padding).toBe(64);
     expect(settings.tv_fullscreen_on_desktop).toBe(false);
+  });
+});
+
+describe('Focus Snapshot & Rail Scroll Restoration', () => {
+  class MockHtmlElement {
+    isConnected = true;
+    attrs: Record<string, string> = {};
+    focus = vi.fn();
+    scrollIntoView = vi.fn();
+    private insideRail: boolean;
+
+    constructor(insideRail = false, attrs: Record<string, string> = {}) {
+      this.insideRail = insideRail;
+      this.attrs = attrs;
+    }
+
+    getAttribute(name: string): string | null {
+      return this.attrs[name] ?? null;
+    }
+
+    closest(selector: string): HTMLElement | null {
+      if (selector === '[data-focus-zone="rail"]' && this.insideRail) {
+        return this as unknown as HTMLElement;
+      }
+      return null;
+    }
+
+    contains(other: unknown): boolean {
+      return other === this;
+    }
+
+    getBoundingClientRect() {
+      return { left: 20, top: 100, right: 200, bottom: 360, width: 180, height: 260 };
+    }
+  }
+
+  class MockInputElement {}
+  class MockTextAreaElement {}
+
+  function setupDomMocks(tvMode: string | null, tvInput: string | null) {
+    const body = new MockHtmlElement(false);
+    const rootAttrs: Record<string, string> = {};
+    if (tvMode !== null) rootAttrs['data-tv-mode'] = tvMode;
+    if (tvInput !== null) rootAttrs['data-tv-input'] = tvInput;
+    const documentElement = new MockHtmlElement(false, rootAttrs);
+
+    const doc = {
+      body,
+      documentElement,
+      activeElement: body as unknown as HTMLElement,
+      querySelector: vi.fn(() => null),
+    };
+
+    vi.stubGlobal('HTMLElement', MockHtmlElement);
+    vi.stubGlobal('HTMLInputElement', MockInputElement);
+    vi.stubGlobal('HTMLTextAreaElement', MockTextAreaElement);
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', {
+      getComputedStyle: () => ({ display: 'flex', visibility: 'visible', pointerEvents: 'auto' }),
+    });
+
+    return { doc, body };
+  }
+
+  afterEach(() => {
+    clearFocusSnapshots();
+    vi.unstubAllGlobals();
+  });
+
+  it('does not scroll horizontal rails when restoring focus snapshot in pointer/non-TV mode', () => {
+    const { doc } = setupDomMocks(null, 'pointer');
+    const railCard = new MockHtmlElement(true, { 'data-card-media-id': 'movie-1' });
+    doc.activeElement = railCard as unknown as HTMLElement;
+
+    pushFocusSnapshot('[data-card-media-id="movie-1"]', railCard as unknown as HTMLElement);
+    expect(popFocusSnapshot()).toBe(true);
+
+    expect(railCard.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(railCard.scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it('uses inline nearest (not center) when restoring focus snapshot in TV D-pad mode', () => {
+    const { doc } = setupDomMocks('true', 'dpad');
+    const railCard = new MockHtmlElement(true, { 'data-card-media-id': 'movie-2' });
+    doc.activeElement = railCard as unknown as HTMLElement;
+
+    pushFocusSnapshot('[data-card-media-id="movie-2"]', railCard as unknown as HTMLElement);
+    expect(popFocusSnapshot()).toBe(true);
+
+    expect(railCard.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(railCard.scrollIntoView).toHaveBeenCalledWith({
+      behavior: 'auto',
+      block: 'nearest',
+      inline: 'nearest',
+    });
+  });
+
+  it('still centers rail items during direct focusElementSafely (D-pad rail navigation)', () => {
+    setupDomMocks('true', 'dpad');
+    const railCard = new MockHtmlElement(true, { 'data-card-media-id': 'movie-3' });
+
+    expect(focusElementSafely(railCard as unknown as HTMLElement)).toBe(true);
+    expect(railCard.scrollIntoView).toHaveBeenCalledWith({
+      behavior: 'smooth',
+      block: 'nearest',
+      inline: 'center',
+    });
+  });
+
+  it('prefers the clicked card element when document.activeElement is document.body', () => {
+    setupDomMocks(null, 'pointer');
+    const clickedCard = new MockHtmlElement(true, { 'data-card-media-id': 'movie-4' });
+
+    pushFocusSnapshot('[data-card-media-id="movie-4"]', clickedCard as unknown as HTMLElement);
+    expect(popFocusSnapshot()).toBe(true);
+
+    expect(clickedCard.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(clickedCard.scrollIntoView).not.toHaveBeenCalled();
   });
 });

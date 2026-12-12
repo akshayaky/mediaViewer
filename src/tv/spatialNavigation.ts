@@ -62,7 +62,16 @@ export function getFocusableElements(root?: ParentNode): HTMLElement[] {
   return Array.from(scope.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(isElementFocusable);
 }
 
-export function focusElementSafely(el: HTMLElement | null | undefined, scrollBehavior: ScrollBehavior = 'smooth'): boolean {
+export interface FocusElementOptions {
+  preventScroll?: boolean;
+  inline?: ScrollLogicalPosition;
+}
+
+export function focusElementSafely(
+  el: HTMLElement | null | undefined,
+  scrollBehavior: ScrollBehavior = 'smooth',
+  options?: FocusElementOptions
+): boolean {
   if (!el || !isElementFocusable(el)) return false;
 
   if (!el.closest('[data-focus-zone="sidebar"]') && !el.closest('[data-focus-zone="modal"], [role="dialog"][aria-modal="true"]')) {
@@ -84,27 +93,47 @@ export function focusElementSafely(el: HTMLElement | null | undefined, scrollBeh
     el.focus();
   }
 
-  try {
-    const insideRail = Boolean(el.closest('[data-focus-zone="rail"]'));
-    el.scrollIntoView({
-      behavior: scrollBehavior,
-      block: 'nearest',
-      inline: insideRail ? 'center' : 'nearest',
-    });
-  } catch {
-    // JSDOM or environments without smooth scrollIntoView support
+  if (!options?.preventScroll) {
+    try {
+      const insideRail = Boolean(el.closest('[data-focus-zone="rail"]'));
+      el.scrollIntoView({
+        behavior: scrollBehavior,
+        block: 'nearest',
+        inline: options?.inline ?? (insideRail ? 'center' : 'nearest'),
+      });
+    } catch {
+      // JSDOM or environments without smooth scrollIntoView support
+    }
   }
   return true;
 }
 
-export function pushFocusSnapshot(fallbackSelector?: string): void {
+function isDirectionalTvNavigationActive(): boolean {
+  if (typeof document === 'undefined') return false;
+  const root = document.documentElement;
+  if (root.getAttribute('data-tv-mode') !== 'true') return false;
+  const modality = root.getAttribute('data-tv-input');
+  return modality === 'dpad' || modality === 'gamepad';
+}
+
+export function pushFocusSnapshot(fallbackSelector?: string, preferredElement?: HTMLElement | null): void {
   if (typeof document === 'undefined') return;
-  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const cardId = active?.getAttribute('data-card-media-id') || active?.closest<HTMLElement>('[data-card-media-id]')?.getAttribute('data-card-media-id');
+  const rawActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const active =
+    rawActive && rawActive !== document.body && rawActive !== document.documentElement
+      ? rawActive
+      : null;
+  const targetElement =
+    active && (!preferredElement || preferredElement.contains(active))
+      ? active
+      : (preferredElement ?? active);
+  const cardId =
+    targetElement?.getAttribute('data-card-media-id') ||
+    targetElement?.closest<HTMLElement>('[data-card-media-id]')?.getAttribute('data-card-media-id');
   const computedFallback =
     fallbackSelector || (cardId ? `[data-card-media-id="${CSS.escape(cardId)}"]` : undefined);
   focusSnapshotStack.push({
-    element: active,
+    element: targetElement,
     fallbackSelector: computedFallback,
   });
 }
@@ -112,13 +141,16 @@ export function pushFocusSnapshot(fallbackSelector?: string): void {
 export function popFocusSnapshot(): boolean {
   const snapshot = focusSnapshotStack.pop();
   if (!snapshot) return false;
+  const restoreOptions: FocusElementOptions = isDirectionalTvNavigationActive()
+    ? { inline: 'nearest' }
+    : { preventScroll: true };
   const storedEl = snapshot.element;
-  if (storedEl && storedEl.isConnected && focusElementSafely(storedEl, 'auto')) {
+  if (storedEl && storedEl.isConnected && focusElementSafely(storedEl, 'auto', restoreOptions)) {
     return true;
   }
   if (snapshot.fallbackSelector && typeof document !== 'undefined') {
     const fallbackEl = document.querySelector<HTMLElement>(snapshot.fallbackSelector);
-    if (fallbackEl && focusElementSafely(fallbackEl, 'auto')) {
+    if (fallbackEl && focusElementSafely(fallbackEl, 'auto', restoreOptions)) {
       return true;
     }
   }

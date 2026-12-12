@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MediaCard } from '../components/MediaCard';
 import { AddMediaModal } from '../components/AddMediaModal';
 import { LocalFile, Media, MediaCardOrientation, MediaGridGroupField, MediaGridPreferences, MediaGridSortField, MediaHistory, MediaType, SelectMediaOptions } from '../types/media';
@@ -84,7 +84,7 @@ interface MediaGridViewProps {
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
 }
 
-export const MediaGridView: React.FC<MediaGridViewProps> = ({
+export const MediaGridView: React.FC<MediaGridViewProps> = React.memo(({
   typeFilter,
   title,
   subtitle,
@@ -431,41 +431,54 @@ useEffect(() => {
 
 
   // Filter by media type if specified
-  let items = typeFilter ? mediaList.filter(m => m.type === typeFilter) : mediaList;
-  const parsedTextFilter = parseMediaTextFilter(searchQuery);
+  const typeFilteredItems = useMemo(
+    () => (typeFilter ? mediaList.filter(m => m.type === typeFilter) : mediaList),
+    [mediaList, typeFilter]
+  );
+  const parsedTextFilter = useMemo(() => parseMediaTextFilter(searchQuery), [searchQuery]);
 
-  // Extract unique genres
-  const genresSet = new Set<string>();
-  items.forEach(m => m.genres?.forEach(g => genresSet.add(g)));
-  const availableGenres = ['All', ...Array.from(genresSet)];
+  const {
+    availableGenres,
+    availableLanguages,
+    availableYears,
+    availableRatings,
+    availablePublishers,
+    availableDevelopers,
+    availableRuntimes,
+  } = useMemo(() => {
+    const sortedUniqueValues = (values: string[]) =>
+      Array.from(new Set(values.filter(Boolean))).sort((a, b) =>
+        a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true })
+      );
 
-  // Extract unique languages
-  const languageSet = new Set<string>();
-  items.forEach(m => {
-    if (m.language) languageSet.add(m.language);
-  });
-  const availableLanguages = ['All', ...Array.from(languageSet)];
+    const genresSet = new Set<string>();
+    const languageSet = new Set<string>();
+    typeFilteredItems.forEach(m => {
+      m.genres?.forEach(g => genresSet.add(g));
+      if (m.language) languageSet.add(m.language);
+    });
 
-  const sortedUniqueValues = (values: string[]) =>
-    Array.from(new Set(values.filter(Boolean))).sort((a, b) =>
-      a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true })
-    );
-  const availableYears = sortedUniqueValues(items.flatMap(media =>
-    media.release_year === undefined ? [] : [String(media.release_year)]
-  ));
-  const availableRatings = sortedUniqueValues(items.flatMap(media => {
-    const score = scoreByMediaId[media.id];
-    return score === undefined ? [] : [String(score)];
-  }));
-  const availablePublishers = sortedUniqueValues(items.flatMap(media =>
-    media.publisher ? [media.publisher] : []
-  ));
-  const availableDevelopers = sortedUniqueValues(items.flatMap(media =>
-    media.developer ? [media.developer] : []
-  ));
-  const availableRuntimes = sortedUniqueValues(items.flatMap(media =>
-    media.runtime === undefined ? [] : [String(media.runtime)]
-  ));
+    return {
+      availableGenres: ['All', ...Array.from(genresSet)],
+      availableLanguages: ['All', ...Array.from(languageSet)],
+      availableYears: sortedUniqueValues(typeFilteredItems.flatMap(media =>
+        media.release_year === undefined ? [] : [String(media.release_year)]
+      )),
+      availableRatings: sortedUniqueValues(typeFilteredItems.flatMap(media => {
+        const score = scoreByMediaId[media.id];
+        return score === undefined ? [] : [String(score)];
+      })),
+      availablePublishers: sortedUniqueValues(typeFilteredItems.flatMap(media =>
+        media.publisher ? [media.publisher] : []
+      )),
+      availableDevelopers: sortedUniqueValues(typeFilteredItems.flatMap(media =>
+        media.developer ? [media.developer] : []
+      )),
+      availableRuntimes: sortedUniqueValues(typeFilteredItems.flatMap(media =>
+        media.runtime === undefined ? [] : [String(media.runtime)]
+      )),
+    };
+  }, [typeFilteredItems, scoreByMediaId]);
 
   // Active filter count
   const activeFilterCount = parsedTextFilter.filters.length +
@@ -495,108 +508,6 @@ useEffect(() => {
     };
   }, [parsedTextFilter.filters]);
 
-  // Apply recognized text operators before the remaining free-text query.
-  if (parsedTextFilter.filters.length) {
-    items = items.filter(media =>
-      matchesMediaTextFilter(
-        {
-          ...media,
-          status: stateByMediaId[media.id]?.current_status,
-          rating: scoreByMediaId[media.id],
-          score: scoreByMediaId[media.id],
-          last_watched: stateByMediaId[media.id]?.last_watched_played,
-          last_watched_played: stateByMediaId[media.id]?.last_watched_played,
-          local_files: localFilesByMediaId[media.id] || [],
-          remote_available: remoteAvailableIds.has(media.id)
-        },
-        parsedTextFilter.filters
-      )
-    );
-  }
-
-  const searchMatchById = new Map<string, MediaSearchMatch>();
-  if (parsedTextFilter.query) {
-    const matchedItems: Media[] = [];
-    for (const m of items) {
-      const match = classifyMediaSearchMatch(m, parsedTextFilter.query);
-      if (match) {
-        searchMatchById.set(m.id, match);
-        matchedItems.push(m);
-      }
-    }
-    items = matchedItems;
-  }
-
-  // Apply genre filter
-  if (selectedGenre !== 'All') {
-    items = items.filter(m => m.genres?.includes(selectedGenre));
-  }
-
-  // Apply status filter
-  if (statusFilter !== 'All') {
-    items = items.filter(m => {
-      return stateByMediaId[m.id]?.current_status === statusFilter;
-    });
-  }
-
-  // Apply language filter
-  if (languageFilter !== 'All') {
-    items = items.filter(m => m.language?.includes(languageFilter));
-  }
-
-  if (typeFilterValue !== 'All') {
-    items = items.filter(media => media.type === typeFilterValue);
-  }
-  if (yearFilter !== 'All') {
-    items = items.filter(media => String(media.release_year ?? '') === yearFilter);
-  }
-  if (ratingFilter !== 'All') {
-    items = items.filter(media => {
-      const score = scoreByMediaId[media.id];
-      return ratingFilter === 'unrated' ? score === undefined : String(score) === ratingFilter;
-    });
-  }
-  if (publisherFilter !== 'All') {
-    items = items.filter(media => media.publisher === publisherFilter);
-  }
-  if (developerFilter !== 'All') {
-    items = items.filter(media => media.developer === developerFilter);
-  }
-  if (runtimeFilter !== 'All') {
-    items = items.filter(media => String(media.runtime ?? '') === runtimeFilter);
-  }
-  if (watchFilter !== 'All') {
-    items = items.filter(media => {
-      const hasBeenWatched = parseDate(stateByMediaId[media.id]?.last_watched_played) !== null;
-      return watchFilter === 'watched' ? hasBeenWatched : !hasBeenWatched;
-    });
-  }
-  if (completionFilter !== 'All') {
-    items = items.filter(media => {
-      const hasCompleted = parseDate(stateByMediaId[media.id]?.most_recent_completion) !== null;
-      return completionFilter === 'completed' ? hasCompleted : !hasCompleted;
-    });
-  }
-
-  const getSortValue = (media: Media): string | number | null => {
-    const state = stateByMediaId[media.id];
-    switch (gridPreferences.sortBy) {
-      case 'title': return media.title || null;
-      case 'release_year': return media.release_year ?? null;
-      case 'created_at': return parseDate(media.created_at);
-      case 'last_watched': return parseDate(state?.last_watched_played);
-      case 'completion_date': return parseDate(state?.most_recent_completion);
-      case 'rating': return scoreByMediaId[media.id] ?? null;
-      case 'type': return media.type || null;
-      case 'genre': return media.genres?.[0] || null;
-      case 'language': return media.language || null;
-      case 'status': return state?.current_status || null;
-      case 'publisher': return media.publisher || null;
-      case 'developer': return media.developer || null;
-      case 'runtime': return media.runtime ?? null;
-    }
-  };
-
   const compareValues = (a: string | number | null, b: string | number | null): number => {
     if (a === null || a === '') return b === null || b === '' ? 0 : 1;
     if (b === null || b === '') return -1;
@@ -604,25 +515,151 @@ useEffect(() => {
     return String(a).localeCompare(String(b), undefined, { sensitivity: 'base', numeric: true });
   };
 
-  const compareMedia = (a: Media, b: Media): number => {
-    const aValue = getSortValue(a);
-    const bValue = getSortValue(b);
-    const comparison = compareValues(aValue, bValue);
-    if (aValue === null || aValue === '' || bValue === null || bValue === '') {
-      return comparison;
-    }
-    return (gridPreferences.sortDescending ? -1 : 1) * comparison
-      || a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
-  };
+  const { sortedItems, searchMatchById } = useMemo(() => {
+    let items = typeFilteredItems;
 
-  const sortedItems = [...items].sort((a, b) => {
-    if (parsedTextFilter.query) {
-      const scoreA = searchMatchById.get(a.id)?.score ?? Infinity;
-      const scoreB = searchMatchById.get(b.id)?.score ?? Infinity;
-      if (scoreA !== scoreB) return scoreA - scoreB;
+    // Apply recognized text operators before the remaining free-text query.
+    if (parsedTextFilter.filters.length) {
+      items = items.filter(media =>
+        matchesMediaTextFilter(
+          {
+            ...media,
+            status: stateByMediaId[media.id]?.current_status,
+            rating: scoreByMediaId[media.id],
+            score: scoreByMediaId[media.id],
+            last_watched: stateByMediaId[media.id]?.last_watched_played,
+            last_watched_played: stateByMediaId[media.id]?.last_watched_played,
+            local_files: localFilesByMediaId[media.id] || [],
+            remote_available: remoteAvailableIds.has(media.id)
+          },
+          parsedTextFilter.filters
+        )
+      );
     }
-    return compareMedia(a, b);
-  });
+
+    const matchById = new Map<string, MediaSearchMatch>();
+    if (parsedTextFilter.query) {
+      const matchedItems: Media[] = [];
+      for (const m of items) {
+        const match = classifyMediaSearchMatch(m, parsedTextFilter.query);
+        if (match) {
+          matchById.set(m.id, match);
+          matchedItems.push(m);
+        }
+      }
+      items = matchedItems;
+    }
+
+    // Apply genre filter
+    if (selectedGenre !== 'All') {
+      items = items.filter(m => m.genres?.includes(selectedGenre));
+    }
+
+    // Apply status filter
+    if (statusFilter !== 'All') {
+      items = items.filter(m => stateByMediaId[m.id]?.current_status === statusFilter);
+    }
+
+    // Apply language filter
+    if (languageFilter !== 'All') {
+      items = items.filter(m => m.language?.includes(languageFilter));
+    }
+
+    if (typeFilterValue !== 'All') {
+      items = items.filter(media => media.type === typeFilterValue);
+    }
+    if (yearFilter !== 'All') {
+      items = items.filter(media => String(media.release_year ?? '') === yearFilter);
+    }
+    if (ratingFilter !== 'All') {
+      items = items.filter(media => {
+        const score = scoreByMediaId[media.id];
+        return ratingFilter === 'unrated' ? score === undefined : String(score) === ratingFilter;
+      });
+    }
+    if (publisherFilter !== 'All') {
+      items = items.filter(media => media.publisher === publisherFilter);
+    }
+    if (developerFilter !== 'All') {
+      items = items.filter(media => media.developer === developerFilter);
+    }
+    if (runtimeFilter !== 'All') {
+      items = items.filter(media => String(media.runtime ?? '') === runtimeFilter);
+    }
+    if (watchFilter !== 'All') {
+      items = items.filter(media => {
+        const hasBeenWatched = parseDate(stateByMediaId[media.id]?.last_watched_played) !== null;
+        return watchFilter === 'watched' ? hasBeenWatched : !hasBeenWatched;
+      });
+    }
+    if (completionFilter !== 'All') {
+      items = items.filter(media => {
+        const hasCompleted = parseDate(stateByMediaId[media.id]?.most_recent_completion) !== null;
+        return completionFilter === 'completed' ? hasCompleted : !hasCompleted;
+      });
+    }
+
+    const getSortValue = (media: Media): string | number | null => {
+      const state = stateByMediaId[media.id];
+      switch (gridPreferences.sortBy) {
+        case 'title': return media.title || null;
+        case 'release_year': return media.release_year ?? null;
+        case 'created_at': return parseDate(media.created_at);
+        case 'last_watched': return parseDate(state?.last_watched_played);
+        case 'completion_date': return parseDate(state?.most_recent_completion);
+        case 'rating': return scoreByMediaId[media.id] ?? null;
+        case 'type': return media.type || null;
+        case 'genre': return media.genres?.[0] || null;
+        case 'language': return media.language || null;
+        case 'status': return state?.current_status || null;
+        case 'publisher': return media.publisher || null;
+        case 'developer': return media.developer || null;
+        case 'runtime': return media.runtime ?? null;
+      }
+    };
+
+    const compareMedia = (a: Media, b: Media): number => {
+      const aValue = getSortValue(a);
+      const bValue = getSortValue(b);
+      const comparison = compareValues(aValue, bValue);
+      if (aValue === null || aValue === '' || bValue === null || bValue === '') {
+        return comparison;
+      }
+      return (gridPreferences.sortDescending ? -1 : 1) * comparison
+        || a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
+    };
+
+    const sorted = [...items].sort((a, b) => {
+      if (parsedTextFilter.query) {
+        const scoreA = matchById.get(a.id)?.score ?? Infinity;
+        const scoreB = matchById.get(b.id)?.score ?? Infinity;
+        if (scoreA !== scoreB) return scoreA - scoreB;
+      }
+      return compareMedia(a, b);
+    });
+
+    return { sortedItems: sorted, searchMatchById: matchById };
+  }, [
+    typeFilteredItems,
+    parsedTextFilter,
+    selectedGenre,
+    statusFilter,
+    languageFilter,
+    typeFilterValue,
+    yearFilter,
+    ratingFilter,
+    publisherFilter,
+    developerFilter,
+    runtimeFilter,
+    watchFilter,
+    completionFilter,
+    stateByMediaId,
+    scoreByMediaId,
+    localFilesByMediaId,
+    remoteAvailableIds,
+    gridPreferences.sortBy,
+    gridPreferences.sortDescending,
+  ]);
   useEffect(() => {
     const grid = mediaGridRef.current;
     if (!grid) return;
@@ -671,7 +708,7 @@ useEffect(() => {
     }));
   };
 
-  const groupedItems = ((): MediaGridGroup[] => {
+  const groupedItems = useMemo((): MediaGridGroup[] => {
     const hasPublisherFilter = publisherFilter !== 'All' || parsedTextFilter.filters.some(f => f.kind === 'publisher');
 
     if (gridPreferences.groupBy === 'none') {
@@ -800,7 +837,33 @@ useEffect(() => {
       isPublisherHeader: gridPreferences.groupBy === 'publisher' && Boolean(group.value),
       items: group.items
     }));
-  })();
+  }, [
+    sortedItems,
+    searchMatchById,
+    parsedTextFilter.query,
+    parsedTextFilter.filters,
+    publisherFilter,
+    gridPreferences.groupBy,
+    gridPreferences.groupDescending,
+    stateByMediaId,
+    scoreByMediaId,
+    companyLogos,
+  ]);
+
+  const historyByMediaIdRef = useRef(historyByMediaId);
+  historyByMediaIdRef.current = historyByMediaId;
+  const landscapeImageByMediaIdRef = useRef(landscapeImageByMediaId);
+  landscapeImageByMediaIdRef.current = landscapeImageByMediaId;
+
+  const handleCardSelect = useCallback((clickedMedia: Media, rect?: DOMRect, opts?: SelectMediaOptions) => {
+    const history = historyByMediaIdRef.current[clickedMedia.id];
+    const lastStill = history ? getLastWatchedEpisodeArtwork(clickedMedia, history).still : undefined;
+    onSelectMedia(clickedMedia, rect, {
+      ...opts,
+      initialBackdrop: lastStill || landscapeImageByMediaIdRef.current[clickedMedia.id] || opts?.initialBackdrop,
+      initialHistory: history
+    });
+  }, [onSelectMedia]);
 
   const cardOrientation = typeFilter ? orientationByType[typeFilter] || 'portrait' : 'portrait';
   const useLandscapeCards = cardOrientation === 'landscape';
@@ -842,15 +905,7 @@ useEffect(() => {
                 score={scoreByMediaId[media.id]}
                 landscape={useLandscapeCards}
                 landscapeImage={landscapeImageByMediaId[media.id]}
-                onClick={(clickedMedia, rect, opts) => {
-                  const history = historyByMediaId[clickedMedia.id];
-                  const lastStill = history ? getLastWatchedEpisodeArtwork(clickedMedia, history).still : undefined;
-                  onSelectMedia(clickedMedia, rect, {
-                    ...opts,
-                    initialBackdrop: lastStill || landscapeImageByMediaId[clickedMedia.id] || opts?.initialBackdrop,
-                    initialHistory: history
-                  });
-                }}
+                onClick={handleCardSelect}
                 onPreviewStart={onPreviewStart}
                 onPreviewEnd={onPreviewEnd}
               />
@@ -882,15 +937,7 @@ useEffect(() => {
           landscape={useLandscapeCards}
           landscapeImage={landscapeImageByMediaId[media.id]}
           fileWarning={localFileWarning(localFilesByMediaId[media.id])}
-          onClick={(clickedMedia, rect, opts) => {
-            const history = historyByMediaId[clickedMedia.id];
-            const lastStill = history ? getLastWatchedEpisodeArtwork(clickedMedia, history).still : undefined;
-            onSelectMedia(clickedMedia, rect, {
-              ...opts,
-              initialBackdrop: lastStill || landscapeImageByMediaId[clickedMedia.id] || opts?.initialBackdrop,
-              initialHistory: history
-            });
-          }}
+          onClick={handleCardSelect}
           onPreviewStart={onPreviewStart}
           onPreviewEnd={onPreviewEnd}
         />
@@ -1495,9 +1542,10 @@ useEffect(() => {
     ) : (
       <div
         ref={mediaGridRef}
-        className="space-y-7 will-change-transform"
+        className="space-y-7"
         style={{
-          transform: `translateY(${pullOffset}px)`,
+          transform: pullOffset !== 0 ? `translateY(${pullOffset}px)` : undefined,
+          willChange: pullOffset !== 0 ? 'transform' : undefined,
           transition: pullOffset === 0 ? 'transform 300ms cubic-bezier(0.16, 1, 0.3, 1)' : 'none'
         }}
       >
@@ -1582,4 +1630,4 @@ useEffect(() => {
       )}
     </div>
   );
-};
+});

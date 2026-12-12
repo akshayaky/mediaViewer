@@ -231,15 +231,15 @@ export const MediaCard = React.memo<MediaCardProps>(({
       className={`group relative cursor-pointer flex flex-col bg-[#151720] ${landscape ? 'rounded-[10px]' : 'rounded-sm'} transition-transform duration-300 hover:-translate-y-1 focus-visible:outline-none tv:focus-visible:scale-[1.06] tv:focus-visible:z-20 touch-target`}
     >
       {/* Backlight Glow Effect */}
-      <div className="absolute -inset-4 opacity-0 group-hover:opacity-70 group-focus-visible:opacity-70 transition-opacity duration-500 blur-3xl pointer-events-none z-0">
-        {cardImageUrl && (
+      {(isHovered || isFocused) && cardImageUrl && (
+        <div className="mdv-card-glow absolute -inset-4 blur-3xl pointer-events-none z-0">
           <img
             src={cardImageUrl}
             alt=""
             className="w-full h-full object-cover saturate-200"
           />
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Main Card Content */}
       <div className={`relative flex flex-col bg-[#151720] ${landscape ? 'rounded-[10px]' : 'rounded-sm'} overflow-hidden border border-transparent group-hover:border-white/10 hover:shadow-xl hover:shadow-black/50 transition-[border-color,box-shadow] duration-300 z-10`}>

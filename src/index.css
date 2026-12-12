@@ -100,6 +100,19 @@ body.video-player-active [data-mobile-nav] {
   transition: none !important;
 }
 
+@keyframes mdv-glow-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 0.7;
+  }
+}
+
+.mdv-card-glow {
+  animation: mdv-glow-in 500ms ease-out forwards;
+}
+
 .scrollbar-hide::-webkit-scrollbar {
   display: none;
 }

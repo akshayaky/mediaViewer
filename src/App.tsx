@@ -4,6 +4,7 @@ import { HomeView } from './views/HomeView';
 import { MediaGridView } from './views/MediaGridView';
 import { MediaDetailView } from './views/MediaDetailView';
 import { HistoryView } from './views/HistoryView';
+import { AnalyticsView } from './views/AnalyticsView';
 import { SettingsView } from './views/SettingsView';
 import { UnmatchedInboxView } from './views/UnmatchedInboxView';
 import { FullScreenSearchView } from './views/FullScreenSearchView';
@@ -136,8 +137,8 @@ export function App() {
     setHomeAccentColor(color);
   }, []);
 
-  const pageAccentColor = isClosingRef.current && activeTab === 'home'
-    ? homeAccentColor
+  const pageAccentColor = isClosingRef.current
+    ? (activeTab === 'home' ? homeAccentColor : undefined)
     : selectedMedia
       ? selectedAccentColor || selectedMedia.accent_color
       : activeTab === 'home'
@@ -459,7 +460,7 @@ export function App() {
 
     if (!selectedMediaRef.current) {
       const cardId = options?.cardElement?.getAttribute('data-card-media-id') || media.id;
-      pushFocusSnapshot(`[data-card-media-id="${CSS.escape(cardId)}"]`);
+      pushFocusSnapshot(`[data-card-media-id="${CSS.escape(cardId)}"]`, options?.cardElement);
     }
 
     setSelectedMedia(media);
@@ -752,8 +753,13 @@ export function App() {
 
     if (isClosingRef.current) return;
 
-    // Smoothly transition accent color back to home hero accent color using same logic as hero changes
+    // Smoothly transition accent color back to home hero accent color in sync with the 320ms close transition
     if (activeTab === 'home' && selectedMedia) {
+      const currentDetailAccent = selectedAccentColor || selectedMedia.accent_color;
+      if (currentDetailAccent) {
+        setHomeAccentColor(currentDetailAccent);
+        homeAccentColorRef.current = currentDetailAccent;
+      }
       const targetHeroColor = homeHeroAccentColorRef.current || homeAccentColorRef.current || '#E27D12';
       if (accentAnimationCancelRef.current) {
         accentAnimationCancelRef.current();
@@ -762,7 +768,7 @@ export function App() {
       accentAnimationCancelRef.current = animateAccentTransition(targetHeroColor, (color) => {
         setHomeAccentColor(color);
         homeAccentColorRef.current = color;
-      });
+      }, 320);
     }
 
     const container = detailContainerRef.current;
@@ -1165,7 +1171,7 @@ export function App() {
     }
     if (action === 'prev-section' || action === 'next-section') {
       if (selectedMedia || isUniversalSearchOpen || contextualSearch.open || getActiveModalRoot()) return;
-      const tabs: NavTab[] = ['home', 'movies', 'tv', 'games', 'search', 'history', 'inbox', 'settings'];
+      const tabs: NavTab[] = ['home', 'movies', 'tv', 'games', 'search', 'analytics', 'history', 'inbox', 'settings'];
       const idx = tabs.indexOf(activeTab);
       const nextIdx = action === 'next-section'
         ? (idx + 1) % tabs.length
@@ -1204,6 +1210,10 @@ export function App() {
         target =
           document.querySelector<HTMLElement>('[data-focus-zone="search"] input:not([disabled])') ||
           document.querySelector<HTMLElement>('[data-focus-zone="search"] [data-card-media-id]');
+      } else if (tab === 'analytics') {
+        target =
+          document.querySelector<HTMLElement>('[data-focus-zone="analytics"] [data-tv-focusable="true"]') ||
+          document.querySelector<HTMLElement>('[data-focus-zone="analytics"] button:not([disabled])');
       } else if (tab === 'history') {
         target =
           document.querySelector<HTMLElement>('[data-focus-zone="history"] [data-tv-focusable="true"]') ||
@@ -1342,6 +1352,8 @@ export function App() {
         return renderGridView();
       case 'search':
         return renderSearchView();
+      case 'analytics':
+        return <AnalyticsView onSelectMedia={handleSelectMedia} isCollapsed={isCollapsed} />;
       case 'history':
         return <HistoryView onSelectMedia={handleSelectMedia} isCollapsed={isCollapsed} />;
       case 'inbox':
@@ -1460,6 +1472,7 @@ export function App() {
         isCollapsed={isCollapsed}
         setIsCollapsed={setIsCollapsed}
         accentColor={pageAccentColor}
+        disableAccentCssTransition={activeTab === 'home'}
         onOpenUniversalSearch={() => {
           if (isAndroid || isTvMode || isMobileViewport) {
             handleSelectTab('search');
@@ -1489,11 +1502,11 @@ export function App() {
           <div
             ref={gridScrollRef}
             aria-hidden={hasUnderlyingGrid || undefined}
+            inert={hasUnderlyingGrid || undefined}
             className="absolute inset-0 z-0 overflow-y-auto"
             style={{
               scrollbarGutter: 'stable',
               pointerEvents: isDetailTransitioning || hasUnderlyingGrid ? 'none' : undefined,
-              visibility: hasUnderlyingGrid && !isDetailTransitioning ? 'hidden' : undefined
             }}
           >
             {hasUnderlyingGrid ? renderGridView() : renderActiveView()}
@@ -1502,11 +1515,11 @@ export function App() {
           <div
             ref={homeScrollRef}
             aria-hidden={hasUnderlyingHome || undefined}
+            inert={hasUnderlyingHome || undefined}
             className="absolute inset-0 z-0 overflow-y-auto"
             style={{
               scrollbarGutter: 'stable',
               pointerEvents: isDetailTransitioning || hasUnderlyingHome ? 'none' : undefined,
-              visibility: hasUnderlyingHome && !isDetailTransitioning ? 'hidden' : undefined
             }}
           >
             {renderHomeView()}
@@ -1515,11 +1528,11 @@ export function App() {
           <div
             ref={searchScrollRef}
             aria-hidden={hasUnderlyingSearch || undefined}
+            inert={hasUnderlyingSearch || undefined}
             className="absolute inset-0 z-0 overflow-y-auto"
             style={{
               scrollbarGutter: 'stable',
               pointerEvents: isDetailTransitioning || hasUnderlyingSearch ? 'none' : undefined,
-              visibility: hasUnderlyingSearch && !isDetailTransitioning ? 'hidden' : undefined
             }}
           >
             {renderSearchView()}

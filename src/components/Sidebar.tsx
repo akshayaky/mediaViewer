@@ -11,14 +11,15 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Search
+  Search,
+  BarChart3
 } from 'lucide-react';
 import { dbService } from '../services/DatabaseService';
 import { getSidebarAccentColors } from '../helper/mediaDetailTheme';
 import { useIsVirtualKeyboardOpen, useMobileBackHandler } from '../helper/mobileBackStack';
 import { useTvMode } from '../tv/TvModeContext';
 
-export type NavTab = 'home' | 'movies' | 'tv' | 'games' | 'search' | 'history' | 'inbox' | 'settings';
+export type NavTab = 'home' | 'movies' | 'tv' | 'games' | 'search' | 'analytics' | 'history' | 'inbox' | 'settings';
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -26,6 +27,7 @@ interface SidebarProps {
   isCollapsed: boolean;
   setIsCollapsed: (collapsed: boolean) => void;
   accentColor?: string;
+  disableAccentCssTransition?: boolean;
   onOpenUniversalSearch: () => void;
   onMobileDrawerOpenChange?: (isOpen: boolean) => void;
 }
@@ -36,6 +38,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isCollapsed,
   setIsCollapsed,
   accentColor,
+  disableAccentCssTransition = false,
   onOpenUniversalSearch,
   onMobileDrawerOpenChange,
 }) => {
@@ -80,6 +83,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   const secondaryNavItems: Array<{ id: NavTab; label: string; shortLabel: string; icon: React.ElementType; badge?: number }> = [
+    { id: 'analytics', label: 'Analytics', shortLabel: 'Stats', icon: BarChart3 },
     { id: 'history', label: 'History', shortLabel: 'History', icon: History },
     { id: 'inbox', label: 'Unmatched Inbox', shortLabel: 'Inbox', icon: Inbox, badge: unmatchedCount },
     { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings }
@@ -98,7 +102,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const isSecondaryActive = secondaryNavItems.some(item => item.id === activeTab);
 
-  const sidebarSurfaceStyle: React.CSSProperties | undefined = accentColors
+  const sidebarSurfaceStyle: React.CSSProperties = accentColors
     ? {
         backgroundColor: accentColors.background.startsWith('#')
           ? `${accentColors.background.slice(0, 7)}cc`
@@ -106,7 +110,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
         backdropFilter: 'blur(40px) saturate(180%)',
         WebkitBackdropFilter: 'blur(40px) saturate(180%)',
       }
-    : undefined;
+    : {
+        backgroundColor: 'rgba(17, 19, 25, 0.8)',
+        backdropFilter: 'blur(24px) saturate(180%)',
+        WebkitBackdropFilter: 'blur(24px) saturate(180%)',
+      };
+
+  const colorTransitionClass = disableAccentCssTransition
+    ? ''
+    : 'transition-colors duration-300 ease-[cubic-bezier(0.2,0,0,1)]';
 
   const mobileGlassStyle: React.CSSProperties = accentColors
     ? {
@@ -128,6 +140,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <aside
         data-media-sidebar
         data-focus-zone="sidebar"
+        data-accent-js-driven={disableAccentCssTransition ? 'true' : undefined}
         onFocusCapture={() => {
           if (isTvMode) setIsTvSidebarFocused(true);
         }}
@@ -139,7 +152,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         className={`${isTvMode ? 'flex' : 'hidden sidebar:flex'} fixed inset-y-0 left-0 flex-col justify-between select-none z-40 transition-[width] duration-500
           ease-[cubic-bezier(0.16,1,0.3,1)] ${
           effectiveCollapsed ? 'w-20' : 'w-64'
-        } ${accentColors ? '' : 'bg-[#111319]/80 backdrop-blur-xl'} ${
+        } ${
           // Hide sidebar when in detail view unless hovered
           'mdv-sidebar-detail-hidden'
         }`}
@@ -151,19 +164,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
            onClick={() => setIsCollapsed(!isCollapsed)}
            data-tauri-drag-region="false"
            className={`absolute -right-3 top-[52px] w-6 h-6 border border-white/10 rounded-full flex items-center
- justify-center cursor-pointer transition-all duration-200 z-50 shadow-xl hover:scale-110 active:scale-95 ${
+ justify-center cursor-pointer transition-[transform,background-color,color] duration-300 z-50 shadow-xl hover:scale-110 active:scale-95 ${
              accentColors
                ? 'hover:brightness-125'
-               : 'bg-[#111319]/80 backdrop-blur-xl text-white/60 hover:text-white'
+               : 'hover:text-white'
            }`}
-           style={
-             accentColors
-               ? {
-                   ...sidebarSurfaceStyle,
-                   color: accentColors.inactiveForeground,
-                 }
-               : undefined
-           }
+           style={{
+             ...sidebarSurfaceStyle,
+             color: accentColors ? accentColors.inactiveForeground : 'rgba(255, 255, 255, 0.6)',
+           }}
            title={isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
          >
            {isCollapsed ? (
@@ -189,14 +198,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
              {!effectiveCollapsed && (
                <div className="animate-in fade-in slide-in-from-left-2 duration-500 fill-mode-forwards">
                  <h1
-                   className="font-semibold text-lg text-white tracking-tight leading-tight whitespace-nowrap"
-                   style={accentColors ? { color: accentColors.inactiveForeground } : undefined}
+                   className={`font-semibold text-lg tracking-tight leading-tight whitespace-nowrap ${colorTransitionClass}`}
+                   style={{ color: accentColors ? accentColors.inactiveForeground : '#ffffff' }}
                  >
                    My Media
                  </h1>
                  <p
-                   className="text-[10px] text-white/40 font-bold tracking-[0.15em] uppercase"
-                   style={accentColors ? { color: accentColors.inactiveForeground, opacity: 0.65 } : undefined}
+                   className={`text-[10px] font-bold tracking-[0.15em] uppercase ${colorTransitionClass}`}
+                   style={{
+                     color: accentColors ? accentColors.inactiveForeground : 'rgba(255, 255, 255, 0.4)',
+                     opacity: accentColors ? 0.65 : 1,
+                   }}
                  >
                    Library
                  </p>
@@ -234,7 +246,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     backgroundColor: accentColors ? accentColors.activeBackground : 'rgba(255, 255, 255, 0.08)',
                   } : {
                     backgroundColor: 'transparent',
-                    color: accentColors?.inactiveForeground,
+                    color: accentColors?.inactiveForeground ?? 'rgba(255, 255, 255, 0.7)',
                   }}
                 >
                   {/* Icon & Label Container */}
@@ -253,8 +265,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     {/* Collapsed Badge (Overlays the top-right of the icon) */}
                     {effectiveCollapsed && hasBadge && item.badge != undefined && (
                       <span 
-                        className={`absolute -top-1.5 -right-1.5 z-10 text-white text-[9px] font-bold h-4 min-w-4 px-1 flex items-center justify-center rounded-full shadow-sm ring-1 ring-white/20 ${accentColors ? '' : 'bg-[#E27D12]'}`}
-                        style={accentColors ? { backgroundColor: accentColors.activeBackground } : undefined}
+                        className={`absolute -top-1.5 -right-1.5 z-10 text-white text-[9px] font-bold h-4 min-w-4 px-1 flex items-center justify-center rounded-full shadow-sm ring-1 ring-white/20 ${colorTransitionClass}`}
+                        style={{ backgroundColor: accentColors ? accentColors.activeBackground : '#E27D12' }}
                       >
                         {item.badge > 99 ? '99+' : item.badge}
                       </span>
@@ -265,8 +277,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                   {/* Expanded Badge (Right-aligned layout) */}
                   {!effectiveCollapsed && item.badge != undefined && hasBadge &&  (
-                    <span className={`text-white text-[10px] font-bold px-2 py-0.5 rounded-full shadow-sm ring-1 ring-white/20 ${accentColors ? '' : 'bg-[#E27D12]'}`}
-                          style={accentColors ? { backgroundColor: accentColors.activeBackground } : undefined}>
+                    <span className={`text-white text-[10px] font-bold px-2 py-0.5 rounded-full shadow-sm ring-1 ring-white/20 ${colorTransitionClass}`}
+                          style={{ backgroundColor: accentColors ? accentColors.activeBackground : '#E27D12' }}>
                       {item.badge > 99 ? '99+' : item.badge}
                     </span>
                   )}
@@ -279,8 +291,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
          {/* Footer System Status */}
          <div className={`p-4 border-t border-white/5 text-xs flex items-center transition-all duration-300 ${effectiveCollapsed ? 'justify-center' : 'justify-between'}`}>
            <div
-             className="flex items-center space-x-2 text-white/40"
-             style={accentColors ? { color: accentColors.inactiveForeground, opacity: 0.65 } : undefined}
+             className={`flex items-center space-x-2 ${colorTransitionClass}`}
+             style={{
+               color: accentColors ? accentColors.inactiveForeground : 'rgba(255, 255, 255, 0.4)',
+               opacity: accentColors ? 0.65 : 1,
+             }}
            >
              <span className="relative flex h-2 w-2">
                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
@@ -290,8 +305,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
            </div>
            {!effectiveCollapsed && (
              <span
-               className="font-mono text-[10px] text-white/30 tracking-tighter"
-               style={accentColors ? { color: accentColors.inactiveForeground, opacity: 0.5 } : undefined}
+               className={`font-mono text-[10px] tracking-tighter ${colorTransitionClass}`}
+               style={{
+                 color: accentColors ? accentColors.inactiveForeground : 'rgba(255, 255, 255, 0.3)',
+                 opacity: accentColors ? 0.5 : 1,
+               }}
              >
                v1.0.0
              </span>
@@ -316,7 +334,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             {/* Main Expanding Glass Pill */}
             <div
-              className="pointer-events-auto flex-1 min-w-0 rounded-[26px] border border-white/15 shadow-2xl shadow-black/50 overflow-hidden"
+              className={`pointer-events-auto flex-1 min-w-0 rounded-[26px] border border-white/15 shadow-2xl shadow-black/50 overflow-hidden ${colorTransitionClass}`}
               style={mobileGlassStyle}
             >
               {/* Expandable Secondary Row (History, Inbox, Settings) */}
@@ -326,7 +344,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 }`}
               >
                 <div className="overflow-hidden">
-                  <div className="grid grid-cols-3 gap-1 p-1.5 pb-1 border-b border-white/10">
+                  <div className="grid grid-cols-4 gap-1 p-1.5 pb-1 border-b border-white/10">
                     {secondaryNavItems.map(item => {
                       const Icon = item.icon;
                       const isActive = activeTab === item.id;
@@ -384,7 +402,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       key={item.id}
                       type="button"
                       onClick={() => handleMobileTabSelect(item.id)}
-                      className={`flex flex-col items-center justify-center flex-1 min-w-0 min-h-[44px] py-1 px-0.5 rounded-[20px] transition-all cursor-pointer ${
+                      className={`flex flex-col items-center justify-center flex-1 min-w-0 min-h-[44px] py-1 px-0.5 rounded-[20px] transition-[background-color,color] duration-300 cursor-pointer ${
                         isActive ? 'text-white font-semibold' : 'text-gray-300 hover:text-white'
                       }`}
                       style={
@@ -453,7 +471,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               aria-label="Search library"
               title="Search library"
               aria-current={activeTab === 'search' ? 'page' : undefined}
-              className={`pointer-events-auto flex items-center justify-center w-[52px] h-[52px] shrink-0 rounded-full border border-white/15 shadow-2xl shadow-black/50 transition-all active:scale-95 cursor-pointer ${
+              className={`pointer-events-auto flex items-center justify-center w-[52px] h-[52px] shrink-0 rounded-full border border-white/15 shadow-2xl shadow-black/50 transition-[background-color,color,transform] duration-300 active:scale-95 cursor-pointer ${
                 activeTab === 'search' ? 'text-white ring-1 ring-white/25' : 'text-gray-200 hover:text-white'
               }`}
               style={
