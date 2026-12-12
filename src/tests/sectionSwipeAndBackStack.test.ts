@@ -104,4 +104,61 @@ describe('mobileBackStack LIFO ordering', () => {
     unsubConfirm();
     unsubFilters();
   });
+
+  it('restores history sentinel when a new handler registers before async history.back() popstate fires', () => {
+    const originalWindow = (globalThis as { window?: unknown }).window;
+    const historyEntries: Array<{ isSheetOpen?: boolean } | null> = [null];
+    let historyIndex = 0;
+
+    const mockWindow = {
+      history: {
+        get state() {
+          return historyEntries[historyIndex];
+        },
+        pushState(state: { isSheetOpen?: boolean } | null) {
+          historyEntries.splice(historyIndex + 1, historyEntries.length, state);
+          historyIndex = historyEntries.length - 1;
+        },
+        back() {
+          if (historyIndex > 0) {
+            historyIndex -= 1;
+          }
+        },
+      },
+    };
+
+    (globalThis as { window?: unknown }).window = mockWindow;
+    try {
+      const unsubDrilldown = registerMobileBackHandler(() => true);
+      expect(mockWindow.history.state?.isSheetOpen).toBe(true);
+
+      // Simulate Analytics drilldown closing and MediaDetailView opening in the same commit
+      // before the async popstate from history.back() has fired.
+      unsubDrilldown();
+      let detailClosed = false;
+      const unsubDetail = registerMobileBackHandler(() => {
+        detailClosed = true;
+        return true;
+      });
+
+      // Async popstate from unsubDrilldown's history.back() arrives
+      expect(dispatchMobileBack()).toBe(true);
+      expect(detailClosed).toBe(false);
+      // Sentinel must have been re-pushed so the user's actual back press still works
+      expect(mockWindow.history.state?.isSheetOpen).toBe(true);
+
+      // User presses hardware/browser back button
+      mockWindow.history.back();
+      expect(dispatchMobileBack()).toBe(true);
+      expect(detailClosed).toBe(true);
+
+      unsubDetail();
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = originalWindow;
+      }
+    }
+  });
 });

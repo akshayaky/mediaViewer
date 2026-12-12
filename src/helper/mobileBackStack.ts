@@ -41,7 +41,8 @@ export function registerMobileBackHandler(handler: MobileBackHandler): () => voi
       mobileBackStack.length === 0 &&
       !isHandlingPopstate &&
       hasBrowserHistory() &&
-      window.history.state?.isSheetOpen
+      window.history.state?.isSheetOpen &&
+      suppressNextPopstateCount === 0
     ) {
       suppressNextPopstateCount += 1;
       window.history.back();
@@ -76,6 +77,9 @@ export function clearMobileBackStackForTests(): void {
 export function dispatchMobileBack(): boolean {
   if (suppressNextPopstateCount > 0) {
     suppressNextPopstateCount -= 1;
+    if (mobileBackStack.length > 0) {
+      pushSheetSentinelIfNeeded();
+    }
     return true;
   }
 

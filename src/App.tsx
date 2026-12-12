@@ -109,6 +109,7 @@ export function App() {
   const gridScrollRef = useRef<HTMLDivElement>(null);
   const homeScrollRef = useRef<HTMLDivElement>(null);
   const searchScrollRef = useRef<HTMLDivElement>(null);
+  const analyticsScrollRef = useRef<HTMLDivElement>(null);
   const homeScrollTop = useRef(0);
   const cardOriginRef = useRef<CardContainerOrigin | null>(null);
   const hiddenCardElRef = useRef<HTMLElement | null>(null);
@@ -779,7 +780,7 @@ export function App() {
     const main = mainViewRef.current;
     const itemLayer = itemLayerRef.current;
     const appScreenLayer = appScreenLayerRef.current;
-    const isEligibleTab = ['home', 'movies', 'tv', 'games', 'search'].includes(activeTab);
+    const isEligibleTab = ['home', 'movies', 'tv', 'games', 'search', 'analytics'].includes(activeTab);
 
     if (container && origin && main && isEligibleTab && typeof container.animate === 'function') {
       const mainRect = main.getBoundingClientRect();
@@ -1356,7 +1357,7 @@ export function App() {
       case 'search':
         return renderSearchView();
       case 'analytics':
-        return <AnalyticsView onSelectMedia={handleSelectMedia} isCollapsed={isCollapsed} />;
+        return renderAnalyticsView();
       case 'history':
         return <HistoryView onSelectMedia={handleSelectMedia} isCollapsed={isCollapsed} />;
       case 'inbox':
@@ -1442,11 +1443,16 @@ export function App() {
     />
   );
 
+  const renderAnalyticsView = () => (
+    <AnalyticsView onSelectMedia={handleSelectMedia} isCollapsed={isCollapsed} />
+  );
+
   const hasUnderlyingGrid = Boolean(
     selectedMedia && ['movies', 'tv', 'games'].includes(activeTab)
   );
   const hasUnderlyingHome = Boolean(selectedMedia && activeTab === 'home');
   const hasUnderlyingSearch = Boolean(selectedMedia && activeTab === 'search');
+  const hasUnderlyingAnalytics = Boolean(selectedMedia && activeTab === 'analytics');
   const isGridTab = ['movies', 'tv', 'games'].includes(activeTab);
 
   const swipeLabelMap: Record<string, string> = {
@@ -1493,7 +1499,7 @@ export function App() {
         className={`relative isolate flex-1 ${
           activeTab === 'home' ? 'transition-none' : 'transition-colors duration-350'
         } ${
-          isGridTab || activeTab === 'home' || activeTab === 'search' ? 'overflow-hidden' : 'overflow-y-auto'
+          isGridTab || activeTab === 'home' || activeTab === 'search' || activeTab === 'analytics' ? 'overflow-hidden' : 'overflow-y-auto'
         }`}
         style={{
           backgroundColor: activeTab === 'home'
@@ -1540,6 +1546,19 @@ export function App() {
           >
             {renderSearchView()}
           </div>
+        ) : activeTab === 'analytics' ? (
+          <div
+            ref={analyticsScrollRef}
+            aria-hidden={hasUnderlyingAnalytics || undefined}
+            inert={hasUnderlyingAnalytics || undefined}
+            className="absolute inset-0 z-0 overflow-y-auto"
+            style={{
+              scrollbarGutter: 'stable',
+              pointerEvents: isDetailTransitioning || hasUnderlyingAnalytics ? 'none' : undefined,
+            }}
+          >
+            {renderAnalyticsView()}
+          </div>
         ) : (
           <div className="relative z-0">{renderActiveView()}</div>
         )}
@@ -1554,7 +1573,7 @@ export function App() {
             {swipeLabelMap[swipeIndicator.targetTab]}
           </div>
         )}
-        {(hasUnderlyingGrid || hasUnderlyingHome || hasUnderlyingSearch) && (
+        {(hasUnderlyingGrid || hasUnderlyingHome || hasUnderlyingSearch || hasUnderlyingAnalytics) && (
           <div
             ref={detailContainerRef}
             className="absolute inset-0 z-10 overflow-hidden"
