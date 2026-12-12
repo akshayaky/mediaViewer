@@ -914,32 +914,20 @@ export function expandSkeletonsToOutlines(
       : expandedGroups;
 
   if (styleDNA.logoFlags.isOutlineOnly) {
-    // When outline-only, inset the unioned outer shells cleanly after boolean union
-    // so junctions stay hollow rather than colliding per-stroke inner holes.
-    const inset = Math.max(4, Math.min(24, styleDNA.baseWeight * 0.24));
+    // Offset every boundary towards ink. Winding puts ink to the right,
+    // so outer edges shrink while the edges around counters expand.
+    const inset = Math.max(2, Math.min(36, styleDNA.baseWeight * 0.24));
     const outlined: Point[][] = [];
-    for (const poly of unioned) {
+    for (const poly of normalizeContourWinding([...unioned, ...holes])) {
       const area = signedPolygonArea(poly);
-      const isHole = area > 0;
-      if (isHole) {
-        outlined.push(poly);
-        continue;
-      }
       outlined.push(poly);
-      // Only inset outer shells if there are no pre-existing counter holes inside it,
-      // or offset inner stroke edge when shell is thick enough
-      const hasInnerCounter = holes.some((h) => {
-        const probe = findInteriorPoint(h);
-        return pointInPolygon(probe, poly);
-      });
-      if (!hasInnerCounter && Math.abs(area) > inset * inset * 12) {
-        const innerRing = insetPolygon(normalizeSingleWinding(poly, true), inset);
-        if (innerRing.length >= 3 && Math.abs(signedPolygonArea(innerRing)) > 36) {
-          outlined.push(normalizeSingleWinding(innerRing, false));
-        }
+      const offset = insetPolygon(poly, Math.min(inset, Math.sqrt(Math.abs(area)) / 5));
+      const offsetArea = signedPolygonArea(offset);
+      if (area * offsetArea > 0 && offsetArea > area && Math.abs(offsetArea) > 16) {
+        outlined.push(offset.reverse());
       }
     }
-    return normalizeContourWinding([...outlined, ...holes]);
+    return normalizeContourWinding(outlined);
   }
 
   const combined = [...unioned, ...holes];

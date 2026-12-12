@@ -482,6 +482,11 @@ export function completeAlphabet(
       ? (primary.medianStrokeWidthPx * estimatedMetrics.capHeight) / primary.capHeightPx
       : dna.baseWeight;
     dna.baseWeight = Math.max(12, Math.min(estimatedMetrics.capHeight * 0.42, median(measured, fallback)));
+    // A scanline measures one painted edge. Reconstruct the full stem before
+    // the outline expander hollows it out, otherwise both edges become hairlines.
+    if (dna.logoFlags.isOutlineOnly) {
+      dna.baseWeight = Math.min(estimatedMetrics.capHeight * 0.32, dna.baseWeight * 4);
+    }
 
     // Keep clean logo fills crisp instead of amplifying 64x64 skeleton rasterization quantization
     dna.organicMetrics.strokeWobble = 0;

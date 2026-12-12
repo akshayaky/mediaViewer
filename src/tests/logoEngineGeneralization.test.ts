@@ -488,7 +488,7 @@ describe("Logo-to-font generalizable reconstruction & paired controls", () => {
       locale: "en",
       requestedCharacters: "ABC",
     });
-    expect(LOGO_ENGINE_VERSION).toBe("0.5.0");
+    expect(LOGO_ENGINE_VERSION).toBe("0.6.0");
     expect(key.startsWith(`${LOGO_ENGINE_VERSION}::`)).toBe(true);
   });
 });

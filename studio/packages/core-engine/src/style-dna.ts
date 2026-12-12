@@ -902,7 +902,9 @@ function isBoxContained(
 }
 
 function estimateLogoFlags(glyphs: readonly DualGlyph[]): LogoFlags {
-  const nonHoleChars = new Set(["I", "L", "T", "F", "E", "H", "Z", "C", "G", "K", "M", "N", "S", "U", "V", "W", "X", "Y"]);
+  // A filled O has a counter at depth 1. An outlined O has an additional
+  // island around that counter at depth 2, with the counter itself at depth 3.
+  const normallyOpen = /^[CEFGHIJKLMNSTUVWXYZcfhijklmnrstuvwxyz127]$/;
   const multiPartChars = new Set(["i", "j", "!", "?", ";", ":", "="]);
 
   let outlineEvidence = 0;
@@ -924,22 +926,31 @@ function estimateLogoFlags(glyphs: readonly DualGlyph[]): LogoFlags {
 
     const boxes = glyph.contours.map(contourBBox);
     const outerIndices: number[] = [];
-    let hasNestedContour = false;
+    let outline = false;
     for (let i = 0; i < boxes.length; i++) {
-      let contained = false;
+      let depth = 0;
       for (let j = 0; j < boxes.length; j++) {
-        if (i !== j && isBoxContained(boxes[i], boxes[j])) {
-          contained = true;
-          hasNestedContour = true;
-          break;
+        if (i === j || !isBoxContained(boxes[i], boxes[j])) continue;
+        const point = glyph.contours[i][0];
+        const ring = glyph.contours[j];
+        let inside = false;
+        for (let k = 0, prev = ring.length - 1; k < ring.length; prev = k++) {
+          const a = ring[prev], b = ring[k];
+          if ((a.y > point.y) !== (b.y > point.y) &&
+              point.x < a.x + (point.y - a.y) * (b.x - a.x) / (b.y - a.y)) inside = !inside;
         }
+        if (inside) depth++;
       }
-      if (!contained) outerIndices.push(i);
+      if (depth === 0) outerIndices.push(i);
+      // Ignore pinholes in distressed ink. Two sibling counters (B, 8) do
+      // not count as two levels of containment.
+      const size = boxes[i];
+      if (depth >= (normallyOpen.test(glyph.char) ? 1 : 2) &&
+          size.maxX - size.minX > glyph.bbox.width * 0.1 &&
+          size.maxY - size.minY > glyph.bbox.height * 0.1) outline = true;
     }
 
-    if (nonHoleChars.has(glyph.char) && hasNestedContour) {
-      outlineEvidence++;
-    }
+    if (outline) outlineEvidence++;
 
     // Stencil glyphs have >= 2 disjoint outer contour islands (not nested counter holes)
     if (!multiPartChars.has(glyph.char) && outerIndices.length >= 2) {

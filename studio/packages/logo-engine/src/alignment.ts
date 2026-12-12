@@ -1,5 +1,6 @@
 import type { LogoRejectionReason } from "@pfs/schema";
 import { median } from "./metrics.js";
+import { measureLetter, ownsInk } from "./letterIdentity.js";
 import type { MaskCandidate, RawComponent } from "./types.js";
 
 export interface RowCluster {
@@ -21,6 +22,7 @@ export interface AlignedRegion {
   assignedChar: string;
   status: "accepted" | "rejected" | "uncertain" | "ignored";
   confidence: number;
+  identityScore?: number;
   rejectionReason?: LogoRejectionReason;
   /** Component IDs merged into this region, or split sub-box info */
   sourceComponentIds: string[];
@@ -783,9 +785,17 @@ function caseFit(regions: AlignedRegion[], variant: TitleVariant, mask: MaskCand
   let error = 0;
   let latinCount = 0;
   for (const row of rows.values()) {
+    // A high x-height can leave only a short section of ascender visible.
+    // Estimate it from baseline-sharing letters before sampling that band.
+    const tall = row.filter(r => /^[A-Zbdhkl]$/.test(r.assignedChar));
+    const short = row.filter(r => /^[acemnorsuvwxz]$/.test(r.assignedChar));
+    const ratio = tall.length && short.length
+      ? median(short.map(r => r.height), 0) / median(tall.map(r => r.height), 1)
+      : 0.72;
+    const xHeight = ratio >= 0.52 && ratio <= 0.87 ? ratio : 0.72;
     const letters = row.map((r) => {
       const ch = r.assignedChar;
-      const top = /[acemnorsuvwxzgpqy]/.test(ch) ? 0.72 : 1;
+      const top = /[acemnorsuvwxzgpqy]/.test(ch) ? xHeight : 1;
       const bottom = /[gjpqy]/.test(ch) ? -0.24 : 0;
       return { r, top, bottom };
     });
@@ -806,11 +816,12 @@ function caseFit(regions: AlignedRegion[], variant: TitleVariant, mask: MaskCand
       // spread ink across the upper band even at the same total height.
       if (/^[bdhk]$/i.test(r.assignedChar) && r.width >= 5) {
         const spans: number[] = [];
-        for (let y = r.y + Math.ceil(r.height * 0.1); y < r.y + r.height * 0.24; y++) {
+        const band = Math.min(0.24, (1 - xHeight) * 0.9);
+        for (let y = Math.ceil(r.height * band * 0.4); y < r.height * band; y++) {
           let first = r.width,
             last = -1;
           for (let x = 0; x < r.width; x++) {
-            if (mask.mask[y * mask.width + r.x + x]) {
+            if (ownsInk(mask, r, x, y)) {
               first = Math.min(first, x);
               last = x;
             }
@@ -1097,6 +1108,28 @@ export function alignComponentsToTitle(
   let bestResult: AlignmentResult | null = null;
   let secondBestScore = -Infinity;
 
+  // Cache the owned silhouette across title/case variants and DP states.
+  // Geometry remains the prior for stylized, tiny and unsupported letters.
+  const shapes = new Map<number, ReturnType<typeof measureLetter>>();
+  function shapeAt(i: number, count: number) {
+    const key = i * 3 + count;
+    const cached = shapes.get(key);
+    if (cached) return cached;
+    const parts = activeItems.slice(i, i + count);
+    const x = Math.min(...parts.map(p => p.comp.x));
+    const y = Math.min(...parts.map(p => p.comp.y));
+    const measure = measureLetter(maskCand, {
+      x, y,
+      width: Math.max(...parts.map(p => p.comp.x + p.comp.width)) - x,
+      height: Math.max(...parts.map(p => p.comp.y + p.comp.height)) - y,
+      sourceLabelIds: parts.flatMap(p => p.sourceLabelIds),
+      ownerMask: count === 1 ? parts[0].ownerMask : undefined,
+    });
+    shapes.set(key, measure);
+    return measure;
+  }
+  const evidence = (score?: number) => score === undefined ? 0 : (score - 0.65) * 0.55;
+
   for (const variant of variants) {
     const N = activeItems.length;
     const M = variant.chars.length;
@@ -1163,7 +1196,16 @@ export function alignComponentsToTitle(
           primaryH,
         );
         if (s < 0.25) validSlices = false;
-        sumScore += s;
+        const slice = new Uint8Array(sw * sh);
+        for (let y = 0; y < sh; y++) {
+          const start = (st.minY + y) * item.comp.width + st.minX;
+          slice.set(st.mask.subarray(start, start + sw), y * sw);
+        }
+        // Cache only the tight local mask for backtracking, not a copy
+        // of the entire touching component for every letter.
+        st.mask = slice;
+        const measure = measureLetter(maskCand, { x: 0, y: 0, width: sw, height: sh, ownerMask: slice });
+        sumScore += s + evidence(measure.score(targetChars[p]));
       }
       if (!validSlices) {
         splitCache.set(cacheKey, null);
@@ -1237,7 +1279,7 @@ export function alignComponentsToTitle(
             prevMatchedRow >= 0 && !variant.spaceBefore[j] && prevMatchedRow !== item.rowIndex
               ? -0.38
               : 0;
-          const score = 1.0 * shape + gapBonus + intraWordJumpPen;
+          const score = shape + evidence(shapeAt(i, 1).score(ch)) + gapBonus + intraWordJumpPen;
           if (cur + score > dp[i + 1][j + 1]) {
             dp[i + 1][j + 1] = cur + score;
             lastRow[i + 1][j + 1] = item.rowIndex;
@@ -1288,7 +1330,7 @@ export function alignComponentsToTitle(
                 hasExcess && shape >= 0.62 && hGap <= itemMedH * 0.14
                   ? 1.0 * shape - 0.02
                   : 0.9 * shape - 0.15;
-              const score = mergeReward + intraWordJumpPen;
+              const score = mergeReward + evidence(shapeAt(i, 2).score(variant.chars[j])) + intraWordJumpPen;
               if (cur + score > dp[i + 2][j + 1]) {
                 dp[i + 2][j + 1] = cur + score;
                 lastRow[i + 2][j + 1] = a.rowIndex;
@@ -1342,7 +1384,7 @@ export function alignComponentsToTitle(
                   prevMatchedRow >= 0 && !variant.spaceBefore[j] && prevMatchedRow !== a.rowIndex
                     ? -0.38
                     : 0;
-                const score = 0.98 * shape - 0.03 + intraWordJumpPen;
+                const score = 0.98 * shape - 0.03 + evidence(shapeAt(i, 3).score(variant.chars[j])) + intraWordJumpPen;
                 if (cur + score > dp[i + 3][j + 1]) {
                   dp[i + 3][j + 1] = cur + score;
                   lastRow[i + 3][j + 1] = a.rowIndex;
@@ -1497,13 +1539,6 @@ export function alignComponentsToTitle(
             rb?.maxY,
             primaryH,
           );
-          // Extract sub-slice ownerMask cropped tightly to (st.minX..st.maxX, st.minY..st.maxY)
-          const subMask = new Uint8Array(sw * sh);
-          for (let dy = 0; dy < sh; dy++) {
-            for (let dx = 0; dx < sw; dx++) {
-              subMask[dy * sw + dx] = st.mask[(st.minY + dy) * it.comp.width + (st.minX + dx)];
-            }
-          }
           const confScale = sp.k === 2 ? 0.88 : sp.k === 3 ? 0.85 : 0.82;
           aligned.push({
             id: `reg_${regIdx++}`,
@@ -1522,7 +1557,7 @@ export function alignComponentsToTitle(
             pixelCount: st.pixelCount,
             strokeWidthPx: it.comp.strokeWidthPx,
             wasSplit: true,
-            ownerMask: subMask,
+            ownerMask: st.mask,
           });
         }
       } else if (ptr.op === "skipComp") {
@@ -1551,6 +1586,47 @@ export function alignComponentsToTitle(
 
     aligned.reverse();
 
+    const letters = aligned.filter(r => r.status === "accepted" && /^[A-Za-z0-9]$/.test(r.assignedChar));
+    const measures = letters.map(r => measureLetter(maskCand, r));
+    let identityPenalty = 0;
+    for (let i = 0; i < letters.length; i++) {
+      const r = letters[i];
+      const fit = measures[i].score(r.assignedChar);
+      if (fit === undefined) continue;
+      r.identityScore = fit;
+      r.confidence *= 0.7 + Math.min(0.3, fit * 0.4);
+      // Repeated letters in this artwork are stronger style references
+      // than generic templates. Prefer a consensus trace over an outlier.
+      const peers: number[] = [];
+      for (let j = 0; j < letters.length; j++) {
+        if (j !== i && letters[j].assignedChar === r.assignedChar) {
+          peers.push(measures[i].compare(measures[j].observed));
+          if (peers.length === 6) break;
+        }
+      }
+      if (peers.length) {
+        const disagreement = 1 - median(peers, 1);
+        r.confidence *= 1 - 0.25 * disagreement;
+        identityPenalty += 0.3 * disagreement;
+      }
+      // Strong reciprocal preference is evidence for a shifted pair.
+      // Don't transplant either contour under the wrong code point. A
+      // different title can win, or completion can rebuild the missing pair.
+      const prev = letters[i - 1];
+      if (!prev || prev.rowIndex !== r.rowIndex || prev.identityScore === undefined ||
+          prev.status !== "accepted" || prev.assignedChar === r.assignedChar) continue;
+      const left = measures[i - 1].score(r.assignedChar) ?? 0;
+      const right = measures[i].score(prev.assignedChar) ?? 0;
+      if (Math.min(left, right) > 0.75 && left - prev.identityScore > 0.14 && right - fit > 0.14) {
+        for (const suspect of [prev, r]) {
+          suspect.status = "uncertain";
+          suspect.confidence = Math.min(0.3, suspect.confidence);
+          suspect.rejectionReason = "TITLE_MISMATCH";
+        }
+        identityPenalty += 1;
+      }
+    }
+
     // Ink Coverage Guard: if the alignment skipped >= 72% of active ink (e.g. Tacoma FD dark specks, Aavesham splatters)
     const acceptedRegs = aligned.filter((r) => r.status === "accepted");
     const acceptedInk = acceptedRegs.reduce((s, r) => s + r.pixelCount, 0);
@@ -1571,7 +1647,7 @@ export function alignComponentsToTitle(
       coveragePenalty = -4.5;
     }
 
-    const totalScore = dp[N][M] + caseFit(aligned, variant, maskCand) + coveragePenalty;
+    const totalScore = dp[N][M] + caseFit(aligned, variant, maskCand) + coveragePenalty - identityPenalty;
     if (bestResult === null || totalScore > bestResult.score) {
       if (bestResult) secondBestScore = Math.max(secondBestScore, bestResult.score);
       bestResult = {

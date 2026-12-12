@@ -10,6 +10,7 @@ import type {
 import { alignComponentsToTitle, type AlignedRegion, type AlignmentResult } from "./alignment.js";
 import { extractSourceCropCoverage, traceCropToFontContours } from "./contourTracer.js";
 import { downsampleRgba, generateMaskCandidates } from "./masks.js";
+import { contradictsLabel, ownsInk } from "./letterIdentity.js";
 import {
   computeHeadingSideBearing,
   deriveGlobalFontMetrics,
@@ -400,10 +401,31 @@ function extractRegionLetterColors(
   return { logoColor, logoColors: colors, logoColorMode: "per-letter", letterColors };
 }
 
-/**
- * Headless logo-to-font extraction engine.
- * Accepts decoded RGBA pixels, dimensions, title candidates, locale, and requested characters.
- */
+// Assess the source, independently of how easily our generator can imitate
+// the style. A small byline or a large initial need not invalidate a wordmark.
+function assessAlignment(mask: MaskCandidate, alignment: AlignmentResult, minConfidence: number) {
+  const accepted = alignment.regions.filter(r => r.status === "accepted" && r.confidence >= minConfidence);
+  const letters = accepted.filter(r => /^[\p{L}\p{N}]/u.test(r.assignedChar));
+  const groups = new Map<string, number[]>();
+  for (const r of letters) {
+    const key = r.rowIndex + "/" + r.wordIndex;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(r.height);
+  }
+  const totalInk = alignment.regions.reduce((sum, r) => sum + r.pixelCount, 0);
+  const inkRatio = accepted.reduce((sum, r) => sum + r.pixelCount, 0) / Math.max(1, totalInk);
+  const coverage = accepted.length / Math.max(1, alignment.regions.length);
+  const uneven = [...groups.values()].some(heights =>
+    heights.length >= 2 && Math.max(...heights) > 1.75 * Math.min(...heights));
+  const scattered = coverage < 0.45 && (uneven || inkRatio < 0.52);
+  const conflicts = letters.filter(r => contradictsLabel(mask, r)).length;
+  const mismatched = conflicts >= 3 && conflicts * 2 > letters.length;
+  const distinct = new Set(accepted.map(r => r.assignedChar)).size;
+  const swapped = alignment.regions.some(r => r.rejectionReason === "TITLE_MISMATCH");
+  return { scattered, mismatched, swapped, distinct, inkRatio };
+}
+
+/** Extract a companion font from decoded RGBA pixels and candidate titles. */
 export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
   const { rgba, width, height, titleCandidates, locale = "en", targetMetrics, options } = input;
   const maxDecodedPixels = options?.maxDecodedPixels ?? 16_000_000;
@@ -447,7 +469,7 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
   // 1. Downsample for low-res row & component detection
   const ds = downsampleRgba(rgba, width, height, detectionMaxEdge);
 
-  // 2. Generate top-2 mask candidates
+  // 2. Generate distinct mask candidates
   const maskCandidates = generateMaskCandidates(ds, expectedCharCount, rgba);
   if (maskCandidates.length === 0 || maskCandidates.every((m) => m.components.length === 0)) {
     return makeEmptyOutput(
@@ -461,8 +483,7 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
   }
 
   // 3. Jointly align components and text across top mask candidates
-  let bestPair: { mask: MaskCandidate; alignment: AlignmentResult; combinedScore: number } | null =
-    null;
+  const pairs = [];
   for (const mc of maskCandidates) {
     const al = alignComponentsToTitle(mc, normalizedTitles);
     // Penalize thin hollow luminance bevel highlights (e.g. 2-3px edge outline on tall letters)
@@ -480,17 +501,38 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
       }
     }
     const combinedScore = mc.score * 2.0 + al.score + hollowBevelPenalty;
-    if (!bestPair || combinedScore > bestPair.combinedScore) {
-      bestPair = { mask: mc, alignment: al, combinedScore };
-    }
+    pairs.push({ mask: mc, alignment: al, combinedScore });
   }
 
-  if (!bestPair) {
-    return makeEmptyOutput(width, height, normalizedTitles, locale, ["TITLE_MISMATCH"], targetMetrics);
+  // Check alternate masks before paying for full-resolution tracing and
+  // reconstruction. Keep the top result for diagnostics if all fail.
+  pairs.sort((a, b) => b.combinedScore - a.combinedScore);
+  let bestPair = pairs[0];
+  let assessment = assessAlignment(bestPair.mask, bestPair.alignment, minConfidence);
+  if (options?.variant === "heading") {
+    for (const pair of pairs.slice(1)) {
+      if (!assessment.scattered && !assessment.mismatched && assessment.distinct >= minCompanionDistinctLetters) break;
+      const alternative = assessAlignment(pair.mask, pair.alignment, minConfidence);
+      if (!alternative.scattered && !alternative.mismatched && alternative.distinct >= minCompanionDistinctLetters) {
+        bestPair = pair;
+        assessment = alternative;
+        break;
+      }
+    }
   }
 
   const winningMask = bestPair.mask;
   const winningAlignment = bestPair.alignment;
+  if (assessment.mismatched) {
+    // Do not publish confidently mislabelled traces to Studio clients that
+    // consume acceptedGlyphs without consulting the heading recommendation.
+    for (const r of winningAlignment.regions) {
+      if (r.status !== "accepted") continue;
+      r.status = "uncertain";
+      r.confidence = Math.min(0.3, r.confidence);
+      r.rejectionReason = "TITLE_MISMATCH";
+    }
+  }
 
   // 4. Estimate per-row typography metrics in source coordinates
   const rowMetrics = estimateRowMetrics(winningAlignment.regions, ds.scaleX, ds.scaleY);
@@ -502,6 +544,7 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
   // 5. Evaluate all occurrences per character and select the cleanest verified candidate
   const byChar = new Map<string, AlignedRegion[]>();
   const sourceRegions: LogoEvidenceRegion[] = [];
+  const regionInk: Record<string, Uint8Array> | undefined = options?.includeRegionInk ? {} : undefined;
 
   for (const reg of winningAlignment.regions) {
     const srcBBox = {
@@ -522,6 +565,18 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
       rejectionReason: reg.rejectionReason,
     };
     sourceRegions.push(evRegion);
+    if (regionInk && reg.status === "accepted") {
+      const ink = new Uint8Array(srcBBox.width * srcBBox.height);
+      for (let y = 0; y < srcBBox.height; y++) {
+        for (let x = 0; x < srcBBox.width; x++) {
+          const dx = Math.floor((srcBBox.x + x + 0.5) / ds.scaleX) - reg.x;
+          const dy = Math.floor((srcBBox.y + y + 0.5) / ds.scaleY) - reg.y;
+          if (dx >= 0 && dx < reg.width && dy >= 0 && dy < reg.height &&
+              ownsInk(winningMask, reg, dx, dy)) ink[y * srcBBox.width + x] = 1;
+        }
+      }
+      regionInk[reg.id] = ink;
+    }
 
     if (reg.status === "accepted" && reg.assignedChar && reg.confidence >= minConfidence) {
       if (!byChar.has(reg.assignedChar)) byChar.set(reg.assignedChar, []);
@@ -716,52 +771,14 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
     runRejections.add("SPARSE_MONOGRAM");
   }
 
-  // Verify coherent letterforms when completion templates/procedural metrics exist so splatters
-  // (Aavesham) or illustrative wings (Premam) do not masquerade as companion headings,
-  // while preserving clean single-row outlined display fonts (e.g. outlined TRON).
-  const bestShapeIoU = completion
-    ? Math.max(
-        completion.routeReport.proceduralMeanIoU,
-        ...Object.values(completion.routeReport.donorScores),
-      )
-    : 1;
-  const allAcceptedAlnum = winningAlignment.regions.filter(
-    (r) => r.status === "accepted" && /^[A-Za-z0-9]$/.test(r.assignedChar),
-  );
-  const allAlnumHeights = allAcceptedAlnum.map((r) => r.height);
-  const heightSpread =
-    allAlnumHeights.length >= 2
-      ? Math.max(...allAlnumHeights) / Math.max(1, Math.min(...allAlnumHeights))
-      : 1;
-  const acceptedPixelSum = winningAlignment.regions
-    .filter((r) => r.status === "accepted")
-    .reduce((s, r) => s + r.pixelCount, 0);
-  const totalRegionPixelSum = winningAlignment.regions.reduce((s, r) => s + r.pixelCount, 0);
-  const acceptedInkRatio = totalRegionPixelSum > 0 ? acceptedPixelSum / totalRegionPixelSum : 1;
-  const acceptedRegionFrac =
-    winningAlignment.regions.length > 0
-      ? allAcceptedAlnum.length / winningAlignment.regions.length
-      : 1;
-  const cleanUniformOutline =
-    acceptedInkRatio >= 0.45 && heightSpread <= 1.6 && avgConf >= 0.85 && distinctAcceptedCount >= 4;
-  const scatteredNonLetterClutter =
-    acceptedRegionFrac < 0.45 &&
-    (heightSpread >= 1.75 || acceptedInkRatio < 0.52) &&
-    bestShapeIoU < 0.36;
-  const incoherentArtwork =
-    Boolean(completion) &&
-    ((heightSpread > 2.8 && bestShapeIoU < 0.36) ||
-      (bestShapeIoU < 0.16 && !cleanUniformOutline) ||
-      scatteredNonLetterClutter);
-
-  if (incoherentArtwork) {
-    runRejections.add("NON_LETTER_ARTWORK");
-  }
+  const titleMismatch = assessment.mismatched || (assessment.swapped && distinctAcceptedCount < minCompanionDistinctLetters);
+  if (titleMismatch) runRejections.add("TITLE_MISMATCH");
+  if (assessment.scattered) runRejections.add("NON_LETTER_ARTWORK");
 
   const eligible =
     distinctAcceptedCount >= minCompanionDistinctLetters &&
     avgConf >= minConfidence &&
-    !incoherentArtwork;
+    !assessment.scattered && !titleMismatch;
 
   const rejectionReasons = Array.from(runRejections);
   const headingRecommendation: HeadingRecommendation = {
@@ -771,11 +788,13 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
     distinctAcceptedCount,
     reason: eligible
       ? `Accepted ${distinctAcceptedCount} distinct traced glyphs (avg confidence ${avgConf.toFixed(2)})`
-      : incoherentArtwork
-        ? `Accepted regions do not match coherent letterforms (best template IoU ${bestShapeIoU.toFixed(2)}, height spread ${heightSpread.toFixed(1)}x)`
-        : distinctAcceptedCount < minCompanionDistinctLetters
-          ? `Only ${distinctAcceptedCount} distinct letters accepted (minimum ${minCompanionDistinctLetters} required for companion heading font)`
-          : `Average confidence ${avgConf.toFixed(2)} below threshold ${minConfidence}`,
+      : titleMismatch
+        ? "The visible letter shapes conflict with the supplied title"
+        : assessment.scattered
+          ? `Scattered artwork (recognized ${Math.round(assessment.inkRatio * 100)}% of ink)`
+          : distinctAcceptedCount < minCompanionDistinctLetters
+            ? `Only ${distinctAcceptedCount} distinct letters accepted (minimum ${minCompanionDistinctLetters} required for companion heading font)`
+            : `Average confidence ${avgConf.toFixed(2)} below threshold ${minConfidence}`,
     rejectionReasons,
   };
 
@@ -817,6 +836,7 @@ export function extractLogoFont(input: LogoEngineInput): LogoEngineOutput {
     logoEvidence,
     maskStrategy: winningMask.strategy,
     titleUsed: winningAlignment.titleUsed,
+    regionInk,
     ...colors,
     logoCaseStyle,
     completion,

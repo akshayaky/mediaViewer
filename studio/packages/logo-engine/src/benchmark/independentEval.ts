@@ -1,5 +1,5 @@
 import { Font } from "fonteditor-core";
-import { createDefaultProject, type FontMetricsGlobal } from "@pfs/schema";
+import { createDefaultProject } from "@pfs/schema";
 import { buildComponentBank } from "@pfs/core-engine";
 import { compileFont, completeAlphabet, extractLogoFont } from "../index.js";
 import { buildBenchmarkFixtures } from "./fixtures.js";
@@ -416,6 +416,26 @@ export function computeMaskIoU(a: Uint8Array, b: Uint8Array): number {
   return union > 0 ? inter / union : 0;
 }
 
+/** Compare a cropped prediction to a full-frame truth mask without resizing
+ * either one. A correct box with the wrong owned pixels should score poorly. */
+export function assignmentInkIoU(
+  ink: Uint8Array,
+  box: { x: number; y: number; width: number; height: number },
+  truth: Uint8Array,
+  width: number,
+): number {
+  let intersection = 0;
+  let union = truth.reduce((n, value) => n + Number(!!value), 0);
+  for (let i = 0; i < ink.length; i++) {
+    if (!ink[i]) continue;
+    const x = box.x + i % box.width;
+    const y = box.y + Math.floor(i / box.width);
+    if (x < width && truth[y * width + x]) intersection++;
+    else union++;
+  }
+  return union ? intersection / union : 0;
+}
+
 function extractBoundaryPoints(mask: Uint8Array, w: number, h: number): Array<{ x: number; y: number }> {
   const pts: Array<{ x: number; y: number }> = [];
   for (let y = 0; y < h; y++) {
@@ -584,7 +604,7 @@ export async function runIndependentEvaluation(
         titleCandidates: [pair.source],
         locale: "en",
         requestedCharacters: DEFAULT_HEADING_CHARSET,
-        options: { variant: "heading" },
+        options: { variant: "heading", includeRegionInk: true },
       });
 
       let compFace: ParsedTtfFace | null = null;
@@ -599,10 +619,10 @@ export async function runIndependentEvaluation(
       }
       const durationMs = performance.now() - t0;
 
-      // Q1: Assignment accuracy (bbox IoU >= 0.25 AND ink IoU >= 0.25)
+      // Q1: Match occurrences by label and position, then compare owned pixels.
       const preds = out.sourceRegions
         .filter((r) => r.status === "accepted" && r.assignedChar)
-        .map((r) => ({ char: r.assignedChar, bbox: r.bbox }));
+        .map((r) => ({ char: r.assignedChar, bbox: r.bbox, ink: out.regionInk?.[r.id] }));
       const gtUsed = new Set<number>();
       let matched = 0;
       let inkMatched = 0;
@@ -622,7 +642,9 @@ export async function runIndependentEvaluation(
         if (bestIdx >= 0) {
           gtUsed.add(bestIdx);
           matched++;
-          if (bestScore >= 0.45) inkMatched++;
+          if (p.ink && assignmentInkIoU(p.ink, p.bbox, rendered.expectedRegions[bestIdx].mask, rendered.width) >= 0.45) {
+            inkMatched++;
+          }
         }
       }
       const assignmentPrecision = preds.length > 0 ? matched / preds.length : 0;
@@ -714,7 +736,7 @@ export async function runIndependentEvaluation(
           : undefined;
 
       const headingCharCoverageOk =
-        Boolean(out.completion) &&
+        Boolean(compFace) &&
         HEADING_PHRASES.every((phrase) => {
           const displayed =
             out.logoCaseStyle === "uppercase"
@@ -722,7 +744,10 @@ export async function runIndependentEvaluation(
               : out.logoCaseStyle === "lowercase"
                 ? phrase.toLowerCase()
                 : phrase;
-          return Array.from(displayed).every((c) => !out.completion!.unsupportedChars.includes(c));
+          return Array.from(displayed).every(c => {
+            const glyph = compFace!.byUnicode.get(c.codePointAt(0)!);
+            return glyph && (c === " " || glyph.contours.length > 0);
+          });
         });
 
       const caseRes: CaseEvalResult = {
@@ -731,7 +756,7 @@ export async function runIndependentEvaluation(
         caseId: pair.id,
         sourceWord: pair.source,
         targetWord: pair.target,
-        eligible: out.headingRecommendation.eligible,
+        eligible: out.headingRecommendation.eligible && !!compFace,
         winningRoute: out.completion?.routeReport.winningRoute ?? "fallback",
         logoCaseStyle: out.logoCaseStyle ?? "mixed",
         assignmentPrecision,

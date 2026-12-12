@@ -171,6 +171,9 @@ export function useCompanionHeadingFont(params: {
     const { signal } = controller;
     let worker: Worker | undefined;
     let face: FontFace | undefined;
+    const reportFallback = (reason: string) => {
+      if (import.meta.env.DEV && !signal.aborted) console.debug("[Companion font] Fallback", reason);
+    };
 
     // While the extractor is in development every detail-page visit owns a fresh job.
     async function generate(url: string) {
@@ -185,7 +188,8 @@ export function useCompanionHeadingFont(params: {
       worker = new Worker(new URL("../workers/companionFont.worker.ts", import.meta.url), { type: "module" });
       worker.onmessage = async ({ data }: MessageEvent<CompanionWorkerResponse>) => {
         worker?.terminate();
-        if (signal.aborted || !data.eligible || !data.ttfBytes) return;
+        if (signal.aborted) return;
+        if (!data.eligible || !data.ttfBytes) return reportFallback(data.reason);
         const family = `VeyviewCompanion_${++nextFaceId}`;
         try {
           const font = await new FontFace(family, data.ttfBytes.slice().buffer).load();
@@ -193,15 +197,21 @@ export function useCompanionHeadingFont(params: {
           document.fonts.add(font);
           face = font;
           setLoaded({ key, family, result: data });
-        } catch { /* The detail heading uses the app font when a face cannot load. */ }
+        } catch { reportFallback("Browser rejected the compiled font"); }
       };
-      worker.onerror = () => worker?.terminate();
+      worker.onerror = () => {
+        worker?.terminate();
+        reportFallback("Font worker failed");
+      };
       worker.postMessage({
         id: 1, ...decoded, titleCandidates: JSON.parse(candidates), locale,
         requestedCharacters: DEFAULT_HEADING_CHARSET, familyName: "VeyviewCompanion",
       }, [decoded.rgba.buffer]);
     }
-    void generate(logoUrl).catch(() => worker?.terminate());
+    void generate(logoUrl).catch(() => {
+      worker?.terminate();
+      reportFallback("Logo could not be loaded or decoded");
+    });
     return () => {
       controller.abort();
       worker?.terminate();

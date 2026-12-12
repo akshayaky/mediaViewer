@@ -10,7 +10,7 @@ import type {
   RowTypographyMetrics,
 } from "@pfs/schema";
 
-export const LOGO_ENGINE_VERSION = "0.5.0";
+export const LOGO_ENGINE_VERSION = "0.6.0";
 
 export interface LogoEngineOptions {
   /** Maximum allowed decoded pixels (width * height) before rejecting. Default 16_000_000. */
@@ -23,6 +23,8 @@ export interface LogoEngineOptions {
   variant?: "studio" | "heading";
   /** Minimum distinct accepted letters to recommend a companion heading font. Default 4. */
   minCompanionDistinctLetters?: number;
+  /** Evaluation only. Include owned foreground masks in local source-region coordinates. */
+  includeRegionInk?: boolean;
 }
 
 export interface LogoEngineInput {
@@ -70,6 +72,7 @@ export interface LogoEngineOutput {
   engineVersion: string;
   acceptedGlyphs: TracedGlyphOutput[];
   sourceRegions: LogoEvidenceRegion[];
+  regionInk?: Record<string, Uint8Array>;
   estimatedMetrics: FontMetricsGlobal;
   rowMetrics: RowTypographyMetrics[];
   provenanceByChar: Record<string, GlyphProvenance>;
