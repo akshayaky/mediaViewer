@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { isTauri } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { LocalFile, Media, MediaHistory, MediaStatus, MediaType, GameSession } from '../types/media';
 import { formatLiveSessionClock, formatPlaytimeSeconds } from '../services/GameTrackingService';
 import { useMediaDetail } from '../hooks/useMediaDetail';
@@ -33,6 +33,7 @@ import { FixMatchModal } from '../components/FixMatchModal';
 import { BackdropPickerModal } from '../components/BackdropPickerModal';
 import { MergeDuplicateModal } from '../components/MergeDuplicateModal';
 import { VideoPlayerModal } from '../components/VideoPlayerModal';
+import type { FloatingBubbleOrigin } from '../components/UniversalSearchOverlay';
 import { PlayOnDeviceModal } from '../components/PlayOnDeviceModal';
 import { TitleBarPortal } from '../components/TitleBarDragRegion';
 import { HorizontalDragScroll } from '../components/HorizontalDragScroll';
@@ -118,8 +119,8 @@ interface MediaDetailViewProps {
   onBack: () => void;
   isCollapsed: boolean;
   onSelectMedia?: (media: Media) => void;
-  onSearchCast?: (castName: string) => void;
-  onSearchFilter?: (filterText: string) => void;
+  onSearchCast?: (castName: string, origin?: FloatingBubbleOrigin) => void;
+  onSearchFilter?: (filterText: string, origin?: FloatingBubbleOrigin) => void;
   onAccentColorChange?: (color: string) => void;
   accentColorOverride?: string;
   remoteCommand?: {mediaId:string;requestId?:string;season?:number;episode?:number};
@@ -172,6 +173,15 @@ function getFileQualityLabel(file: LocalFile): string {
   if (rank === 2) return '720p';
   if (rank === 1) return '480p';
   return 'SD / Default';
+}
+
+function getPreviewLoopBounds(duration: number, startTime: number): { loopStart: number; loopEnd: number } {
+  const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : Infinity;
+  const loopStart = safeDuration < 3
+    ? 0
+    : Math.min(Math.max(0, startTime), Math.max(0, safeDuration - 0.5));
+  const loopEnd = Math.min(safeDuration, loopStart + 3);
+  return { loopStart, loopEnd };
 }
 
 export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
@@ -411,12 +421,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const lastWatchedEpisodeArtwork = getLastWatchedEpisodeArtwork(currentMedia, historyList);
 
   const handleTriggerSearch = useCallback(
-    (filterSyntax: string) => {
+    (filterSyntax: string, origin?: FloatingBubbleOrigin) => {
       if (onSearchFilter) {
-        onSearchFilter(filterSyntax);
+        onSearchFilter(filterSyntax, origin);
       } else if (onSearchCast && filterSyntax.startsWith('cast:')) {
         const rawName = filterSyntax.slice('cast:'.length).replace(/-/g, ' ');
-        onSearchCast(rawName);
+        onSearchCast(rawName, origin);
       }
     },
     [onSearchFilter, onSearchCast]
@@ -996,6 +1006,10 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const [displayedEpisodeCover, setDisplayedEpisodeCover] = useState<string | null>(null);
   const [isInstantPreviewFade, setIsInstantPreviewFade] = useState(false);
   const lastPreviewHoverEndRef = useRef<number | null>(null);
+  const [isPreviewLoopReady, setIsPreviewLoopReady] = useState(false);
+  const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
+  const [isPreviewVideoPlaying, setIsPreviewVideoPlaying] = useState(false);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const hoverResumeFrame = capturedResumeFrame && capturedResumeFrame.path === resumeTarget?.file.path &&
     capturedResumeFrame.position === resumeTarget.position ? capturedResumeFrame.frame : null;
@@ -1082,6 +1096,75 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     }
     setIsInstantPreviewFade(false);
   }, [isHoveringBackdropPreview]);
+
+  const hoverPreviewTarget = useMemo(() => {
+    if (!isHoveringBackdropPreview || currentMedia.type === 'VideoGame') return null;
+    if (hoveredEpisodePlay?.filePath) {
+      return {
+        filePath: hoveredEpisodePlay.filePath,
+        startTime: Math.max(0, hoveredEpisodePlay.position || 0),
+      };
+    }
+    if (isHoveringPlay && resumeTarget?.file?.path) {
+      return {
+        filePath: resumeTarget.file.path,
+        startTime: Math.max(0, resumeTarget.position || 0),
+      };
+    }
+    return null;
+  }, [
+    isHoveringBackdropPreview,
+    currentMedia.type,
+    hoveredEpisodePlay?.filePath,
+    hoveredEpisodePlay?.position,
+    isHoveringPlay,
+    resumeTarget?.file?.path,
+    resumeTarget?.position,
+  ]);
+
+  useEffect(() => {
+    setIsPreviewLoopReady(false);
+    if (!hoverPreviewTarget) return;
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const fadeDurationMs = prefersReducedMotion ? 0 : isInstantPreviewFade ? 750 : 1850;
+    const timer = setTimeout(() => {
+      setIsPreviewLoopReady(true);
+    }, fadeDurationMs);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [hoverPreviewTarget?.filePath, hoverPreviewTarget?.startTime, isInstantPreviewFade]);
+
+  useEffect(() => {
+    setIsPreviewVideoPlaying(false);
+    if (!isPreviewLoopReady || !hoverPreviewTarget || !isTauri()) {
+      setPreviewVideoUrl(null);
+      return;
+    }
+    let isCancelled = false;
+    void invoke<string>('get_video_stream_url', { filePath: hoverPreviewTarget.filePath })
+      .then(url => {
+        if (!isCancelled) {
+          setPreviewVideoUrl(url);
+        }
+      })
+      .catch(() => {
+        if (!isCancelled) {
+          setPreviewVideoUrl(null);
+        }
+      });
+    return () => {
+      isCancelled = true;
+      const video = previewVideoRef.current;
+      if (video) {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      }
+    };
+  }, [isPreviewLoopReady, hoverPreviewTarget?.filePath, hoverPreviewTarget?.startTime]);
 
   useEffect(() => {
     if (!hoveredEpisodePlay || hoveredEpisodePlay.position <= 0 || !hoveredEpisodePlay.filePath) {
@@ -1905,6 +1988,54 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                 }`}
               />
             )}
+            {previewVideoUrl && hoverPreviewTarget && isPreviewLoopReady && (
+              <video
+                ref={previewVideoRef}
+                key={`${previewVideoUrl}:${hoverPreviewTarget.startTime}`}
+                src={previewVideoUrl}
+                muted
+                playsInline
+                preload="auto"
+                onLoadedMetadata={e => {
+                  const video = e.currentTarget;
+                  const { loopStart } = getPreviewLoopBounds(video.duration, hoverPreviewTarget.startTime);
+                  if (Math.abs(video.currentTime - loopStart) > 0.15) {
+                    video.currentTime = loopStart;
+                  } else {
+                    void video.play().catch(() => {});
+                  }
+                }}
+                onSeeked={e => {
+                  const video = e.currentTarget;
+                  if (video.paused) {
+                    void video.play().catch(() => {});
+                  }
+                }}
+                onPlaying={() => {
+                  setIsPreviewVideoPlaying(true);
+                }}
+                onTimeUpdate={e => {
+                  const video = e.currentTarget;
+                  const { loopStart, loopEnd } = getPreviewLoopBounds(video.duration, hoverPreviewTarget.startTime);
+                  if (video.currentTime >= loopEnd) {
+                    video.currentTime = loopStart;
+                    if (video.paused) {
+                      void video.play().catch(() => {});
+                    }
+                  }
+                }}
+                onEnded={e => {
+                  const video = e.currentTarget;
+                  const { loopStart } = getPreviewLoopBounds(video.duration, hoverPreviewTarget.startTime);
+                  video.currentTime = loopStart;
+                  void video.play().catch(() => {});
+                }}
+                style={!useAndroidHeader ? { height: '100vh' } : undefined}
+                className={`mdv-backdrop-img !object-center transition-opacity duration-300 ease-in-out ${
+                  isPreviewVideoPlaying ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                }`}
+              />
+            )}
           </div>
           <div ref={backdropOverlayRef} className="mdv-backdrop-overlay" />
         </div>
@@ -2650,12 +2781,22 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                     title="Click to find media with this actor"
                     onClick={e => {
                       e.stopPropagation();
-                      handleTriggerSearch(`cast:${member.name.trim().replace(/\s+/g, '-')}`);
+                      const avatarEl = e.currentTarget.querySelector('.mdv-cast-avatar');
+                      const rect = (avatarEl ?? e.currentTarget).getBoundingClientRect();
+                      handleTriggerSearch(`cast:${member.name.trim().replace(/\s+/g, '-')}`, {
+                        key: `cast:${member.name.trim().toLocaleLowerCase()}`,
+                        rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+                      });
                     }}
                     onKeyDown={e => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        handleTriggerSearch(`cast:${member.name.trim().replace(/\s+/g, '-')}`);
+                        const avatarEl = e.currentTarget.querySelector('.mdv-cast-avatar');
+                        const rect = (avatarEl ?? e.currentTarget).getBoundingClientRect();
+                        handleTriggerSearch(`cast:${member.name.trim().replace(/\s+/g, '-')}`, {
+                          key: `cast:${member.name.trim().toLocaleLowerCase()}`,
+                          rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+                        });
                       }
                     }}
                   >

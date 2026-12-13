@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Building, Film, Gamepad2, Globe, Loader2, Maximize2, RotateCcw, Search, Tv, X } from 'lucide-react';
 import { Media, MediaType } from '../types/media';
 import { dbService } from '../services/DatabaseService';
@@ -37,6 +37,55 @@ interface BubblePhysicsState {
   width: number;
   height: number;
   isDragging: boolean;
+  bypassModalCollisionUntilExit?: boolean;
+}
+
+export interface FloatingBubbleOriginRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface FloatingBubbleOrigin {
+  key: string;
+  rect: FloatingBubbleOriginRect;
+}
+
+export function computeInitialBubblePosition(params: {
+  item: Pick<FloatingFilterVisual, 'key' | 'initialLeftPct' | 'initialTopPct' | 'initialRotate'>;
+  bubbleWidth: number;
+  bubbleHeight: number;
+  avatarHeight?: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  origin?: FloatingBubbleOrigin | null;
+}): { x: number; y: number; rotate: number; fromOrigin: boolean } {
+  const { item, bubbleWidth, bubbleHeight, avatarHeight, viewportWidth, viewportHeight, origin } = params;
+  const margin = 8;
+  const maxX = Math.max(margin, viewportWidth - bubbleWidth - margin);
+  const maxY = Math.max(margin, viewportHeight - bubbleHeight - margin);
+
+  if (origin && origin.key === item.key) {
+    const originCenterX = origin.rect.left + origin.rect.width / 2;
+    const originCenterY = origin.rect.top + origin.rect.height / 2;
+    const targetAvatarHeight = avatarHeight ?? bubbleHeight;
+    const rawX = originCenterX - bubbleWidth / 2;
+    const rawY = originCenterY - targetAvatarHeight / 2;
+    return {
+      x: Math.min(Math.max(margin, rawX), maxX),
+      y: Math.min(Math.max(margin, rawY), maxY),
+      rotate: 0,
+      fromOrigin: true
+    };
+  }
+
+  return {
+    x: Math.min(Math.max(margin, (item.initialLeftPct / 100) * viewportWidth), maxX),
+    y: Math.min(Math.max(margin, (item.initialTopPct / 100) * viewportHeight), maxY),
+    rotate: item.initialRotate,
+    fromOrigin: false
+  };
 }
 
 const PERIMETER_SLOTS: Array<{ top: number; left: number }> = [
@@ -68,6 +117,7 @@ function normalizeFilterToken(value: string): string {
 interface UniversalSearchOverlayProps {
   isOpen: boolean;
   initialQuery?: string;
+  initialBubbleOrigin?: FloatingBubbleOrigin | null;
   onClose: () => void;
   onOpenMedia: (media: Media, options?: { autoPlayFileId?: string; play?: boolean }) => void;
   onExpandToFullScreen?: (query: string) => void;
@@ -124,6 +174,7 @@ function renderHighlightedTitle(title: string, rawQuery: string): React.ReactNod
 export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
   isOpen,
   initialQuery = '',
+  initialBubbleOrigin = null,
   onClose,
   onOpenMedia,
   onExpandToFullScreen,
@@ -163,6 +214,7 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
   } | null>(null);
   const suppressedClickKeyRef = useRef<string | null>(null);
   const shouldScrollActiveRef = useRef(false);
+  const consumedOriginKeyRef = useRef<string | null>(null);
 
   const {
     media,
@@ -454,6 +506,16 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!isOpen) {
+      consumedOriginKeyRef.current = null;
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    consumedOriginKeyRef.current = null;
+  }, [initialBubbleOrigin]);
+
+  useLayoutEffect(() => {
     if (!isOpen || floatingFilterVisuals.length === 0) {
       bubblePhysicsRef.current.clear();
       dragStateRef.current = null;
@@ -469,6 +531,7 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
 
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
+    const initialModalRect = modalRef.current?.getBoundingClientRect();
 
     for (const item of floatingFilterVisuals) {
       if (!bubblePhysicsRef.current.has(item.key)) {
@@ -478,22 +541,79 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
         const el = bubbleRefs.current.get(item.key);
         const width = el?.offsetWidth || 100;
         const height = el?.offsetHeight || 96;
-        const x = Math.min(Math.max(8, (item.initialLeftPct / 100) * vw), Math.max(8, vw - width - 8));
-        const y = Math.min(Math.max(8, (item.initialTopPct / 100) * vh), Math.max(8, vh - height - 8));
+        const avatarEl = el?.firstElementChild?.firstElementChild as HTMLElement | null;
+        const avatarHeight = avatarEl?.offsetHeight || (width >= 80 ? 80 : 64);
+
+        const eligibleOrigin =
+          initialBubbleOrigin &&
+          initialBubbleOrigin.key === item.key &&
+          consumedOriginKeyRef.current !== initialBubbleOrigin.key
+            ? initialBubbleOrigin
+            : null;
+
+        const { x, y, rotate, fromOrigin } = computeInitialBubblePosition({
+          item,
+          bubbleWidth: width,
+          bubbleHeight: height,
+          avatarHeight,
+          viewportWidth: vw,
+          viewportHeight: vh,
+          origin: eligibleOrigin
+        });
+
+        let vx = Math.cos(angle) * speed;
+        let vy = Math.sin(angle) * speed;
+        let bypassModalCollisionUntilExit = false;
+
+        if (fromOrigin && eligibleOrigin) {
+          consumedOriginKeyRef.current = eligibleOrigin.key;
+          if (initialModalRect && initialModalRect.width > 0 && initialModalRect.height > 0) {
+            const modalPad = 8;
+            const mLeft = initialModalRect.left - modalPad;
+            const mRight = initialModalRect.right + modalPad;
+            const mTop = initialModalRect.top - modalPad;
+            const mBottom = initialModalRect.bottom + modalPad;
+            const overlapLeft = x + width - mLeft;
+            const overlapRight = mRight - x;
+            const overlapTop = y + height - mTop;
+            const overlapBottom = mBottom - y;
+
+            if (overlapLeft > 0 && overlapRight > 0 && overlapTop > 0 && overlapBottom > 0) {
+              // Glide smoothly out from the clicked position instead of snapping on frame 1
+              bypassModalCollisionUntilExit = true;
+              const minOverlap = Math.min(overlapLeft, overlapRight, overlapTop, overlapBottom);
+              const exitSpeed = 220;
+              if (minOverlap === overlapLeft) {
+                vx = -exitSpeed;
+                vy = Math.sin(angle) * 35;
+              } else if (minOverlap === overlapRight) {
+                vx = exitSpeed;
+                vy = Math.sin(angle) * 35;
+              } else if (minOverlap === overlapTop) {
+                vx = Math.cos(angle) * 35;
+                vy = -exitSpeed;
+              } else {
+                vx = Math.cos(angle) * 35;
+                vy = exitSpeed;
+              }
+            }
+          }
+        }
 
         bubblePhysicsRef.current.set(item.key, {
           x,
           y,
-          vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed,
-          rotate: item.initialRotate,
+          vx,
+          vy,
+          rotate,
           width,
           height,
-          isDragging: false
+          isDragging: false,
+          bypassModalCollisionUntilExit
         });
 
         if (el) {
-          el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) rotate(${item.initialRotate}deg)`;
+          el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) rotate(${rotate}deg)`;
         }
       }
     }
@@ -569,22 +689,26 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
             const overlapBottom = mBottom - state.y;
 
             if (overlapLeft > 0 && overlapRight > 0 && overlapTop > 0 && overlapBottom > 0) {
-              const minOverlap = Math.min(overlapLeft, overlapRight, overlapTop, overlapBottom);
-              const minBounce = 45;
+              if (!state.bypassModalCollisionUntilExit) {
+                const minOverlap = Math.min(overlapLeft, overlapRight, overlapTop, overlapBottom);
+                const minBounce = 45;
 
-              if (minOverlap === overlapLeft) {
-                state.x = mLeft - state.width;
-                state.vx = -Math.max(minBounce, Math.abs(state.vx) * 0.9);
-              } else if (minOverlap === overlapRight) {
-                state.x = mRight;
-                state.vx = Math.max(minBounce, Math.abs(state.vx) * 0.9);
-              } else if (minOverlap === overlapTop) {
-                state.y = mTop - state.height;
-                state.vy = -Math.max(minBounce, Math.abs(state.vy) * 0.9);
-              } else {
-                state.y = mBottom;
-                state.vy = Math.max(minBounce, Math.abs(state.vy) * 0.9);
+                if (minOverlap === overlapLeft) {
+                  state.x = mLeft - state.width;
+                  state.vx = -Math.max(minBounce, Math.abs(state.vx) * 0.9);
+                } else if (minOverlap === overlapRight) {
+                  state.x = mRight;
+                  state.vx = Math.max(minBounce, Math.abs(state.vx) * 0.9);
+                } else if (minOverlap === overlapTop) {
+                  state.y = mTop - state.height;
+                  state.vy = -Math.max(minBounce, Math.abs(state.vy) * 0.9);
+                } else {
+                  state.y = mBottom;
+                  state.vy = Math.max(minBounce, Math.abs(state.vy) * 0.9);
+                }
               }
+            } else if (state.bypassModalCollisionUntilExit) {
+              state.bypassModalCollisionUntilExit = false;
             }
           }
         }
@@ -599,7 +723,7 @@ export const UniversalSearchOverlay: React.FC<UniversalSearchOverlayProps> = ({
     return () => {
       window.cancelAnimationFrame(rafId);
     };
-  }, [isOpen, floatingFilterVisuals]);
+  }, [isOpen, floatingFilterVisuals, initialBubbleOrigin]);
 
   const handleBubblePointerDown = useCallback((item: FloatingFilterVisual, event: React.PointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;

@@ -448,4 +448,55 @@ describe('Single-Match Inline Ghost Autocomplete', () => {
     // Empty partial -> null
     expect(computeSingleFilterGhostCompletion('cast:', candidates)).toBeNull();
   });
+
+  it('positions a floating cast bubble at the exact clicked cast icon center when origin matches', async () => {
+    const { computeInitialBubblePosition } = await import('../components/UniversalSearchOverlay');
+
+    const item = {
+      key: 'cast:leonardo dicaprio',
+      initialLeftPct: 8,
+      initialTopPct: 14,
+      initialRotate: -4
+    };
+
+    const result = computeInitialBubblePosition({
+      item,
+      bubbleWidth: 110,
+      bubbleHeight: 106,
+      avatarHeight: 80,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      origin: {
+        key: 'cast:leonardo dicaprio',
+        rect: { left: 200, top: 400, width: 96, height: 96 }
+      }
+    });
+
+    // Origin center: (248, 448). Bubble avatar center: (x + 55, y + 40).
+    expect(result).toEqual({
+      x: 193,
+      y: 408,
+      rotate: 0,
+      fromOrigin: true
+    });
+
+    // Non-matching key falls back to perimeter slot position
+    const fallback = computeInitialBubblePosition({
+      item,
+      bubbleWidth: 110,
+      bubbleHeight: 106,
+      avatarHeight: 80,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      origin: {
+        key: 'cast:other actor',
+        rect: { left: 200, top: 400, width: 96, height: 96 }
+      }
+    });
+
+    expect(fallback.fromOrigin).toBe(false);
+    expect(fallback.rotate).toBe(-4);
+    expect(fallback.x).toBeCloseTo(0.08 * 1280);
+    expect(fallback.y).toBeCloseTo(0.14 * 720);
+  });
 });

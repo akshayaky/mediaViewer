@@ -8,7 +8,7 @@ import { AnalyticsView } from './views/AnalyticsView';
 import { SettingsView } from './views/SettingsView';
 import { UnmatchedInboxView } from './views/UnmatchedInboxView';
 import { FullScreenSearchView } from './views/FullScreenSearchView';
-import { UniversalSearchOverlay } from './components/UniversalSearchOverlay';
+import { FloatingBubbleOrigin, UniversalSearchOverlay } from './components/UniversalSearchOverlay';
 import { TitleBarDragRegion } from './components/TitleBarDragRegion';
 import { SIDEBAR_BREAKPOINT } from './constants/appConstants';
 import { dispatchMobileBack, useMobileBackHandler } from './helper/mobileBackStack';
@@ -73,6 +73,7 @@ export function App() {
   const [homeAccentColor, setHomeAccentColor] = useState<string>();
   const [isUniversalSearchOpen, setIsUniversalSearchOpen] = useState(false);
   const [universalSearchQuery, setUniversalSearchQuery] = useState('');
+  const [universalSearchBubbleOrigin, setUniversalSearchBubbleOrigin] = useState<FloatingBubbleOrigin | null>(null);
   const [fullScreenSearchQuery, setFullScreenSearchQuery] = useState('');
   const fullScreenSearchQueryRef = useRef(fullScreenSearchQuery);
   fullScreenSearchQueryRef.current = fullScreenSearchQuery;
@@ -265,6 +266,7 @@ export function App() {
         ? previousTabBeforeSearchRef.current
         : 'home';
     setUniversalSearchQuery(fullScreenSearchQueryRef.current);
+    setUniversalSearchBubbleOrigin(null);
     setSelectedMedia(null);
     setActiveTab(prevTab);
     pushFocusSnapshot();
@@ -287,6 +289,7 @@ export function App() {
           if (activeTabRef.current === 'search') {
             handleShrinkSearchToModal();
           } else {
+            setUniversalSearchBubbleOrigin(null);
             setIsUniversalSearchOpen(prev => !prev);
           }
         }
@@ -1389,21 +1392,23 @@ export function App() {
         isTransitioning={isDetailTransitioning}
         initialBackdrop={selectedInitialBackdropRef.current || (itemSnapshot?.landscape ? itemSnapshot?.activeImageUrl : undefined) || itemSnapshot?.backdrop}
         initialHistory={selectedInitialHistoryRef.current}
-        onSearchCast={castName => {
+        onSearchCast={(castName, origin) => {
           const filterStr = `cast:${castName.trim().replace(/\s+/g, '-')} `;
           if (isAndroid || isTvMode) {
             setContextualSearch({ open: true, query: filterStr });
           } else {
             setUniversalSearchQuery(filterStr);
+            setUniversalSearchBubbleOrigin(origin ?? null);
             setIsUniversalSearchOpen(true);
           }
         }}
-        onSearchFilter={filterQuery => {
+        onSearchFilter={(filterQuery, origin) => {
           const filterStr = filterQuery.endsWith(' ') ? filterQuery : `${filterQuery} `;
           if (isAndroid || isTvMode) {
             setContextualSearch({ open: true, query: filterStr });
           } else {
             setUniversalSearchQuery(filterStr);
+            setUniversalSearchBubbleOrigin(origin ?? null);
             setIsUniversalSearchOpen(true);
           }
         }}
@@ -1487,6 +1492,7 @@ export function App() {
             handleSelectTab('search');
           } else {
             pushFocusSnapshot();
+            setUniversalSearchBubbleOrigin(null);
             setIsUniversalSearchOpen(true);
           }
         }}
@@ -1674,14 +1680,17 @@ export function App() {
       <UniversalSearchOverlay
         isOpen={isUniversalSearchOpen}
         initialQuery={universalSearchQuery}
+        initialBubbleOrigin={universalSearchBubbleOrigin}
         onClose={() => {
           setIsUniversalSearchOpen(false);
           setUniversalSearchQuery('');
+          setUniversalSearchBubbleOrigin(null);
           requestAnimationFrame(() => popFocusSnapshot());
         }}
         onExpandToFullScreen={(currentQuery) => {
           setIsUniversalSearchOpen(false);
           setUniversalSearchQuery('');
+          setUniversalSearchBubbleOrigin(null);
           setFullScreenSearchQuery(currentQuery);
           handleSelectTab('search');
         }}
