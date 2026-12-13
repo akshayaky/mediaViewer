@@ -8,6 +8,7 @@ import { useHorizontalDragScrollGlow } from './HorizontalDragScroll';
 import { useTvMode } from '../tv/TvModeContext';
 import { getGenreTitleFontFamily } from '../helper/genreTitleFont';
 import { localFileStatusLabel } from '../services/LocalFileAccess';
+import { getResumeSeasonPoster } from '../helper/episodeProgress';
 
 interface MediaCardProps {
   media: Media;
@@ -41,6 +42,8 @@ export const MediaCard = React.memo<MediaCardProps>(({
   const [progressPct, setProgressPct] = useState<number>(0);
   const [hasPlayableFile, setHasPlayableFile] = useState(false);
   const [isNearViewport, setIsNearViewport] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const prevMediaIdRef = React.useRef(media.id);
   const cardImageUrl = !isNearViewport
     ? undefined
     : imgFailed
@@ -76,37 +79,89 @@ export const MediaCard = React.memo<MediaCardProps>(({
   }, [media.logo]);
 
   useEffect(() => {
+    const handleProgressUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<{ mediaId?: string }>).detail;
+      if (!detail?.mediaId || detail.mediaId === media.id) {
+        setRefreshTick(t => t + 1);
+      }
+    };
+    const handleLibraryScanned = () => setRefreshTick(t => t + 1);
+    window.addEventListener('veyview:media-progress-updated', handleProgressUpdate);
+    window.addEventListener('library-scanned', handleLibraryScanned);
+    return () => {
+      window.removeEventListener('veyview:media-progress-updated', handleProgressUpdate);
+      window.removeEventListener('library-scanned', handleLibraryScanned);
+    };
+  }, [media.id]);
+
+  useEffect(() => {
     if (!isNearViewport) return;
     let isMounted = true;
-    setPosterUrl(media.poster);
-    setImgFailed(false);
-
-    dbService.getAllPlaybackProgressForMedia(media.id).then(progs => {
-      if (!isMounted) return;
-      if (progs.length === 0) {
-        setProgressPct(0);
-        return;
-      }
-      // Find latest or in-progress
-      const active = progs.find(p => !p.is_completed && p.position_seconds > 10) || progs[0];
-      if (active && !active.is_completed && active.duration_seconds > 0) {
-        const pct = Math.min(100, Math.round((active.position_seconds / active.duration_seconds) * 100));
-        setProgressPct(pct > 1 && pct < 90 ? pct : 0);
-      } else {
-        setProgressPct(0);
-      }
-    }).catch(error => console.warn(`Failed to load playback progress for "${media.title}":`, error));
-
-    if (onPlayMedia) {
-      dbService.getLocalFilesForMedia(media.id).then((files: LocalFile[]) => {
-        if (isMounted) setHasPlayableFile(files.some(file => file.exists));
-      }).catch(error => console.warn(`Failed to load local files for "${media.title}":`, error));
+    const isSameMedia = prevMediaIdRef.current === media.id;
+    prevMediaIdRef.current = media.id;
+    if (!isSameMedia) {
+      setPosterUrl(media.poster);
+      setImgFailed(false);
     }
+
+    const isTvWithSeasons = media.type === 'TV Series' && Boolean(media.seasons?.length);
+    let resolvedSeasonPoster = false;
+    let resolvedFallbackPoster = media.poster;
+
+    const progressPromise = dbService.getAllPlaybackProgressForMedia(media.id);
+    const filesPromise = (onPlayMedia || isTvWithSeasons)
+      ? dbService.getLocalFilesForMedia(media.id)
+      : Promise.resolve<LocalFile[]>([]);
+    const historyPromise = isTvWithSeasons
+      ? dbService.getHistoryForMedia(media.id)
+      : Promise.resolve([]);
+    const skipSegmentsPromise = isTvWithSeasons
+      ? dbService.getAllSkipSegmentsForMedia(media.id)
+      : Promise.resolve([]);
+
+    Promise.all([progressPromise, filesPromise, historyPromise, skipSegmentsPromise])
+      .then(([progs, files, history, skipSegs]) => {
+        if (!isMounted) return;
+
+        if (progs.length === 0) {
+          setProgressPct(0);
+        } else {
+          const active = progs.find(p => !p.is_completed && p.position_seconds > 10) || progs[0];
+          if (active && !active.is_completed && active.duration_seconds > 0) {
+            const pct = Math.min(100, Math.round((active.position_seconds / active.duration_seconds) * 100));
+            setProgressPct(pct > 1 && pct < 90 ? pct : 0);
+          } else {
+            setProgressPct(0);
+          }
+        }
+
+        if (onPlayMedia) {
+          setHasPlayableFile(files.some(file => file.exists));
+        }
+
+        if (isTvWithSeasons) {
+          const seasonPoster = getResumeSeasonPoster(media, files, progs, history, skipSegs);
+          if (seasonPoster) {
+            resolvedSeasonPoster = true;
+            setPosterUrl(seasonPoster);
+            setImgFailed(false);
+          } else {
+            setPosterUrl(resolvedFallbackPoster);
+            setImgFailed(false);
+          }
+        } else {
+          setPosterUrl(resolvedFallbackPoster);
+        }
+      })
+      .catch(error => console.warn(`Failed to load playback progress for "${media.title}":`, error));
 
     if (!media.poster) {
       artworkCacheProvider.resolveArtworkForMedia(media).then(res => {
         if (isMounted && res.poster) {
-          setPosterUrl(res.poster);
+          resolvedFallbackPoster = res.poster;
+          if (!resolvedSeasonPoster) {
+            setPosterUrl(res.poster);
+          }
           if (res.source !== 'placeholder' && !media.poster) {
             try {
               void dbService.saveMedia({
@@ -126,9 +181,14 @@ export const MediaCard = React.memo<MediaCardProps>(({
     return () => {
       isMounted = false;
     };
-  }, [isNearViewport, media.id, media.poster, onPlayMedia]);
+  }, [isNearViewport, media.id, media.poster, media.type, media.seasons, onPlayMedia, refreshTick]);
 
   const handleImageError = () => {
+    if (posterUrl && media.poster && posterUrl !== media.poster) {
+      setPosterUrl(media.poster);
+      setImgFailed(false);
+      return;
+    }
     setImgFailed(true);
     artworkCacheProvider.resolveArtworkForMedia(media).then(res => {
       if (res.poster && res.poster !== posterUrl) {

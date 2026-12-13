@@ -255,10 +255,14 @@ export interface VideoPlayerModalProps {
   previewSourceRect?: { left: number; top: number; width: number; height: number } | null;
   logoUrl?: string;
   logoSourceRect?: { left: number; top: number; width: number; height: number } | null;
+  subtitleSourceRect?: { left: number; top: number; width: number; height: number } | null;
   onRecoverStream?: (file:LocalFile,position:number)=>Promise<boolean>;
   allLocalFiles?: LocalFile[];
   initialFillToScreen?: boolean;
-  onClose: (exitLogoRect?: { left: number; top: number; width: number; height: number } | null) => void;
+  onClose: (
+    exitLogoRect?: { left: number; top: number; width: number; height: number } | null,
+    exitSubtitle?: { text: string; rect: { left: number; top: number; width: number; height: number } } | null
+  ) => void;
   onPlaybackCompleted?: () => Promise<void>;
   onEpisodeChange?: (nextFile: LocalFile, season?: number, episode?: number, title?: string, position?: number) => void;
 }
@@ -298,6 +302,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   previewSourceRect,
   logoUrl,
   logoSourceRect,
+  subtitleSourceRect,
   onRecoverStream,
   allLocalFiles = [],
   initialFillToScreen = false,
@@ -602,7 +607,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   );
   const headerLogoRef = useRef<HTMLImageElement>(null);
   const portraitLogoRef = useRef<HTMLImageElement>(null);
+  const headerSubtitleRef = useRef<HTMLHeadingElement>(null);
+  const portraitSubtitleRef = useRef<HTMLParagraphElement>(null);
   const logoMorphStartedRef = useRef<boolean>(false);
+  const subtitleMorphStartedRef = useRef<boolean>(false);
 
   const getExitLogoRect = useCallback(() => {
     if (!effectiveLogoUrl || logoFailed) return null;
@@ -802,7 +810,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         return;
       }
       event.preventDefault();
-      onClose(getExitLogoRectRef.current());
+      onClose(getExitLogoRectRef.current(), getExitSubtitleRef.current());
     };
 
     window.addEventListener('close-mobile-sheets', handleCloseSheets);
@@ -973,6 +981,83 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       || activeFile?.parsed_title
       || activeFile?.filename;
   }, [currentEpisodeDetails?.name, episodeTitle, activeFile?.filename, activeFile?.parsed_title]);
+
+  const hasEpisodeContext = media.type === 'TV Series' && episodeNumber > 0;
+  const subHeader = hasEpisodeContext
+    ? `S${String(seasonNumber).padStart(2, '0')}E${String(episodeNumber).padStart(2, '0')}${currentEpisodeName ? ` - ${currentEpisodeName}` : ''}`
+    : '';
+  const portraitSubHeader = hasEpisodeContext
+    ? `S${seasonNumber} E${episodeNumber}${currentEpisodeName ? ` ${currentEpisodeName}` : ''}`
+    : '';
+  const episodeSubtitleText = showPortraitLayout ? portraitSubHeader : subHeader;
+  const shouldMorphSubtitle = Boolean(episodeSubtitleText && subtitleSourceRect);
+  const [isSubtitleMorphing, setIsSubtitleMorphing] = useState<boolean>(shouldMorphSubtitle);
+  const [subtitleMorphState, setSubtitleMorphState] = useState<{
+    left: number;
+    top: number;
+    dx: number;
+    dy: number;
+    scale: number;
+    active: boolean;
+  } | null>(null);
+
+  const getExitSubtitle = useCallback(() => {
+    if (!episodeSubtitleText) return null;
+    const el = showPortraitLayout ? portraitSubtitleRef.current : headerSubtitleRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0
+      ? { text: episodeSubtitleText, rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height } }
+      : null;
+  }, [episodeSubtitleText, showPortraitLayout]);
+
+  const getExitSubtitleRef = useRef(getExitSubtitle);
+  getExitSubtitleRef.current = getExitSubtitle;
+
+  useLayoutEffect(() => {
+    if (!shouldMorphSubtitle || !subtitleSourceRect) {
+      setIsSubtitleMorphing(false);
+      return;
+    }
+    const measureAndStart = () => {
+      if (subtitleMorphStartedRef.current) return false;
+      const targetEl = showPortraitLayout ? portraitSubtitleRef.current : headerSubtitleRef.current;
+      if (!targetEl) return false;
+      const targetRect = targetEl.getBoundingClientRect();
+      if (targetRect.width <= 0 || targetRect.height <= 0) return false;
+
+      subtitleMorphStartedRef.current = true;
+      const dx = subtitleSourceRect.left - targetRect.left;
+      const dy = subtitleSourceRect.top - targetRect.top;
+      const scale = targetRect.height > 0 ? subtitleSourceRect.height / targetRect.height : 1;
+      setSubtitleMorphState({
+        left: targetRect.left,
+        top: targetRect.top,
+        dx,
+        dy,
+        scale,
+        active: false,
+      });
+      requestAnimationFrame(() => {
+        setSubtitleMorphState(prev => (prev ? { ...prev, active: true } : null));
+      });
+      return true;
+    };
+
+    let retryRaf = 0;
+    if (!measureAndStart()) {
+      retryRaf = requestAnimationFrame(() => {
+        measureAndStart();
+      });
+    }
+    const timer = setTimeout(() => {
+      setIsSubtitleMorphing(false);
+    }, 440);
+    return () => {
+      if (retryRaf) cancelAnimationFrame(retryRaf);
+      clearTimeout(timer);
+    };
+  }, [shouldMorphSubtitle, showPortraitLayout, subtitleSourceRect]);
 
   const nextEpDetails = useMemo(
     () => (nextEpInfo ? getEpisodeDetails(nextEpInfo.season, nextEpInfo.episode) : undefined),
@@ -3070,6 +3155,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   const handleExitPlayer = async () => {
     const exitLogoRect = getExitLogoRect();
+    const exitSubtitle = getExitSubtitle();
     const androidBridge = (window as unknown as { VeyviewAndroid?: { resetBrightness?: () => void } }).VeyviewAndroid;
     androidBridge?.resetBrightness?.();
     if (isAndroid && typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
@@ -3091,7 +3177,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         await saveProgress(video.currentTime, video.duration);
       }
     }
-    onClose(exitLogoRect);
+    onClose(exitLogoRect, exitSubtitle);
   };
 
   useMobileBackHandler(!isTvMode, () => {
@@ -3332,13 +3418,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const headerTitle = media.type === 'TV Series'
     ? `${media.title} `
     : media.title;
-  const hasEpisodeContext = media.type === 'TV Series' && episodeNumber > 0;
-  const subHeader = hasEpisodeContext
-    ? `S${String(seasonNumber).padStart(2, '0')}E${String(episodeNumber).padStart(2, '0')}${currentEpisodeName ? ` - ${currentEpisodeName}` : ''}`
-    : '';
-  const portraitSubHeader = hasEpisodeContext
-    ? `S${seasonNumber} E${episodeNumber}${currentEpisodeName ? ` ${currentEpisodeName}` : ''}`
-    : '';
   const subtitleBackground = subtitleStyle.background === 'solid'
     ? '#000000'
     : subtitleStyle.background === 'semi-transparent'
@@ -3590,6 +3669,29 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               'left 420ms cubic-bezier(0.22, 1, 0.36, 1), top 420ms cubic-bezier(0.22, 1, 0.36, 1), width 420ms cubic-bezier(0.22, 1, 0.36, 1), height 420ms cubic-bezier(0.22, 1, 0.36, 1)'
           }}
         />
+      )}
+
+      {/* Seamless Episode Subtitle Morph Transition */}
+      {isSubtitleMorphing && episodeSubtitleText && subtitleMorphState && (
+        <div
+          aria-hidden="true"
+          className={`fixed pointer-events-none z-[15] whitespace-nowrap drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] ${
+            showPortraitLayout
+              ? 'text-sm font-medium text-gray-400'
+              : 'text-sm lg:text-base font-bold text-white opacity-90'
+          }`}
+          style={{
+            left: subtitleMorphState.left,
+            top: subtitleMorphState.top,
+            transformOrigin: 'top left',
+            transform: subtitleMorphState.active
+              ? 'translate3d(0px, 0px, 0) scale(1)'
+              : `translate3d(${subtitleMorphState.dx}px, ${subtitleMorphState.dy}px, 0) scale(${subtitleMorphState.scale})`,
+            transition: 'transform 420ms cubic-bezier(0.22, 1, 0.36, 1)'
+          }}
+        >
+          {episodeSubtitleText}
+        </div>
       )}
 
       {/* Seamless Resume Frame Placeholder */}
@@ -4000,7 +4102,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 </span>
               )}
             </div>
-            <h5 className="text-sm lg:text-base font-bold opacity-90">
+            <h5
+              ref={headerSubtitleRef}
+              className={`text-sm lg:text-base font-bold w-fit max-w-full truncate ${
+                isSubtitleMorphing ? 'opacity-0' : 'opacity-90'
+              }`}
+            >
               {subHeader}
             </h5>
           </div>
@@ -5340,7 +5447,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 )}
               </div>
               {portraitSubHeader && (
-                <p className="text-sm font-medium text-gray-400 mt-0.5">
+                <p
+                  ref={portraitSubtitleRef}
+                  className={`text-sm font-medium text-gray-400 mt-0.5 w-fit max-w-full truncate ${
+                    isSubtitleMorphing ? 'opacity-0' : 'opacity-100'
+                  }`}
+                >
                   {portraitSubHeader}
                 </p>
               )}

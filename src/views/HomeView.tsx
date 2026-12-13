@@ -157,8 +157,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
   useEffect(() => {
     const handleLibraryUpdate = () => setLibraryRevision(revision => revision + 1);
     window.addEventListener('library-scanned', handleLibraryUpdate);
+    window.addEventListener('veyview:media-progress-updated', handleLibraryUpdate);
     return () => {
       window.removeEventListener('library-scanned', handleLibraryUpdate);
+      window.removeEventListener('veyview:media-progress-updated', handleLibraryUpdate);
     };
   }, []);
 

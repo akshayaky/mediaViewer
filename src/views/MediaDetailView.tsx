@@ -184,6 +184,75 @@ function getPreviewLoopBounds(duration: number, startTime: number): { loopStart:
   return { loopStart, loopEnd };
 }
 
+function formatEpisodeWatchedHover(
+  timestamp: string | undefined,
+  label: 'Watched' | 'Last watched'
+): string | undefined {
+  if (!timestamp) return undefined;
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const yesterdayStart = todayStart - 24 * 60 * 60 * 1000;
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(timestamp)) {
+    const [year, month, day] = timestamp.split('-').map(Number);
+    const date = new Date(year, month - 1, day);
+    if (Number.isNaN(date.getTime())) return undefined;
+    const dayStart = date.getTime();
+    if (dayStart === todayStart) return `${label} today`;
+    if (dayStart === yesterdayStart) return `${label} yesterday`;
+    return `${label} on ${date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}`;
+  }
+
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return undefined;
+  const dayStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const timeStr = date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  if (dayStart === todayStart) return `${label} today at ${timeStr}`;
+  if (dayStart === yesterdayStart) return `${label} yesterday at ${timeStr}`;
+  return `${label} on ${date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}`;
+}
+
+function getEpisodeWatchedTimestamp(
+  historyList: MediaHistory[],
+  seasonNumber: number,
+  episodeNumber: number,
+  progress?: { updated_at?: string; position_seconds: number; duration_seconds: number; is_completed: boolean },
+  outroStart?: number | null
+): string | undefined {
+  let bestTimestamp: string | undefined;
+  let bestTimeMs = -1;
+
+  for (const h of historyList) {
+    if (!isEpisodeWatched([h], seasonNumber, episodeNumber, progress as never, outroStart)) continue;
+    const fullTs = h.updated_at || h.created_at;
+    let candidate = fullTs || h.completed_at;
+    if (h.completed_at) {
+      const completedDate = h.completed_at.slice(0, 10);
+      const fullDate = fullTs?.slice(0, 10);
+      if (fullTs && fullDate === completedDate) {
+        candidate = fullTs;
+      } else {
+        candidate = h.completed_at;
+      }
+    }
+    if (!candidate) continue;
+    const ms = new Date(candidate).getTime();
+    if (!Number.isNaN(ms) && ms >= bestTimeMs) {
+      bestTimeMs = ms;
+      bestTimestamp = candidate;
+    }
+  }
+
+  if (progress && isPlaybackCompleted(progress as never, outroStart) && progress.updated_at) {
+    const ms = new Date(progress.updated_at).getTime();
+    if (!Number.isNaN(ms) && ms >= bestTimeMs) {
+      bestTimestamp = progress.updated_at;
+    }
+  }
+
+  return bestTimestamp;
+}
+
 export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   media: initialMedia,
   onBack,
@@ -252,6 +321,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     previewFrame?: string | null;
     previewSourceRect?: { left: number; top: number; width: number; height: number } | null;
     logoSourceRect?: { left: number; top: number; width: number; height: number } | null;
+    subtitleSourceRect?: { left: number; top: number; width: number; height: number } | null;
   } | null>(null);
   const resumeBackdropImgRef = useRef<HTMLImageElement>(null);
   const logoImgRef = useRef<HTMLImageElement>(null);
@@ -259,8 +329,18 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
   const handledAutoPlayKey = useRef<string | null>(null);
   const [returningLogoMorph, setReturningLogoMorph] = useState<{
-    src: string;
-    rect: { left: number; top: number; width: number; height: number };
+    src?: string;
+    rect?: { left: number; top: number; width: number; height: number };
+    subtitle?: {
+      text: string;
+      left: number;
+      top: number;
+      dx: number;
+      dy: number;
+      scale: number;
+      active: boolean;
+      fadeOut: boolean;
+    } | null;
   } | null>(null);
   const returningLogoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -289,6 +369,16 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       ? compactLogo
       : logoImgRef.current;
     const rawRect = logo?.getBoundingClientRect();
+    return rawRect && rawRect.width > 0 && rawRect.height > 0
+      ? { left: rawRect.left, top: rawRect.top, width: rawRect.width, height: rawRect.height }
+      : null;
+  }, []);
+
+  const getSubtitleSourceRect = useCallback(() => {
+    const compactTitle = compactTitleRef.current;
+    const isCompactVisible = compactTitle && Number(getComputedStyle(compactTitle).opacity) >= 0.5;
+    const el = isCompactVisible ? compactSubtitleRef.current : heroSubtitleRef.current;
+    const rawRect = el?.getBoundingClientRect();
     return rawRect && rawRect.width > 0 && rawRect.height > 0
       ? { left: rawRect.left, top: rawRect.top, width: rawRect.width, height: rawRect.height }
       : null;
@@ -411,11 +501,15 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const [isPlayButtonStuck, setIsPlayButtonStuck] = useState(false);
   const playButtonRowRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<HTMLDivElement>(null);
+  const heroRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
   const backdropOverlayRef = useRef<HTMLDivElement>(null);
   const heroContentRef = useRef<HTMLDivElement>(null);
+  const heroTitleLockupRef = useRef<HTMLDivElement>(null);
   const heroTitleRef = useRef<HTMLHeadingElement>(null);
+  const heroSubtitleRef = useRef<HTMLParagraphElement>(null);
   const compactTitleRef = useRef<HTMLDivElement>(null);
+  const compactSubtitleRef = useRef<HTMLParagraphElement>(null);
   const useAndroidHeader = isAndroid && !isTvMode;
 
   const lastWatchedEpisodeArtwork = getLastWatchedEpisodeArtwork(currentMedia, historyList);
@@ -931,6 +1025,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       previewFrame: null,
       previewSourceRect: null,
       logoSourceRect: getLogoSourceRect(),
+      subtitleSourceRect: getSubtitleSourceRect(),
     });
   };
 
@@ -1004,6 +1099,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     frame: string;
   } | null>(null);
   const [displayedEpisodeCover, setDisplayedEpisodeCover] = useState<string | null>(null);
+  const [displayedEpisodeSubtitle, setDisplayedEpisodeSubtitle] = useState<string | null>(null);
   const [isInstantPreviewFade, setIsInstantPreviewFade] = useState(false);
   const lastPreviewHoverEndRef = useRef<number | null>(null);
   const [isPreviewLoopReady, setIsPreviewLoopReady] = useState(false);
@@ -1051,6 +1147,39 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     return null;
   }, [hoveredEpisodePlay, isHoveringPlay, effectiveResumeTarget, getEpisodeCoverUrl]);
 
+  const activeEpisodeSubtitle = useMemo(() => {
+    if (currentMedia.type !== 'TV Series') return null;
+    let seasonNum = 0;
+    let episodeNum = 0;
+    let episodeName: string | undefined;
+
+    if (hoveredEpisodePlay && hoveredEpisodePlay.season > 0 && hoveredEpisodePlay.episode > 0) {
+      seasonNum = hoveredEpisodePlay.season;
+      episodeNum = hoveredEpisodePlay.episode;
+      const matchedSeason = currentMedia.seasons?.find(s => Number(s.season_number) === Number(seasonNum));
+      const matchedEpisode = matchedSeason?.episodes?.find(e => Number(e.episode_number) === Number(episodeNum));
+      episodeName = matchedEpisode?.name;
+    } else if (isHoveringPlay && effectiveResumeTarget && effectiveResumeTarget.season > 0 && effectiveResumeTarget.episode > 0) {
+      seasonNum = effectiveResumeTarget.season;
+      episodeNum = effectiveResumeTarget.episode;
+      const matchedSeason = currentMedia.seasons?.find(s => Number(s.season_number) === Number(seasonNum));
+      const matchedEpisode = matchedSeason?.episodes?.find(e => Number(e.episode_number) === Number(episodeNum));
+      episodeName = effectiveResumeTarget.title || matchedEpisode?.name;
+    } else {
+      return null;
+    }
+
+    const padS = String(seasonNum).padStart(2, '0');
+    const padE = String(episodeNum).padStart(2, '0');
+    return `S${padS}E${padE}${episodeName ? ` - ${episodeName}` : ''}`;
+  }, [currentMedia.type, currentMedia.seasons, hoveredEpisodePlay, isHoveringPlay, effectiveResumeTarget]);
+
+  useEffect(() => {
+    if (activeEpisodeSubtitle) {
+      setDisplayedEpisodeSubtitle(activeEpisodeSubtitle);
+    }
+  }, [activeEpisodeSubtitle]);
+
   useEffect(() => {
     if (activeHoverEpisodeCover) {
       setDisplayedEpisodeCover(activeHoverEpisodeCover);
@@ -1061,6 +1190,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     setIsHoveringPlay(false);
     setHoveredEpisodePlay(null);
     setDisplayedEpisodeCover(null);
+    setDisplayedEpisodeSubtitle(null);
     setIsInstantPreviewFade(false);
     lastPreviewHoverEndRef.current = null;
   }, [currentMedia.id]);
@@ -1275,7 +1405,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         title: target.title || resolvedFallbackTitle || target.file.parsed_title || target.file.filename,
         previewFrame: frame,
         previewSourceRect,
-        logoSourceRect: getLogoSourceRect()
+        logoSourceRect: getLogoSourceRect(),
+        subtitleSourceRect: getSubtitleSourceRect()
       });
     }
   };
@@ -1325,10 +1456,17 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     onAutoPlayHandled?.();
   }, [autoPlayFileId, autoPlayRemoteFile, autoPlayPosition, autoPlayOnOpen, localFiles, onAutoPlayHandled, handleTriggerPlay, getSavedPositionFor]);
 
+  const hasAutoFocusedPlayForIdRef = useRef<string | null>(null);
+  const hasPlayButton = Boolean(effectiveResumeTarget);
+
   useEffect(() => {
-    if (isTransitioning || useAndroidHeader) return;
+    if (isTransitioning || useAndroidHeader || !hasPlayButton) {
+      setIsPlayButtonStuck(false);
+      return;
+    }
     const playButtonRow = playButtonRowRef.current;
-    if (!playButtonRow) return;
+    const heroEl = heroRef.current;
+    if (!playButtonRow || !heroEl) return;
 
     let scrollContainer: HTMLElement | null = playButtonRow.parentElement;
     while (scrollContainer && scrollContainer !== document.body) {
@@ -1338,26 +1476,31 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     }
     if (!scrollContainer || scrollContainer === document.body) return;
 
-    // Calculate exactly how far down the row sits inside the scroll view natively
-    const initialOffsetTop = playButtonRow.offsetTop;
-
     const updateStickyState = () => {
-      // 74px is your sticky threshold gap from the top
-      const triggerPoint = initialOffsetTop - 74;
-      const isStuck = scrollContainer.scrollTop >= triggerPoint;
-      
+      const rowStyle = window.getComputedStyle(playButtonRow);
+      const stickyTop = parseFloat(rowStyle.top) || 0;
+      const marginTop = parseFloat(rowStyle.marginTop) || 0;
+      const containerTop = scrollContainer!.getBoundingClientRect().top;
+      const naturalTop = heroEl.getBoundingClientRect().bottom + marginTop;
+      const isStuck = naturalTop <= containerTop + stickyTop + 0.5;
+
       setIsPlayButtonStuck(previousState => previousState === isStuck ? previousState : isStuck);
     };
 
+    const resizeObserver = new ResizeObserver(updateStickyState);
+    resizeObserver.observe(heroEl);
+    resizeObserver.observe(scrollContainer);
+    resizeObserver.observe(playButtonRow);
     scrollContainer.addEventListener('scroll', updateStickyState, { passive: true });
     window.addEventListener('resize', updateStickyState);
     updateStickyState();
 
     return () => {
-      scrollContainer.removeEventListener('scroll', updateStickyState);
+      resizeObserver.disconnect();
+      scrollContainer?.removeEventListener('scroll', updateStickyState);
       window.removeEventListener('resize', updateStickyState);
     };
-  }, [isTransitioning, activeLocalFile, isAvailableLocally, useAndroidHeader]);
+  }, [isTransitioning, hasPlayButton, useAndroidHeader]);
 
   // Set up phone scrolling before paint, including during the opening animation.
   useLayoutEffect(() => {
@@ -1376,9 +1519,6 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     const nativeBackdropScroll = CSS.supports('animation-timeline', 'scroll(nearest block)') &&
       CSS.supports('animation-range', '0px 1px');
 
-    const heroContent = heroContentRef.current;
-    const heroTitle = heroTitleRef.current;
-    const compactTitle = compactTitleRef.current;
     const titleFadeDistance = 96;
     let phoneBackdrop = false;
     let minHeight = 0;
@@ -1390,6 +1530,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     let lastHeight = -1;
     let lastPull = -1;
     let lastProgress = -1;
+    let lastCompactTitle: HTMLElement | null = null;
 
     const update = () => {
       frame = 0;
@@ -1417,18 +1558,25 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         }
       }
 
+      const compactTitle = compactTitleRef.current;
+      const heroTitle = heroTitleRef.current;
+      const heroTitleLockup = heroTitleLockupRef.current;
       if (compactTitle && heroTitle) {
+        if (compactTitle !== lastCompactTitle) {
+          lastCompactTitle = compactTitle;
+          lastProgress = -1;
+        }
         const progress = Math.min(1, Math.max(0, 1 - (collapseEnd - scrollTop) / titleFadeDistance));
         if (progress !== lastProgress) {
           compactTitle.style.setProperty('--mdv-title-progress', String(progress));
-          heroTitle.style.opacity = String(1 - progress);
+          (heroTitleLockup || heroTitle).style.opacity = String(1 - progress);
           lastProgress = progress;
         }
       }
     };
 
     const queueUpdate = () => {
-      if (!frame && (phoneBackdrop || compactTitle)) frame = requestAnimationFrame(update);
+      if (!frame && (phoneBackdrop || compactTitleRef.current)) frame = requestAnimationFrame(update);
     };
 
     const measure = () => {
@@ -1451,7 +1599,10 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
         touchStartY = null;
         pullDistance = 0;
       }
+      const compactTitle = compactTitleRef.current;
       const header = compactTitle?.parentElement;
+      const heroContent = heroContentRef.current;
+      const heroTitle = heroTitleRef.current;
       if (header && compactTitle && heroContent && heroTitle) {
         const headerCenter = parseFloat(getComputedStyle(header).top) + compactTitle.offsetHeight / 2;
         collapseEnd = Math.max(titleFadeDistance,
@@ -1515,6 +1666,9 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
     const observer = new ResizeObserver(handleResize);
     observer.observe(scroll);
+    const heroContent = heroContentRef.current;
+    const heroTitle = heroTitleRef.current;
+    const compactTitle = compactTitleRef.current;
     if (heroContent && compactTitle) observer.observe(heroContent);
     if (heroTitle && compactTitle) observer.observe(heroTitle);
     if (compactTitle) observer.observe(compactTitle);
@@ -1541,8 +1695,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       backdrop.style.removeProperty('--mdv-backdrop-zoom');
       page.style.removeProperty('--mdv-pull-offset');
       page.removeAttribute('data-pull-releasing');
-      compactTitle?.style.removeProperty('--mdv-title-progress');
-      heroTitle?.style.removeProperty('opacity');
+      compactTitleRef.current?.style.removeProperty('--mdv-title-progress');
+      (heroTitleLockupRef.current || heroTitleRef.current)?.style.removeProperty('opacity');
       window.removeEventListener('resize', handleResize);
       scroll.removeEventListener('scroll', queueUpdate);
       scroll.removeEventListener('touchstart', handleTouchStart);
@@ -1552,9 +1706,6 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       scroll.removeEventListener('wheel', handleWheel);
     };
   }, [isTvMode]);
-
-  const hasAutoFocusedPlayForIdRef = useRef<string | null>(null);
-  const hasPlayButton = Boolean(effectiveResumeTarget);
 
   useEffect(() => {
     if (!isTvMode || isTransitioning || activePlayerSession) return;
@@ -2050,7 +2201,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       )}
 
       {/* Pinned Header Bar Actions */}
-      {(!activePlayerSession || useAndroidHeader) && (() => {
+      {(() => {
         const compactBack = isAndroid || isTvMode;
         const backButton = (
           <button
@@ -2259,6 +2410,33 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           </div>
         );
 
+        const compactTitleElement = !isTvMode ? (
+          <div
+            ref={compactTitleRef}
+            className="mdv-compact-title"
+            aria-hidden="true"
+            style={!logoUrl ? { fontFamily: getGenreTitleFontFamily(currentMedia.genres) } : undefined}
+          >
+            {logoUrl ? (
+              <img
+                ref={compactLogoRef}
+                src={logoUrl}
+                alt=""
+                onError={() => setFailedLogoUrl(logoUrl)}
+                className={returningLogoMorph?.src ? 'opacity-0' : undefined}
+              />
+            ) : <span>{currentMedia.title}</span>}
+            {displayedEpisodeSubtitle && (
+              <p
+                ref={compactSubtitleRef}
+                className={`mdv-compact-subtitle ${activeEpisodeSubtitle ? 'opacity-100' : 'opacity-0'}`}
+              >
+                {displayedEpisodeSubtitle}
+              </p>
+            )}
+          </div>
+        ) : null;
+
         if (isAndroid || isTvMode || (typeof document !== 'undefined' && !document.getElementById('titlebar-left'))) {
           return (
             <div className="mdv-header" style={activePlayerSession ? { visibility: 'hidden' } : undefined}>
@@ -2271,24 +2449,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                 } : undefined}
               >
                 {backButton}
-                {useAndroidHeader && (
-                  <div
-                    ref={compactTitleRef}
-                    className="mdv-compact-title"
-                    aria-hidden="true"
-                    style={!logoUrl ? { fontFamily: getGenreTitleFontFamily(currentMedia.genres) } : undefined}
-                  >
-                    {logoUrl ? (
-                      <img
-                        ref={compactLogoRef}
-                        src={logoUrl}
-                        alt=""
-                        onError={() => setFailedLogoUrl(logoUrl)}
-                        className={returningLogoMorph ? 'opacity-0' : undefined}
-                      />
-                    ) : <span>{currentMedia.title}</span>}
-                  </div>
-                )}
+                {useAndroidHeader && compactTitleElement}
                 {optionsMenu}
               </div>
             </div>
@@ -2297,14 +2458,23 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
         return (
           <>
-            <TitleBarPortal target="left">{backButton}</TitleBarPortal>
-            <TitleBarPortal target="right">{optionsMenu}</TitleBarPortal>
+            {!activePlayerSession && (
+              <>
+                <TitleBarPortal target="left">{backButton}</TitleBarPortal>
+                <TitleBarPortal target="right">{optionsMenu}</TitleBarPortal>
+              </>
+            )}
+            <div className="mdv-header mdv-header--desktop" style={activePlayerSession ? { visibility: 'hidden' } : undefined}>
+              <div className="mdv-header-actions mdv-header-actions--desktop">
+                {compactTitleElement}
+              </div>
+            </div>
           </>
         );
       })()}
 
       {/* Scrollable Hero Content */}
-      <div className="mdv-hero">
+      <div ref={heroRef} className="mdv-hero">
         <div
           ref={heroContentRef}
           className="mdv-hero-inner mdv-sidebar-aware"
@@ -2576,23 +2746,34 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
               )}
             </div>
 
-            <h1
-              ref={heroTitleRef}
-              className={`mdv-title-lockup ${logoUrl ? 'py-1' : 'text-4xl sm:text-6xl font-extrabold uppercase text-white tracking-tight drop-shadow-md leading-none'}`}
-              style={!logoUrl ? { fontFamily: getGenreTitleFontFamily(currentMedia.genres) } : undefined}
-            >
-              {logoUrl ? (
-                <img
-                  ref={logoImgRef}
-                  src={logoUrl}
-                  alt={currentMedia.title}
-                  className={`max-h-24 sm:max-h-35 w-auto h-auto max-w-full sm:max-w-md object-contain object-left drop-shadow-[0_10px_10px_rgba(0,0,0,0.8)] ${
-                    returningLogoMorph ? 'opacity-0' : ''
-                  }`}
-                  onError={() => setFailedLogoUrl(logoUrl)}
-                />
-              ) : <span>{currentMedia.title}</span>}
-            </h1>
+            <div ref={heroTitleLockupRef} className="mdv-title-lockup">
+              <h1
+                ref={heroTitleRef}
+                className={logoUrl ? 'py-1' : 'text-4xl sm:text-6xl font-extrabold uppercase text-white tracking-tight drop-shadow-md leading-none'}
+                style={!logoUrl ? { fontFamily: getGenreTitleFontFamily(currentMedia.genres) } : undefined}
+              >
+                {logoUrl ? (
+                  <img
+                    ref={logoImgRef}
+                    src={logoUrl}
+                    alt={currentMedia.title}
+                    className={`max-h-24 sm:max-h-35 w-auto h-auto max-w-full sm:max-w-md object-contain object-left drop-shadow-[0_10px_10px_rgba(0,0,0,0.8)] ${
+                      returningLogoMorph?.src ? 'opacity-0' : ''
+                    }`}
+                    onError={() => setFailedLogoUrl(logoUrl)}
+                  />
+                ) : <span>{currentMedia.title}</span>}
+              </h1>
+              {displayedEpisodeSubtitle && (
+                <div className={`mdv-hero-subtitle-wrap ${activeEpisodeSubtitle ? 'is-open' : ''}`}>
+                  <div className="mdv-hero-subtitle-inner">
+                    <p ref={heroSubtitleRef} className="mdv-hero-subtitle">
+                      {displayedEpisodeSubtitle}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
 
             {currentMedia.genres && currentMedia.genres.length > 0 && (
               <div className="mdv-genres">
@@ -2660,7 +2841,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
             }}
             onClick={() => void handleTriggerPlay()}
             className="mdv-btn mdv-btn-play flex items-center space-x-2"
-            title={resumePeer ? `${effectiveResumeTarget?.label} · ${resumePeer.device.device_name}` : effectiveResumeTarget?.title}
+            title={resumePeer ? `${effectiveResumeTarget?.label} · ${resumePeer.device.device_name}` : undefined}
           >
             <Play className="mdv-icon-lg" fill="currentColor" />
             <span>{resumePeer ? remotePlayLabel : effectiveResumeTarget?.label.toUpperCase()}</span>
@@ -2889,6 +3070,15 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
                                 const epPct = epProg && epProg.duration_seconds > 0
                                   ? Math.min(100, Math.round((epResumePosition / epProg.duration_seconds) * 100)) : 0;
+                                const epWatchedHover = epWatched
+                                  ? formatEpisodeWatchedHover(
+                                      getEpisodeWatchedTimestamp(historyList, season.season_number, ep.episode_number, epProg, outroStart),
+                                      'Watched'
+                                    )
+                                  : undefined;
+                                const epInProgressHover = !epWatched && epResumePosition > 0
+                                  ? formatEpisodeWatchedHover(epProg?.updated_at, 'Last watched')
+                                  : undefined;
 
                                 return (
                                   <div key={ep.episode_number} className="mdv-tile mdv-tile--sm mdv-episode relative group">
@@ -2908,18 +3098,43 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                           </h4>
 
                                           {epWatched ? (
-                                            <span className="bg-emerald-950/80 text-emerald-400 border border-emerald-500/30 text-[10px] font-bold px-1.5 py-0.5 rounded flex items-center space-x-1 shrink-0">
+                                            <span
+                                              title={epWatchedHover}
+                                              className="bg-emerald-950/80 text-emerald-400 border border-emerald-500/30 text-[10px] font-bold px-1.5 py-0.5 rounded flex items-center space-x-1 shrink-0"
+                                            >
                                               <CheckCircle2 className="w-3 h-3" />
                                               <span>Watched</span>
                                             </span>
                                           ) : (
-                                            <span className="bg-[#1e212d] text-gray-400 border border-[#2f3448] text-[10px] font-medium px-1.5 py-0.5 rounded shrink-0">
+                                            <span
+                                              title={epInProgressHover}
+                                              className="bg-[#1e212d] text-gray-400 border border-[#2f3448] text-[10px] font-medium px-1.5 py-0.5 rounded shrink-0"
+                                            >
                                               {epResumePosition > 0 ? 'In progress' : 'Unwatched'}
                                             </span>
                                           )}
                                         </div>
 
-                                        {ep.air_date && <span className="mdv-episode-date text-xs text-gray-400 shrink-0">{ep.air_date}</span>}
+                                        <div className="flex items-center gap-2 shrink-0">
+                                          {ep.air_date && <span className="mdv-episode-date text-xs text-gray-400 shrink-0">{ep.air_date}</span>}
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              toggleEpisodeWatchStatus(season.season_number, ep.episode_number, epWatched);
+                                            }}
+                                            className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 transition-all cursor-pointer ${
+                                              epWatched
+                                                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-400 hover:bg-emerald-500/30'
+                                                : 'bg-[#181a26]/70 border-[#2f3448] text-gray-500 hover:border-emerald-400/60 hover:text-emerald-300'
+                                            }`}
+                                            title={epWatched ? 'Mark as Unwatched' : 'Mark as Watched'}
+                                            aria-label={epWatched ? `Mark episode ${ep.episode_number} as unwatched` : `Mark episode ${ep.episode_number} as watched`}
+                                            aria-pressed={epWatched}
+                                          >
+                                            <Check className="w-3.5 h-3.5" />
+                                          </button>
+                                        </div>
                                       </div>
 
                                       {ep.overview && (
@@ -2989,7 +3204,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                                         position: epResumePosition,
                                                         title: ep.name || "",
                                                         previewFrame: epResumePosition > 0 ? getCachedVideoFrame(activeEpFile.path, epResumePosition) : null,
-                                                        logoSourceRect: getLogoSourceRect()
+                                                        logoSourceRect: getLogoSourceRect(),
+                                                        subtitleSourceRect: getSubtitleSourceRect()
                                                       });
                                                     }
                                                   }
@@ -3099,22 +3315,11 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                               <button
                                                 onClick={() => {
                                                   setActiveEpMenu(null);
-                                                  toggleEpisodeWatchStatus(season.season_number, ep.episode_number, epWatched);
-                                                }}
-                                                className="w-full text-left px-3 py-2 text-gray-200 hover:bg-[#7A4509]/50 hover:text-[#E27D12] flex items-center space-x-2 transition-colors cursor-pointer"
-                                              >
-                                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                                                <span>{epWatched ? 'Mark as Unwatched' : 'Mark as Watched'}</span>
-                                              </button>
-
-                                              <button
-                                                onClick={() => {
-                                                  setActiveEpMenu(null);
                                                   setLinkEpTarget({ season: season.season_number, episode: ep.episode_number });
                                                   setFilePathError('');
                                                   setFileMatchToReview(null);
                                                 }}
-                                                className="w-full text-left px-3 py-2 text-gray-200 hover:bg-[#7A4509]/50 hover:text-[#E27D12] flex items-center space-x-2 transition-colors cursor-pointer border-t border-[#232736]"
+                                                className="w-full text-left px-3 py-2 text-gray-200 hover:bg-[#7A4509]/50 hover:text-[#E27D12] flex items-center space-x-2 transition-colors cursor-pointer"
                                               >
                                                 <LinkIcon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                                                 <span>Link / Reassign File</span>
@@ -3547,7 +3752,8 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                                 position: position,
                                 title: episodeName || "",
                                 previewFrame: position > 0 ? getCachedVideoFrame(lf.path, position) : null,
-                                logoSourceRect: getLogoSourceRect()
+                                logoSourceRect: getLogoSourceRect(),
+                                subtitleSourceRect: getSubtitleSourceRect()
                               });
                             }
                           }}
@@ -4155,20 +4361,43 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
       {/* Returning Logo Morph Transition from Video Player */}
       {returningLogoMorph && typeof document !== 'undefined' && createPortal(
-        <img
-          src={returningLogoMorph.src}
-          alt=""
-          aria-hidden="true"
-          className="fixed pointer-events-none z-[9999] object-contain object-left drop-shadow-[0_10px_10px_rgba(0,0,0,0.8)]"
-          style={{
-            left: returningLogoMorph.rect.left,
-            top: returningLogoMorph.rect.top,
-            width: returningLogoMorph.rect.width,
-            height: returningLogoMorph.rect.height,
-            transition:
-              'left 420ms cubic-bezier(0.22, 1, 0.36, 1), top 420ms cubic-bezier(0.22, 1, 0.36, 1), width 420ms cubic-bezier(0.22, 1, 0.36, 1), height 420ms cubic-bezier(0.22, 1, 0.36, 1)'
-          }}
-        />,
+        <>
+          {returningLogoMorph.src && returningLogoMorph.rect && (
+            <img
+              src={returningLogoMorph.src}
+              alt=""
+              aria-hidden="true"
+              className="fixed pointer-events-none z-[9999] object-contain object-left drop-shadow-[0_10px_10px_rgba(0,0,0,0.8)]"
+              style={{
+                left: returningLogoMorph.rect.left,
+                top: returningLogoMorph.rect.top,
+                width: returningLogoMorph.rect.width,
+                height: returningLogoMorph.rect.height,
+                transition:
+                  'left 420ms cubic-bezier(0.22, 1, 0.36, 1), top 420ms cubic-bezier(0.22, 1, 0.36, 1), width 420ms cubic-bezier(0.22, 1, 0.36, 1), height 420ms cubic-bezier(0.22, 1, 0.36, 1)'
+              }}
+            />
+          )}
+          {returningLogoMorph.subtitle && (
+            <div
+              aria-hidden="true"
+              className="fixed pointer-events-none z-[9999] whitespace-nowrap text-sm lg:text-base font-bold text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]"
+              style={{
+                left: returningLogoMorph.subtitle.left,
+                top: returningLogoMorph.subtitle.top,
+                transformOrigin: 'top left',
+                opacity: returningLogoMorph.subtitle.active && returningLogoMorph.subtitle.fadeOut ? 0 : 0.9,
+                transform: returningLogoMorph.subtitle.active
+                  ? `translate3d(0px, 0px, 0) scale(${returningLogoMorph.subtitle.scale})`
+                  : `translate3d(${returningLogoMorph.subtitle.dx}px, ${returningLogoMorph.subtitle.dy}px, 0) scale(1)`,
+                transition:
+                  'transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 320ms ease-out'
+              }}
+            >
+              {returningLogoMorph.subtitle.text}
+            </div>
+          )}
+        </>,
         document.body
       )}
 
@@ -4185,6 +4414,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           previewSourceRect={activePlayerSession.previewSourceRect}
           logoUrl={logoUrl}
           logoSourceRect={activePlayerSession.logoSourceRect}
+          subtitleSourceRect={activePlayerSession.subtitleSourceRect}
           onRecoverStream={async (file,position) => {
             if (!file.remoteOwnerId) return false;
             const prepared = await syncEngine.preparePeerFile(file.remoteOwnerId,currentMedia.id,file.id);
@@ -4194,17 +4424,53 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
           }}
           allLocalFiles={allPlayableFiles}
           initialFillToScreen={fillVideoToScreen}
-          onClose={(exitLogoRect) => {
+          onClose={(exitLogoRect, exitSubtitle) => {
             setActivePlayerSession(null);
             const targetRect = exitLogoRect && getLogoSourceRect();
-            if (exitLogoRect && logoUrl && targetRect) {
+            const hoveredSubRect = exitSubtitle ? getSubtitleSourceRect() : null;
+            const subTargetLeft = hoveredSubRect
+              ? hoveredSubRect.left
+              : targetRect
+                ? targetRect.left
+                : exitSubtitle?.rect.left ?? 0;
+            const subTargetTop = hoveredSubRect
+              ? hoveredSubRect.top
+              : targetRect
+                ? targetRect.top + targetRect.height + 6
+                : exitSubtitle?.rect.top ?? 0;
+            const subTargetScale = hoveredSubRect && exitSubtitle && exitSubtitle.rect.height > 0
+              ? hoveredSubRect.height / exitSubtitle.rect.height
+              : 1;
+
+            if ((exitLogoRect && logoUrl && targetRect) || exitSubtitle) {
               if (returningLogoTimerRef.current) {
                 clearTimeout(returningLogoTimerRef.current);
               }
-              setReturningLogoMorph({ src: logoUrl, rect: exitLogoRect });
+              setReturningLogoMorph({
+                src: exitLogoRect && logoUrl && targetRect ? logoUrl : undefined,
+                rect: exitLogoRect && logoUrl && targetRect ? exitLogoRect : undefined,
+                subtitle: exitSubtitle ? {
+                  text: exitSubtitle.text,
+                  left: subTargetLeft,
+                  top: subTargetTop,
+                  dx: exitSubtitle.rect.left - subTargetLeft,
+                  dy: exitSubtitle.rect.top - subTargetTop,
+                  scale: 1,
+                  active: false,
+                  fadeOut: !hoveredSubRect
+                } : null
+              });
               requestAnimationFrame(() => {
                 requestAnimationFrame(() => {
-                  setReturningLogoMorph(prev => prev ? { ...prev, rect: targetRect } : null);
+                  setReturningLogoMorph(prev => prev ? {
+                    ...prev,
+                    rect: targetRect && prev.rect ? targetRect : prev.rect,
+                    subtitle: prev.subtitle ? {
+                      ...prev.subtitle,
+                      active: true,
+                      scale: subTargetScale
+                    } : null
+                  } : null);
                 });
               });
               returningLogoTimerRef.current = setTimeout(() => {

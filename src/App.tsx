@@ -944,6 +944,15 @@ export function App() {
           cardWidth = r.width;
           cardHeight = r.height;
         }
+        const latestImg = targetCardEl.querySelector<HTMLImageElement>('img');
+        const latestImgUrl = latestImg?.currentSrc || latestImg?.src;
+        if (latestImgUrl && itemLayer) {
+          const snapshotImg = itemLayer.querySelector<HTMLImageElement>('img');
+          if (snapshotImg && snapshotImg.src !== latestImgUrl) {
+            snapshotImg.src = latestImgUrl;
+          }
+          setItemSnapshot(prev => prev ? { ...prev, activeImageUrl: latestImgUrl } : prev);
+        }
       }
 
       const isLandscape = cardWidth > cardHeight;
@@ -1605,7 +1614,7 @@ export function App() {
                     src={
                       itemSnapshot.landscape
                         ? (itemSnapshot.activeImageUrl || itemSnapshot.backdrop || itemSnapshot.poster)
-                        : (itemSnapshot.poster || itemSnapshot.activeImageUrl || itemSnapshot.backdrop)
+                        : (itemSnapshot.activeImageUrl || itemSnapshot.poster || itemSnapshot.backdrop)
                     }
                     alt=""
                     className="w-full h-full object-cover"

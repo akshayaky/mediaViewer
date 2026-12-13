@@ -267,10 +267,12 @@ export const MediaGridView: React.FC<MediaGridViewProps> = React.memo(({
       console.error('Failed to load media view preferences:', error);
     });
     window.addEventListener('library-scanned', handleScanned);
+    window.addEventListener('veyview:media-progress-updated', handleScanned);
     window.addEventListener('focus', handleScanned);
     return () => {
       ++availabilityCheck.current;
       window.removeEventListener('library-scanned', handleScanned);
+      window.removeEventListener('veyview:media-progress-updated', handleScanned);
       window.removeEventListener('focus', handleScanned);
     };
   }, []);

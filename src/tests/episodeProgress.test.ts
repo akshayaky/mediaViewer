@@ -3,6 +3,7 @@ import {
   calculateResumeTarget,
   getHighQualityBackdropUrl,
   getLastWatchedEpisodeArtwork,
+  getResumeSeasonPoster,
   isEpisodeWatched,
   OUTRO_COMPLETION_HISTORY_PREFIX
 } from '../helper/episodeProgress';
@@ -449,5 +450,98 @@ describe('calculateResumeTarget', () => {
       expect(target?.label).toBe('Play Next S01E04');
       expect(target?.file.id).toBe('f-4');
     });
+  });
+});
+
+describe('getResumeSeasonPoster', () => {
+  const dummyFile: LocalFile = {
+    id: 'f-1',
+    media_id: media.id,
+    path: '/path/to/ep.mkv',
+    filename: 'ep.mkv',
+    extension: 'mkv',
+    size: 1000,
+    discovered_at: '',
+    last_seen_at: '',
+    exists: true,
+    file_type: 'tv_episode'
+  };
+
+  it('returns undefined when no local files or watched history exist', () => {
+    expect(getResumeSeasonPoster(media, [], [])).toBeUndefined();
+  });
+
+  it('uses the watched episode season poster even when no local files exist', () => {
+    const history = [watchedEpisode(2, 1, '2026-12-13T10:00:00Z')];
+    expect(getResumeSeasonPoster(media, [], [], history)).toBe('season-2.jpg');
+  });
+
+  it('prefers a newer watched episode season poster over an older in-progress local resume when no local files exist for that season', () => {
+    const s1File: LocalFile = { ...dummyFile, id: 'f-s1e1', season: 1, episode: 1 };
+    const s1InProgress: PlaybackProgress = {
+      id: 'p-1',
+      media_id: media.id,
+      season: 1,
+      episode: 1,
+      position_seconds: 300,
+      duration_seconds: 1800,
+      is_completed: false,
+      updated_at: '2026-12-13T09:00:00Z'
+    };
+    const s2Watched = watchedEpisode(2, 1, '2026-12-13T10:00:00Z');
+
+    expect(getResumeSeasonPoster(media, [s1File], [s1InProgress], [s2Watched])).toBe('season-2.jpg');
+  });
+
+  it('prefers the local resume season poster when local playback happened after an earlier watched episode', () => {
+    const s1File: LocalFile = { ...dummyFile, id: 'f-s1e1', season: 1, episode: 1 };
+    const s1InProgress: PlaybackProgress = {
+      id: 'p-1',
+      media_id: media.id,
+      season: 1,
+      episode: 1,
+      position_seconds: 300,
+      duration_seconds: 1800,
+      is_completed: false,
+      updated_at: '2026-12-13T11:00:00Z'
+    };
+    const s2Watched = watchedEpisode(2, 1, '2026-12-13T10:00:00Z');
+
+    expect(getResumeSeasonPoster(media, [s1File], [s1InProgress], [s2Watched])).toBe('season-1.jpg');
+  });
+
+  it('prefers a newer watched episode over an older completed local episode', () => {
+    const s1File1: LocalFile = { ...dummyFile, id: 'f-s1e1', season: 1, episode: 1 };
+    const s1File2: LocalFile = { ...dummyFile, id: 'f-s1e2', season: 1, episode: 2 };
+    const s1Completed: PlaybackProgress = {
+      id: 'p-1',
+      media_id: media.id,
+      season: 1,
+      episode: 1,
+      position_seconds: 1800,
+      duration_seconds: 1800,
+      is_completed: true,
+      updated_at: '2026-12-13T09:00:00Z'
+    };
+    const s2Watched = watchedEpisode(2, 1, '2026-12-13T10:00:00Z');
+
+    expect(getResumeSeasonPoster(media, [s1File1, s1File2], [s1Completed], [s2Watched])).toBe('season-2.jpg');
+  });
+
+  it('advances to the next season poster when finishing the previous season and next season files exist locally', () => {
+    const s1File2: LocalFile = { ...dummyFile, id: 'f-s1e2', season: 1, episode: 2 };
+    const s2File1: LocalFile = { ...dummyFile, id: 'f-s2e1', season: 2, episode: 1 };
+    const s1Completed: PlaybackProgress = {
+      id: 'p-1',
+      media_id: media.id,
+      season: 1,
+      episode: 2,
+      position_seconds: 1800,
+      duration_seconds: 1800,
+      is_completed: true,
+      updated_at: '2026-12-13T09:00:00Z'
+    };
+
+    expect(getResumeSeasonPoster(media, [s1File2, s2File1], [s1Completed], [])).toBe('season-2.jpg');
   });
 });

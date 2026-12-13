@@ -347,6 +347,9 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
     setState(mediaState);
     setAllProgress(progress);
     setAllSkipSegments(skipSegments);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('veyview:media-progress-updated', { detail: { mediaId: currentMedia.id } }));
+    }
   }, [currentMedia.id]);
 
   const handleManualMetadataRefresh = async () => {
@@ -571,6 +574,9 @@ export function useMediaDetail(initialMedia: Media, isTransitioning = false, ini
   const linkFileToEpisode = async (fileId: string, seasonNumber: number, episodeNumber: number) => {
     await dbService.updateLocalFileAssociation(fileId, currentMedia.id, seasonNumber, episodeNumber);
     await refreshLocalFiles();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('veyview:media-progress-updated', { detail: { mediaId: currentMedia.id } }));
+    }
   };
 
   const getResumeTarget = useCallback(() => {
