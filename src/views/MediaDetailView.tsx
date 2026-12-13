@@ -1099,16 +1099,16 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
   const hoverPreviewTarget = useMemo(() => {
     if (!isHoveringBackdropPreview || currentMedia.type === 'VideoGame') return null;
-    if (hoveredEpisodePlay?.filePath) {
+    if (hoveredEpisodePlay?.filePath && hoveredEpisodePlay.position > 0) {
       return {
         filePath: hoveredEpisodePlay.filePath,
-        startTime: Math.max(0, hoveredEpisodePlay.position || 0),
+        startTime: hoveredEpisodePlay.position,
       };
     }
-    if (isHoveringPlay && resumeTarget?.file?.path) {
+    if (isHoveringPlay && resumeTarget?.file?.path && resumeTarget.hasSavedProgress && resumeTarget.position > 0) {
       return {
         filePath: resumeTarget.file.path,
-        startTime: Math.max(0, resumeTarget.position || 0),
+        startTime: resumeTarget.position,
       };
     }
     return null;
@@ -1119,6 +1119,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     hoveredEpisodePlay?.position,
     isHoveringPlay,
     resumeTarget?.file?.path,
+    resumeTarget?.hasSavedProgress,
     resumeTarget?.position,
   ]);
 
