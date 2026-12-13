@@ -1302,6 +1302,7 @@ mod windows_platform {
 // An OS lock releases automatically on crash. Only its owner may recover and track.
 struct TrackerDatabase {
     path: PathBuf,
+    registry_conn: Connection,
     _lock: std::fs::File,
 }
 
@@ -1326,8 +1327,16 @@ impl TrackerDatabase {
         recover_interrupted_sessions_in_conn(&conn, &device_id)?;
         Ok(Some(Self {
             path: path.to_owned(),
+            registry_conn: conn,
             _lock: lock,
         }))
+    }
+
+    // SQLite data_version is only comparable across reads on the same connection.
+    fn data_version(&self) -> Option<i64> {
+        self.registry_conn
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+            .ok()
     }
 }
 
@@ -1906,6 +1915,9 @@ fn sync_snapshots_and_tray(
 ) {
     let dtos: Vec<ActiveGameSessionDto> = active_sessions.values().map(ActiveSession::to_dto).collect();
     if let Ok(mut guard) = snapshots_ref.lock() {
+        if guard.is_empty() && dtos.is_empty() {
+            return;
+        }
         *guard = dtos.clone();
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1953,6 +1965,7 @@ fn run_tracker_loop(
 
     let mut requested_db = fallback_db_path.filter(|path| path.is_file());
     let mut database: Option<TrackerDatabase> = None;
+    let mut registry_version = None;
     let mut finished = Vec::new();
 
     loop {
@@ -2030,9 +2043,10 @@ fn run_tracker_loop(
                 }
             }
         }
-        let Some(TrackerDatabase { path: db_path, .. }) = &database else {
+        let Some(db) = &database else {
             continue;
         };
+        let db_path = &db.path;
 
         // Handle system suspend/resume transitions
         let current_suspended = is_suspended.load(Ordering::SeqCst);
@@ -2085,6 +2099,8 @@ fn run_tracker_loop(
         if last_manifest_refresh.elapsed() >= Duration::from_secs(MANIFEST_REFRESH_INTERVAL_SECS) {
             manifests = load_launcher_manifests();
             last_manifest_refresh = Instant::now();
+            // Recheck shortcuts and local files even if SQLite did not change.
+            registry_version = None;
         }
 
         // 1. Check active game sessions (every 5s)
@@ -2240,12 +2256,16 @@ fn run_tracker_loop(
             let should_scan = !pending_launches.is_empty() || should_scan_external;
 
             if should_scan {
-                // Refresh registry from SQLite periodically on external scans
+                // Keep detecting external games every 15s, but avoid repeatedly
+                // reading every registered game and parsing the same shortcuts.
                 if should_scan_external {
-                    if let Ok(conn) = open_db(db_path) {
-                        if let Ok(reg) = load_registry_from_conn(&conn, &manifests) {
+                    let version = db.data_version();
+                    if force_scan || version.is_none() || version != registry_version {
+                        registry_version = None;
+                        if let Ok(reg) = load_registry_from_conn(&db.registry_conn, &manifests) {
                             if let Ok(mut guard) = registry_ref.lock() {
                                 *guard = reg;
+                                registry_version = version;
                             }
                         }
                     }
@@ -2677,7 +2697,10 @@ mod tests {
         )
         .unwrap();
         let owner = TrackerDatabase::acquire(&path).unwrap().unwrap();
+        let before = owner.data_version().unwrap();
+        assert_eq!(owner.data_version(), Some(before));
         insert_session_db(&conn, &test_session()).unwrap();
+        assert_ne!(owner.data_version().unwrap(), before);
         assert!(TrackerDatabase::acquire(&path).unwrap().is_none());
         let status = || {
             conn.query_row("SELECT status FROM game_sessions", [], |r| {

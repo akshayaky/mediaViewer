@@ -23,7 +23,7 @@ interface MediaRailProps {
   revision?: number;
 }
 
-export const MediaRail: React.FC<MediaRailProps> = ({
+export const MediaRail: React.FC<MediaRailProps> = React.memo(function MediaRail({
   title,
   subtitle,
   loadPage,
@@ -35,7 +35,7 @@ export const MediaRail: React.FC<MediaRailProps> = ({
   onPreviewStart,
   onPreviewEnd,
   revision = 0
-}) => {
+}: MediaRailProps) {
   const { isTvMode } = useTvMode();
   const sectionRef = useRef<HTMLElement>(null);
   const entriesRef = useRef<HomeRailPage['entries']>([]);
@@ -225,4 +225,4 @@ export const MediaRail: React.FC<MediaRailProps> = ({
       {!hasMore && entries.length > 0 && <span className="sr-only">End of {title.toLowerCase()} items</span>}
     </section>
   );
-};
+});

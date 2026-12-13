@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -32,8 +32,7 @@ pub struct SyncHttpResponsePayload {
 }
 
 pub struct SyncServerState {
-    running: Arc<AtomicBool>,
-    port: Arc<AtomicU16>,
+    listener: crate::listener::Listener,
     next_id: AtomicU64,
     pending: Arc<Mutex<HashMap<String, mpsc::Sender<SyncHttpResponsePayload>>>>,
 }
@@ -41,8 +40,7 @@ pub struct SyncServerState {
 impl SyncServerState {
     pub fn new() -> Self {
         Self {
-            running: Arc::new(AtomicBool::new(false)),
-            port: Arc::new(AtomicU16::new(0)),
+            listener: crate::listener::Listener::default(),
             next_id: AtomicU64::new(1),
             pending: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -96,72 +94,29 @@ pub fn sync_server_get_local_ips() -> Vec<String> {
 }
 
 #[tauri::command]
-pub fn sync_server_start(
+pub async fn sync_server_start(
     app: AppHandle,
     state: State<'_, SyncServerState>,
     preferred_port: Option<u16>,
 ) -> Result<u16, String> {
-    if state.running.load(Ordering::SeqCst) {
-        let current = state.port.load(Ordering::SeqCst);
-        if current > 0 {
-            return Ok(current);
-        }
-    }
-
-    let bind_port = preferred_port.unwrap_or(47890);
-    let listener = TcpListener::bind(("0.0.0.0", bind_port))
-        .or_else(|_| TcpListener::bind("0.0.0.0:0"))
-        .map_err(|e| format!("Failed to bind LAN sync listener: {e}"))?;
-
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| format!("Failed to configure nonblocking listener: {e}"))?;
-
-    let actual_port = listener
-        .local_addr()
-        .map_err(|e| format!("Failed to inspect listener address: {e}"))?
-        .port();
-
-    state.running.store(true, Ordering::SeqCst);
-    state.port.store(actual_port, Ordering::SeqCst);
-
-    let running = Arc::clone(&state.running);
-    let port_ref = Arc::clone(&state.port);
     let pending = Arc::clone(&state.pending);
-    let next_id_base = state.next_id.fetch_add(1, Ordering::SeqCst);
-    let local_counter = Arc::new(AtomicU64::new(next_id_base * 100_000));
-
-    thread::spawn(move || {
-        while running.load(Ordering::SeqCst) {
-            match listener.accept() {
-                Ok((mut stream, addr)) => {
-                    let app_clone = app.clone();
-                    let pending_clone = Arc::clone(&pending);
-                    let req_num = local_counter.fetch_add(1, Ordering::SeqCst);
-                    let req_id = format!("sync_req_{req_num}");
-                    thread::spawn(move || {
-                        handle_sync_connection(&mut stream, addr, req_id, &app_clone, &pending_clone);
-                    });
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(40));
-                }
-                Err(_) => {
-                    thread::sleep(Duration::from_millis(100));
-                }
-            }
-        }
-        port_ref.store(0, Ordering::SeqCst);
-    });
-
-    Ok(actual_port)
+    let counter = AtomicU64::new(state.next_id.fetch_add(1, Ordering::SeqCst) * 100_000);
+    let port = preferred_port.unwrap_or(47890);
+    state.listener.start(Ipv4Addr::UNSPECIFIED, port, move |mut stream, addr| {
+        let app_clone = app.clone();
+        let pending_clone = Arc::clone(&pending);
+        let req_num = counter.fetch_add(1, Ordering::SeqCst);
+        let req_id = format!("sync_req_{req_num}");
+        thread::spawn(move || {
+            handle_sync_connection(&mut stream, addr, req_id, &app_clone, &pending_clone);
+        });
+    }).await
 }
 
 #[tauri::command]
-pub fn sync_server_stop(state: State<'_, SyncServerState>) -> Result<(), String> {
+pub async fn sync_server_stop(state: State<'_, SyncServerState>) -> Result<(), String> {
     crate::discovery::stop();
-    state.running.store(false, Ordering::SeqCst);
-    state.port.store(0, Ordering::SeqCst);
+    state.listener.stop().await;
     if let Ok(mut map) = state.pending.lock() {
         map.clear();
     }

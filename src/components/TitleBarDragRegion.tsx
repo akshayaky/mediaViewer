@@ -249,8 +249,8 @@ export const TitleBarDragRegion: React.FC<TitleBarDragRegionProps> = ({
               onClick={handleClose}
               onMouseDown={(e) => e.stopPropagation()}
               className="titlebar-control-btn btn-close"
-              title="Close"
-              aria-label="Close"
+              title="Hide in system tray"
+              aria-label="Hide in system tray"
               data-tauri-drag-region="false"
             >
               <X className="w-4 h-4" />

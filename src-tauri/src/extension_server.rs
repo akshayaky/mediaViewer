@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::net::{SocketAddr, Ipv4Addr, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -35,8 +35,7 @@ pub struct ExtensionHttpResponsePayload {
 }
 
 pub struct ExtensionServerState {
-    running: Arc<AtomicBool>,
-    port: Arc<AtomicU16>,
+    listener: crate::listener::Listener,
     token: Arc<Mutex<String>>,
     next_id: AtomicU64,
     pending: Arc<Mutex<HashMap<String, mpsc::Sender<ExtensionHttpResponsePayload>>>>,
@@ -45,8 +44,7 @@ pub struct ExtensionServerState {
 impl ExtensionServerState {
     pub fn new() -> Self {
         Self {
-            running: Arc::new(AtomicBool::new(false)),
-            port: Arc::new(AtomicU16::new(0)),
+            listener: crate::listener::Listener::default(),
             token: Arc::new(Mutex::new(String::new())),
             next_id: AtomicU64::new(1),
             pending: Arc::new(Mutex::new(HashMap::new())),
@@ -94,7 +92,7 @@ fn is_allowed_route(method: &str, path: &str) -> bool {
 }
 
 #[tauri::command]
-pub fn extension_server_start(
+pub async fn extension_server_start(
     app: AppHandle,
     state: State<'_, ExtensionServerState>,
     token: String,
@@ -111,69 +109,27 @@ pub fn extension_server_start(
         return Err("Extension token lock poisoned".to_string());
     }
 
-    if state.running.load(Ordering::SeqCst) {
-        let current = state.port.load(Ordering::SeqCst);
-        if current > 0 {
-            return Ok(current);
-        }
-    }
-
-    let bind_port = preferred_port.unwrap_or(DEFAULT_EXTENSION_PORT);
-    let listener = TcpListener::bind(("127.0.0.1", bind_port))
-        .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
-        .map_err(|e| format!("Failed to bind local extension listener on 127.0.0.1: {e}"))?;
-
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| format!("Failed to configure nonblocking extension listener: {e}"))?;
-
-    let actual_port = listener
-        .local_addr()
-        .map_err(|e| format!("Failed to inspect extension listener address: {e}"))?
-        .port();
-
-    state.running.store(true, Ordering::SeqCst);
-    state.port.store(actual_port, Ordering::SeqCst);
-
-    let running = Arc::clone(&state.running);
-    let port_ref = Arc::clone(&state.port);
-    let token_ref = Arc::clone(&state.token);
     let pending = Arc::clone(&state.pending);
-    let next_id_base = state.next_id.fetch_add(1, Ordering::SeqCst);
-    let local_counter = Arc::new(AtomicU64::new(next_id_base * 100_000));
-
-    thread::spawn(move || {
-        while running.load(Ordering::SeqCst) {
-            match listener.accept() {
-                Ok((mut stream, addr)) => {
-                    let app_clone = app.clone();
-                    let token_clone = Arc::clone(&token_ref);
-                    let pending_clone = Arc::clone(&pending);
-                    let req_num = local_counter.fetch_add(1, Ordering::SeqCst);
-                    let req_id = format!("ext_req_{req_num}");
-                    thread::spawn(move || {
-                        handle_extension_connection(
-                            &mut stream,
-                            addr,
-                            req_id,
-                            &app_clone,
-                            &token_clone,
-                            &pending_clone,
-                        );
-                    });
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(40));
-                }
-                Err(_) => {
-                    thread::sleep(Duration::from_millis(100));
-                }
-            }
-        }
-        port_ref.store(0, Ordering::SeqCst);
-    });
-
-    Ok(actual_port)
+    let token_ref = Arc::clone(&state.token);
+    let counter = AtomicU64::new(state.next_id.fetch_add(1, Ordering::SeqCst) * 100_000);
+    let port = preferred_port.unwrap_or(DEFAULT_EXTENSION_PORT);
+    state.listener.start(Ipv4Addr::LOCALHOST, port, move |mut stream, addr| {
+        let app_clone = app.clone();
+        let token_clone = Arc::clone(&token_ref);
+        let pending_clone = Arc::clone(&pending);
+        let req_num = counter.fetch_add(1, Ordering::SeqCst);
+        let req_id = format!("ext_req_{req_num}");
+        thread::spawn(move || {
+            handle_extension_connection(
+                &mut stream,
+                addr,
+                req_id,
+                &app_clone,
+                &token_clone,
+                &pending_clone,
+            );
+        });
+    }).await
 }
 
 #[tauri::command]
@@ -194,9 +150,8 @@ pub fn extension_server_set_token(
 }
 
 #[tauri::command]
-pub fn extension_server_stop(state: State<'_, ExtensionServerState>) -> Result<(), String> {
-    state.running.store(false, Ordering::SeqCst);
-    state.port.store(0, Ordering::SeqCst);
+pub async fn extension_server_stop(state: State<'_, ExtensionServerState>) -> Result<(), String> {
+    state.listener.stop().await;
     if let Ok(mut map) = state.pending.lock() {
         map.clear();
     }

@@ -2,184 +2,92 @@ import { useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 
-export function useDominantColor(imageSrc?: string | null) {
-  const [rgb, setRgb] = useState<[number, number, number] | null>(null);
-  useEffect(() => {
-    if (!imageSrc) {
-      setRgb(null);
-      return;
-    }
-
-    let cancelled = false;
-    let objectUrl = "";
-
-    const extractColor = async () => {
-      try {
-        const isInlineUrl = imageSrc.startsWith('data:') || imageSrc.startsWith('blob:');
-        let resolvedSrc = imageSrc;
-
-        if (!isInlineUrl) {
-          const isLocalHttp = imageSrc.startsWith('http://127.0.0.1') || imageSrc.startsWith('http://localhost');
-          const fetcher = isTauri() && !isLocalHttp ? tauriFetch : fetch;
-          const response = await fetcher(imageSrc);
-
-          if (!response.ok) {
-            throw new Error(`Image request failed: ${response.status}`);
-          }
-
-          const blob = await response.blob();
-          objectUrl = URL.createObjectURL(blob);
-          resolvedSrc = objectUrl;
-        }
-
-        const img = new Image();
-
-        img.onload = () => {
-          if (cancelled) return;
-
-          const canvas = document.createElement("canvas");
-          canvas.width = 32;
-          canvas.height = 32;
-
-          const ctx = canvas.getContext("2d");
-          if (!ctx) return;
-
-          ctx.drawImage(img, 0, 0, 32, 32);
-
-          const pixels = ctx.getImageData(0, 0, 32, 32).data;
-
-          let r = 0, g = 0, b = 0, count = 0;
-
-          for (let i = 0; i < pixels.length; i += 4) {
-            if (pixels[i + 3] < 128) continue;
-
-            r += pixels[i];
-            g += pixels[i + 1];
-            b += pixels[i + 2];
-            count++;
-          }
-
-          if (count && !cancelled) {
-            setRgb([
-              Math.round(r / count),
-              Math.round(g / count),
-              Math.round(b / count),
-            ]);
-          }
-        };
-
-        img.onerror = () => {
-          if (!cancelled) {
-            console.error("Failed to decode image");
-          }
-        };
-
-        img.src = resolvedSrc;
-      } catch (error) {
-        if (!cancelled) {
-          console.error("Color extraction failed:", error);
-        }
-      }
-    };
-
-    extractColor();
-
-    return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [imageSrc]);
-
-  return rgb;
-}
-
-/**
- * Samples average relative luminance (0..1) of non-transparent pixels in a logo image
- * using an offscreen canvas so very dark logos can receive a light outer glow.
- */
-export function useLogoLuminance(imageSrc?: string | null): { isDarkLogo: boolean } {
-  const [isDarkLogo, setIsDarkLogo] = useState(false);
-
-  useEffect(() => {
-    if (!imageSrc) {
-      setIsDarkLogo(false);
-      return;
-    }
-
-    let cancelled = false;
-    let objectUrl = "";
-
-    const sampleLuminance = async () => {
-      try {
-        const isInlineUrl = imageSrc.startsWith('data:') || imageSrc.startsWith('blob:');
-        let resolvedSrc = imageSrc;
-
-        if (!isInlineUrl) {
-          const isLocalHttp = imageSrc.startsWith('http://127.0.0.1') || imageSrc.startsWith('http://localhost');
-          const fetcher = isTauri() && !isLocalHttp ? tauriFetch : fetch;
-          const response = await fetcher(imageSrc);
-          if (!response.ok) {
-            throw new Error(`Logo request failed: ${response.status}`);
-          }
-
-          const blob = await response.blob();
-          objectUrl = URL.createObjectURL(blob);
-          resolvedSrc = objectUrl;
-        }
-
-        const img = new Image();
-        img.onload = () => {
-          if (cancelled) return;
-          const canvas = document.createElement("canvas");
-          canvas.width = 48;
-          canvas.height = 48;
-          const ctx = canvas.getContext("2d");
-          if (!ctx) return;
-
-          ctx.drawImage(img, 0, 0, 48, 48);
-          const pixels = ctx.getImageData(0, 0, 48, 48).data;
-
-          let luminanceSum = 0;
-          let count = 0;
-
-          for (let i = 0; i < pixels.length; i += 4) {
-            const alpha = pixels[i + 3];
-            if (alpha < 32) continue;
-
-            const r = pixels[i] / 255;
-            const g = pixels[i + 1] / 255;
-            const b = pixels[i + 2] / 255;
-            luminanceSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            count++;
-          }
-
-          if (!cancelled) {
-            setIsDarkLogo(count > 0 ? luminanceSum / count < 0.22 : false);
-          }
-        };
-
-        img.onerror = () => {
-          if (!cancelled) setIsDarkLogo(false);
-        };
-
-        img.src = resolvedSrc;
-      } catch {
-        if (!cancelled) setIsDarkLogo(false);
-      }
-    };
-
-    void sampleLuminance();
-
-    return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [imageSrc]);
-
-  return { isDarkLogo };
-}
-
 type RGB = [number, number, number];
+type Sample = RGB | boolean | null;
+
+// Cache only the small result, never image bytes or inline image URLs. Share
+// pending work across StrictMode remounts and adjacent slides with the same URL.
+const samples = new Map<string, Sample>();
+const pending = new Map<string, Promise<Sample>>();
+const MAX_SAMPLES = 64;
+
+function samplePixels(pixels: Uint8ClampedArray, logo: boolean): Sample {
+  let r = 0, g = 0, b = 0, count = 0;
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i + 3] < (logo ? 32 : 128)) continue;
+    r += pixels[i];
+    g += pixels[i + 1];
+    b += pixels[i + 2];
+    count++;
+  }
+  if (!count) return null;
+  if (logo) return (0.2126 * r + 0.7152 * g + 0.0722 * b) / (255 * count) < 0.22;
+  return [Math.round(r / count), Math.round(g / count), Math.round(b / count)];
+}
+
+async function decodeSample(src: string, logo: boolean): Promise<Sample> {
+  let objectUrl: string | undefined;
+  try {
+    if (!src.startsWith('data:') && !src.startsWith('blob:')) {
+      const local = src.startsWith('http://127.0.0.1') || src.startsWith('http://localhost');
+      const fetcher = isTauri() && !local ? tauriFetch : fetch;
+      const response = await fetcher(src);
+      if (!response.ok) throw new Error(`Artwork request failed (${response.status})`);
+      objectUrl = URL.createObjectURL(await response.blob());
+    }
+    const img = new Image();
+    img.src = objectUrl ?? src;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    const size = logo ? 48 : 32;
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, size, size);
+    return samplePixels(ctx.getImageData(0, 0, size, size).data, logo);
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export function sampleArtwork(src: string, logo: boolean): Promise<Sample> {
+  const key = (logo ? 'logo:' : 'color:') + src;
+  if (samples.has(key)) return Promise.resolve(samples.get(key)!);
+  const existing = pending.get(key);
+  if (existing) return existing;
+  const result = decodeSample(src, logo).then(value => {
+    if (key.length <= 2048 && /^https?:/.test(src)) {
+      if (samples.size >= MAX_SAMPLES) samples.delete(samples.keys().next().value!);
+      samples.set(key, value);
+    }
+    return value;
+  }).finally(() => pending.delete(key));
+  pending.set(key, result);
+  return result;
+}
+
+function useArtworkSample(src: string | null | undefined, logo: boolean, active: boolean) {
+  const [result, setResult] = useState<{ src: string; value: Sample }>();
+  useEffect(() => {
+    if (!active || !src || result?.src === src) return;
+    let cancelled = false;
+    void sampleArtwork(src, logo).then(value => {
+      if (!cancelled) setResult({ src, value });
+    }).catch(() => { /* Keep the default color when artwork isn't available. */ });
+    return () => { cancelled = true; };
+  }, [src, logo, active, result]);
+  return result && result.src === src ? result.value : null;
+}
+
+export function useDominantColor(imageSrc?: string | null, active = true) {
+  const src = imageSrc?.replace(/^(https:\/\/image\.tmdb\.org\/t\/p\/)(?:original|w\d+)\//, '$1w300/');
+  const sample = useArtworkSample(src, false, active);
+  return Array.isArray(sample) ? sample : null;
+}
+
+export function useLogoLuminance(imageSrc?: string | null): { isDarkLogo: boolean } {
+  return { isDarkLogo: useArtworkSample(imageSrc, true, true) === true };
+}
 
 function rgbToOklch([r, g, b]: RGB): [number, number, number] {
   r /= 255;

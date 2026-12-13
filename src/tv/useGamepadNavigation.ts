@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { FocusDirection, moveFocus, triggerFocusedAction } from './spatialNavigation';
 import { InputModality } from './TvModeContext';
+import { useWindowActive } from '../hooks/useWindowActive';
 
 export type GamepadAction =
   | 'quick-play'
@@ -26,6 +27,7 @@ export function useGamepadNavigation({
   onBack,
   onAction,
 }: UseGamepadNavigationOptions): void {
+  const active = useWindowActive();
   const onBackRef = useRef(onBack);
   onBackRef.current = onBack;
   const onActionRef = useRef(onAction);
@@ -34,7 +36,7 @@ export function useGamepadNavigation({
   onModalityRef.current = onModalityChange;
 
   useEffect(() => {
-    if (!enabled || typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+    if (!enabled || !active || typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
       return;
     }
 
@@ -160,5 +162,5 @@ export function useGamepadNavigation({
       window.removeEventListener('gamepaddisconnected', onDisconnect);
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
-  }, [enabled]);
+  }, [active, enabled]);
 }

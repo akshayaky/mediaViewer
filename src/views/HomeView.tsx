@@ -1,13 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Film, Gamepad2, KeyRound, Tv } from 'lucide-react';
 import { HeroShowcase } from '../components/HeroShowcase';
 import { MediaRail } from '../components/MediaRail';
 import { AddMediaModal } from '../components/AddMediaModal';
-import { Media, MediaCardOrientation, MediaHistory, MediaState, MediaType, SelectMediaOptions } from '../types/media';
-import { dbService } from '../services/DatabaseService';
+import { Media, MediaCardOrientation, MediaHistory, MediaType, SelectMediaOptions } from '../types/media';
+import { dbService, type HomeHeroData } from '../services/DatabaseService';
 import { animateAccentTransition, getAccentRgb, parseColor } from '../helper/mediaDetailTheme';
 import { useDominantColor } from '../helper/useDominantColour';
 import { useSidebarPadding } from '../hooks/useSidebarPadding';
+import { useWindowActive } from '../hooks/useWindowActive';
 import { useTvMode } from '../tv/TvModeContext';
 import { focusElementSafely, getActiveModalRoot } from '../tv/spatialNavigation';
 
@@ -27,28 +28,16 @@ function getFranchiseKey(title: string): string {
     .trim();
 }
 
-function getHeroCandidates(
-  mediaList: Media[],
-  history: MediaHistory[],
-  states: MediaState[]
-): Media[] {
+function getHeroCandidates(items: HomeHeroData['entries']): Media[] {
   const now = Date.now();
   const recentAddWindow = 90 * 24 * 60 * 60 * 1000;
   const recentActivityWindow = 30 * 24 * 60 * 60 * 1000;
-  const historyByMediaId = new Map<string, MediaHistory[]>();
-  history.forEach(entry => {
-    const entries = historyByMediaId.get(entry.media_id) || [];
-    entries.push(entry);
-    historyByMediaId.set(entry.media_id, entries);
-  });
-  const stateByMediaId = new Map(states.map(state => [state.media_id, state]));
   const candidates: HeroCandidate[] = [];
 
-  for (const media of mediaList) {
+  for (const { media, history: entries, state } of items) {
     const backdrop = media.backdrop?.trim();
     if (!backdrop || backdrop.length < 8 || backdrop === media.poster?.trim()) continue;
 
-    const entries = historyByMediaId.get(media.id) || [];
     const latestEntry = entries.reduce<MediaHistory | undefined>((latest, entry) => {
       if (!latest) return entry;
       const entryTime = new Date(entry.completed_at || entry.started_at || entry.created_at).getTime();
@@ -63,7 +52,7 @@ function getHeroCandidates(
     const isRecentlyAdded = now - new Date(media.created_at).getTime() <= recentAddWindow;
     const isRecentlyPlayed = now - latestActivityTime <= recentActivityWindow;
     let priority = 5;
-    if (stateByMediaId.get(media.id)?.currently_watching_playing) {
+    if (state.currently_watching_playing) {
       priority = 0;
     } else if (latestEntry && isRecentlyPlayed &&
       ['Currently', 'Watched Episode', 'Finished'].includes(latestEntry.status)) {
@@ -124,26 +113,27 @@ interface HomeViewProps {
   onOpenIntegrations?: () => void;
   isCollapsed?: boolean;
   isDetailsOpen?: boolean;
+  isCovered?: boolean;
 }
 
-export const HomeView: React.FC<HomeViewProps> = ({
+export const HomeView: React.FC<HomeViewProps> = React.memo(function HomeView({
    onSelectMedia,
    onPlayMedia,
    onAccentColorChange,
    onOpenIntegrations,
    isCollapsed,
-   isDetailsOpen
-  }) => {
+   isDetailsOpen,
+   isCovered
+  }: HomeViewProps) {
   const { isTvMode } = useTvMode();
-  const { pagePadding } = useSidebarPadding(isCollapsed);
+  const { pagePadding, isDesktop } = useSidebarPadding(isCollapsed);
+  const windowActive = useWindowActive();
   const [heroData, setHeroData] = useState<{
     media: Media[];
-    history: MediaHistory[];
-    states: MediaState[];
     hasMedia: boolean;
     loaded: boolean;
     loadError: boolean;
-  }>({ media: [], history: [], states: [], hasMedia: false, loaded: false, loadError: false });
+  }>({ media: [], hasMedia: false, loaded: false, loadError: false });
   const [showSkeleton, setShowSkeleton] = useState(false);
   const [apiKeyStatus, setApiKeyStatus] = useState<{ loaded: boolean; hasTmdb: boolean; hasGameKeys: boolean }>({
     loaded: false,
@@ -197,9 +187,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       .then(data => {
         if (!isMounted) return;
         setHeroData({
-          media: data.entries.map(entry => entry.media),
-          history: data.entries.flatMap(entry => entry.history),
-          states: data.entries.map(entry => entry.state),
+          media: getHeroCandidates(data.entries),
           hasMedia: data.hasMedia,
           loaded: true,
           loadError: false
@@ -212,10 +200,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return () => { isMounted = false; };
   }, [libraryRevision]);
 
-  const heroItems = useMemo(
-    () => getHeroCandidates(heroData.media, heroData.history, heroData.states),
-    [heroData.media, heroData.history, heroData.states]
-  );
+  const heroItems = heroData.media;
   const loadContinue = useCallback((offset: number, limit: number) =>
     dbService.getHomeRailPage('continue', limit, offset), []);
   const loadRecent = useCallback((offset: number, limit: number) =>
@@ -236,9 +221,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const nextHero = heroItems.length > 1
     ? heroItems[(activeHeroIndex + 1) % heroItems.length]
     : undefined;
-  const dominantColor = useDominantColor(activeHero?.backdrop);
-  const previousDominantColor = useDominantColor(previousHero?.backdrop);
-  const nextDominantColor = useDominantColor(nextHero?.backdrop);
+  const heroActive = windowActive && !isDetailsOpen && !isCovered && !addModalType;
+  const dominantColor = useDominantColor(!activeHero?.accent_color ? activeHero?.backdrop : null, heroActive);
+  // Neighbour colors are only used when blending a touch swipe.
+  const previousDominantColor = useDominantColor(!previousHero?.accent_color ? previousHero?.backdrop : null, heroActive && !isDesktop);
+  const nextDominantColor = useDominantColor(!nextHero?.accent_color ? nextHero?.backdrop : null, heroActive && !isDesktop);
   const heroAccentColor = activeHero?.accent_color || (
     dominantColor ? `rgb(${dominantColor.join(', ')})` : '#E27D12'
   );
@@ -277,6 +264,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   }, [heroAccentColor, nextDominantColor, nextHero?.id, onAccentColorChange, previousDominantColor, previousHero?.id]);
 
   useEffect(() => {
+    if (!heroActive) return;
     if (!activeHero) {
       onAccentColorChange(undefined);
       return;
@@ -293,8 +281,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
       return;
     }
 
-    return animateAccentTransition(heroAccentColor, onAccentColorChange);
-  }, [activeHero, dominantColor, heroAccentColor, onAccentColorChange]);
+    onAccentColorChange(heroAccentColor);
+    return animateAccentTransition(heroAccentColor);
+  }, [activeHero, dominantColor, heroAccentColor, onAccentColorChange, heroActive]);
 
   const hasAutoFocusedHeroRef = useRef(false);
   useEffect(() => {
@@ -453,6 +442,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {/* Featured Hero Banner */}
       {activeHero && (
         <HeroShowcase
+          active={heroActive}
           media={activeHero}
           mediaItems={heroItems}
           onActiveMediaChange={handleActiveHeroChange}
@@ -535,4 +525,4 @@ export const HomeView: React.FC<HomeViewProps> = ({
       </div>
     </div>
   );
-};
+});

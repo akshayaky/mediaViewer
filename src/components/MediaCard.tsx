@@ -10,6 +10,11 @@ import { getGenreTitleFontFamily } from '../helper/genreTitleFont';
 import { localFileStatusLabel } from '../services/LocalFileAccess';
 import { getResumeSeasonPoster } from '../helper/episodeProgress';
 
+// One observer for the entire grid. Release offscreen image elements while
+// retaining the card's progress so scrolling back doesn't re-query SQLite.
+const visibilityHandlers = new WeakMap<Element, (visible: boolean) => void>();
+let cardObserver: IntersectionObserver | undefined;
+
 interface MediaCardProps {
   media: Media;
   state?: MediaState;
@@ -42,32 +47,42 @@ export const MediaCard = React.memo<MediaCardProps>(({
   const [progressPct, setProgressPct] = useState<number>(0);
   const [hasPlayableFile, setHasPlayableFile] = useState(false);
   const [isNearViewport, setIsNearViewport] = useState(false);
+  const [hasEnteredViewport, setHasEnteredViewport] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const prevMediaIdRef = React.useRef(media.id);
-  const cardImageUrl = !isNearViewport
+  const imageSource = !isNearViewport
     ? undefined
     : imgFailed
     ? undefined
     : landscape && !usePosterFallback
       ? landscapeImage || media.backdrop || posterUrl
       : posterUrl;
+  const cardImageUrl = imageSource?.replace(
+    /^(https:\/\/image\.tmdb\.org\/t\/p\/)(?:original|w1280)\//,
+    landscape ? '$1w780/' : '$1w500/'
+  );
 
   useEffect(() => {
     const card = cardRef.current;
-    if (!card || isNearViewport) return;
+    if (!card) return;
+    const update = (visible: boolean) => {
+      setIsNearViewport(visible);
+      if (visible) setHasEnteredViewport(true);
+    };
     if (!('IntersectionObserver' in window)) {
-      setIsNearViewport(true);
+      update(true);
       return;
     }
-
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return;
-      setIsNearViewport(true);
-      observer.disconnect();
-    }, { rootMargin: '250px' });
-    observer.observe(card);
-    return () => observer.disconnect();
-  }, [isNearViewport]);
+    cardObserver ??= new IntersectionObserver(entries => {
+      for (const entry of entries) visibilityHandlers.get(entry.target)?.(entry.isIntersecting);
+    }, { rootMargin: '400px' });
+    visibilityHandlers.set(card, update);
+    cardObserver.observe(card);
+    return () => {
+      cardObserver?.unobserve(card);
+      visibilityHandlers.delete(card);
+    };
+  }, []);
 
   useEffect(() => {
     setUsePosterFallback(false);
@@ -95,7 +110,7 @@ export const MediaCard = React.memo<MediaCardProps>(({
   }, [media.id]);
 
   useEffect(() => {
-    if (!isNearViewport) return;
+    if (!hasEnteredViewport) return;
     let isMounted = true;
     const isSameMedia = prevMediaIdRef.current === media.id;
     prevMediaIdRef.current = media.id;
@@ -181,7 +196,7 @@ export const MediaCard = React.memo<MediaCardProps>(({
     return () => {
       isMounted = false;
     };
-  }, [isNearViewport, media.id, media.poster, media.type, media.seasons, onPlayMedia, refreshTick]);
+  }, [hasEnteredViewport, media.id, media.poster, media.type, media.seasons, onPlayMedia, refreshTick]);
 
   const handleImageError = () => {
     if (posterUrl && media.poster && posterUrl !== media.poster) {
@@ -401,7 +416,7 @@ export const MediaCard = React.memo<MediaCardProps>(({
                 background: 'linear-gradient(to top, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.4) 50%, transparent 100%)'
               }}
             >
-              {media.logo && !logoFailed ? (
+              {isNearViewport && media.logo && !logoFailed ? (
                 <img
                   src={media.logo}
                   alt={media.title}

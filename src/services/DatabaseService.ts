@@ -505,8 +505,18 @@ export class DatabaseService {
       const stored = localStorage.getItem('web_media_library');
       return stored ? JSON.parse(stored) : [];
     }
-    const res = await this.db.select<Media[]>('SELECT * FROM media WHERE deleted_at IS NULL ORDER BY title ASC');
-    return Promise.all(res.map(row => this.mapMediaObject(row)));
+    // Fetch provider links once per catalog load, not once per title across IPC.
+    const [rows, links] = await Promise.all([
+      this.db.select<Media[]>('SELECT * FROM media WHERE deleted_at IS NULL ORDER BY title ASC'),
+      this.db.select<ExternalID[]>('SELECT id, media_id, provider, external_id FROM external_ids WHERE deleted_at IS NULL')
+    ]);
+    const byMedia = new Map<string, ExternalID[]>();
+    for (const link of links) {
+      const group = byMedia.get(link.media_id);
+      if (group) group.push(link);
+      else byMedia.set(link.media_id, [link]);
+    }
+    return Promise.all(rows.map(row => this.mapMediaObject(row, byMedia.get(row.id) ?? [])));
   }
 
   public async getMediaById(id: string): Promise<Media | null> {
@@ -527,7 +537,7 @@ export class DatabaseService {
     return null;
   }
 
-  private async mapMediaObject(row: Record<string, any>, includeExternalIds = true): Promise<Media> {
+  private async mapMediaObject(row: Record<string, any>, externalIds?: ExternalID[]): Promise<Media> {
     let genres: string[] = [];
     try {
       genres = typeof row.genres === 'string' ? JSON.parse(row.genres) : row.genres || [];
@@ -589,7 +599,7 @@ export class DatabaseService {
       updated_at: row.updated_at as string,
       accent_color: (row.accent_color as string) || undefined,
       manually_matched: Boolean(row.manually_matched),
-      external_ids: includeExternalIds ? await this.getExternalIdsForMedia(row.id as string) : []
+      external_ids: externalIds ?? await this.getExternalIdsForMedia(row.id as string)
     };
   }
 
@@ -680,7 +690,7 @@ export class DatabaseService {
   }
 
   private async mapHomeMediaEntries(rows: Record<string, any>[]): Promise<HomeRailEntry[]> {
-    const media = await Promise.all(rows.map(row => this.mapMediaObject(row, false)));
+    const media = await Promise.all(rows.map(row => this.mapMediaObject(row, [])));
     if (!media.length || !this.db) {
       return media.map(item => ({
         media: item,
@@ -1278,6 +1288,14 @@ export class DatabaseService {
     if (!this.db) return [];
     const rows = await this.db.select<Record<string, any>[]>('SELECT * FROM local_file');
     return rows.map(row => this.mapLocalFileObject(row));
+  }
+
+  public async getUnmatchedLocalFileCount(): Promise<number> {
+    if (!this.db) return 0;
+    const [row] = await this.db.select<{ count: number }[]>(
+      "SELECT COUNT(*) AS count FROM local_file WHERE media_id IS NULL OR media_id = ''"
+    );
+    return Number(row.count);
   }
 
   public async getUnmatchedLocalFiles(): Promise<LocalFile[]> {

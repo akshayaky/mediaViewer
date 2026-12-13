@@ -6,8 +6,10 @@ import { calculateResumeTarget, MediaResumeTarget } from '../helper/episodeProgr
 import { SIDEBAR_BREAKPOINT } from '../constants/appConstants';
 import { getGenreTitleFontFamily } from '../helper/genreTitleFont';
 import { useTvMode } from '../tv/TvModeContext';
+import { isWindowActive } from '../hooks/useWindowActive';
 
 interface HeroShowcaseProps {
+  active: boolean;
   media: Media;
   mediaItems: Media[];
   onActiveMediaChange: (media: Media) => void;
@@ -49,6 +51,7 @@ interface HeroSwipe {
 }
 
 export const HeroShowcase: React.FC<HeroShowcaseProps> = ({
+  active,
   media,
   mediaItems,
   onActiveMediaChange,
@@ -59,6 +62,8 @@ export const HeroShowcase: React.FC<HeroShowcaseProps> = ({
   isDetailsOpen
 }) => {
   const { isTvMode } = useTvMode();
+  const heroRef = useRef<HTMLDivElement>(null);
+  const [inView, setInView] = useState(true);
   const [displayedMedia, setDisplayedMedia] = useState(media);
   const [outgoingMedia, setOutgoingMedia] = useState<Media | null>(null);
   const [skipArtworkEnterId, setSkipArtworkEnterId] = useState<string | null>(null);
@@ -157,12 +162,20 @@ export const HeroShowcase: React.FC<HeroShowcaseProps> = ({
   }, [displayedMedia.id]);
 
   useEffect(() => {
-    if (!canNavigate || isHovered || isFocused || isManuallyPaused || isDetailsOpen) return;
+    if (!heroRef.current || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(([entry]) => setInView(entry.isIntersecting));
+    observer.observe(heroRef.current);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!active || !inView || !canNavigate || isHovered || isFocused || isManuallyPaused) return;
     const timeout = setTimeout(() => {
+      if (!isWindowActive()) return;
       onActiveMediaChange(mediaItems[(activeIndex + 1) % mediaItems.length]);
     }, 7000);
     return () => clearTimeout(timeout);
-  }, [activeIndex, canNavigate, isDetailsOpen, isFocused, isHovered, isManuallyPaused, mediaItems, onActiveMediaChange]);
+  }, [active, activeIndex, canNavigate, inView, isFocused, isHovered, isManuallyPaused, mediaItems, onActiveMediaChange]);
 
   useEffect(() => () => {
     if (manualPauseTimeout.current) clearTimeout(manualPauseTimeout.current);
@@ -352,6 +365,7 @@ export const HeroShowcase: React.FC<HeroShowcaseProps> = ({
 
   return (
     <div
+      ref={heroRef}
       className="hero-showcase relative w-full overflow-hidden group cursor-pointer"
       style={{
         backgroundColor: 'var(--hero-accent, #E27D12)'

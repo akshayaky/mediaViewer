@@ -8,6 +8,7 @@ import { useCompanionHeadingFont } from '../hooks/useCompanionHeadingFont';
 import { calculateResumeTarget } from '../helper/episodeProgress';
 import { getValidOutroStart, isPlaybackCompleted } from '../helper/playbackCompletion';
 import { useDominantColor } from '../helper/useDominantColour';
+import { useWindowActive } from '../hooks/useWindowActive';
 import {
   adjustCompanionHeadingColor,
   getMediaTheme,
@@ -744,6 +745,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const [isHistoryCollapsed, setIsHistoryCollapsed] = useState(false);
   const [isGameSessionsCollapsed, setIsGameSessionsCollapsed] = useState(false);
   const [liveSessionTickMs, setLiveSessionTickMs] = useState(() => Date.now());
+  const windowActive = useWindowActive();
   const activeSessionAnchorRef = useRef<{ sessionId: string; baseSeconds: number; receivedAtMs: number } | null>(null);
 
   useEffect(() => {
@@ -756,10 +758,14 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
       baseSeconds: activeGameSession.totalDurationSeconds,
       receivedAtMs: Date.now(),
     };
+  }, [activeGameSession]);
+
+  useEffect(() => {
+    if (!activeGameSession || !windowActive) return;
     setLiveSessionTickMs(Date.now());
     const id = setInterval(() => setLiveSessionTickMs(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [activeGameSession]);
+  }, [activeGameSession?.id, windowActive]);
 
   const liveSessionDurationSeconds = useMemo(() => {
     if (!activeGameSession) return 0;

@@ -171,13 +171,16 @@ export function App() {
   }, [selectedMedia]);
 
   useEffect(() => {
+    let disposed = false;
     async function initApp() {
       try {
         await dbService.init();
+        if (disposed) return;
         await dbService.removeLegacySeedData();
         const settings = await dbService.getSettings();
         document.body.classList.toggle('sidebar-hide-enabled', settings.sidebar_hide_enabled !== false);
         await syncEngine.restoreAvailabilityCache();
+        if (disposed) return;
         void syncEngine.startAutoSync();
         if (!isAndroid) {
           void gameTrackingService.init();
@@ -189,7 +192,7 @@ export function App() {
       } catch (err) {
         console.error('Failed to initialize database:', err);
       } finally {
-        setIsLoading(false);
+        if (!disposed) setIsLoading(false);
       }
     }
     initApp();
@@ -247,6 +250,7 @@ export function App() {
     });
 
     return () => {
+      disposed = true;
       unsubRemotePlay();
       syncEngine.stopAutoSync();
       void extensionBridgeService.stop();
@@ -1351,6 +1355,7 @@ export function App() {
       onOpenIntegrations={handleOpenIntegrations}
       isCollapsed={isCollapsed}
       isDetailsOpen={selectedMedia !== null}
+      isCovered={isUniversalSearchOpen || contextualSearch.open || isMobilePillExpanded}
     />
   );
 
@@ -1377,16 +1382,7 @@ export function App() {
       case 'settings':
         return <SettingsView isCollapsed={isCollapsed} initialTab={settingsInitialTab} />;
       default:
-        return (
-          <HomeView
-            onSelectMedia={handleSelectMedia}
-            onPlayMedia={handlePlayMedia}
-            onAccentColorChange={handleHomeAccentChange}
-            onOpenIntegrations={handleOpenIntegrations}
-            isCollapsed={isCollapsed}
-            isDetailsOpen={selectedMedia !== null}
-          />
-        );
+        return renderHomeView();
     }
   };
 
@@ -1495,7 +1491,7 @@ export function App() {
         isCollapsed={isCollapsed}
         setIsCollapsed={setIsCollapsed}
         accentColor={pageAccentColor}
-        disableAccentCssTransition={activeTab === 'home'}
+        disableAccentCssTransition={isClosingRef.current}
         onOpenUniversalSearch={() => {
           if (isAndroid || isTvMode || isMobileViewport) {
             handleSelectTab('search');
@@ -1518,7 +1514,7 @@ export function App() {
         }`}
         style={{
           backgroundColor: activeTab === 'home'
-            ? pageAccentColor || '#0c0d10'
+            ? (pageAccentColor ? 'var(--hero-accent)' : '#0c0d10')
             : '#0c0d10'
         }}
       >

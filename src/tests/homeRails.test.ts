@@ -94,4 +94,28 @@ describe('Homepage rail queries', () => {
     expect(heroData.hasMedia).toBe(true);
     expect(heroData.entries).toHaveLength(2);
   });
+
+  it('loads the catalog with active provider links in two queries', async () => {
+    await dbService.saveExternalId({ id: 'old', media_id: 'home-0', provider: 'TMDB', external_id: '1' });
+    await dbService.replaceExternalIdsForMedia('home-0', 'TMDB', '2');
+    await dbService.saveExternalId({ id: 'other', media_id: 'home-1', provider: 'TMDB', external_id: '3' });
+    const select = vi.spyOn(await dbService.init(), 'select');
+    try {
+      const media = await dbService.getAllMedia();
+      expect(select).toHaveBeenCalledTimes(2);
+      expect(media.find(m => m.id === 'home-0')?.external_ids?.map(link => link.external_id)).toEqual(['2']);
+      expect(media.find(m => m.id === 'home-1')?.external_ids?.map(link => link.external_id)).toEqual(['3']);
+      expect(media.find(m => m.id === 'home-2')?.external_ids).toEqual([]);
+    } finally {
+      select.mockRestore();
+    }
+  });
+
+  it('keeps the sidebar count in sync with the unmatched inbox', async () => {
+    const [file] = await dbService.getLocalFilesForMedia('home-3');
+    await dbService.saveLocalFile({ ...file, id: 'new', path: 'new.mkv', media_id: undefined });
+    expect(await dbService.getUnmatchedLocalFileCount()).toBe(1);
+    await dbService.linkLocalFileToMedia('new', 'home-3');
+    expect(await dbService.getUnmatchedLocalFileCount()).toBe(0);
+  });
 });

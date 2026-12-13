@@ -281,7 +281,7 @@ export function animateAccentTransition(
     onColorChange?.(c);
   };
 
-  if (!from || !to) {
+  if (!from || !to || from.every((channel, index) => channel === to[index])) {
     applyColor(targetColor);
     return () => {};
   }
@@ -302,8 +302,8 @@ export function animateAccentTransition(
     const color = `rgb(${from.map((channel, index) =>
       Math.round(channel + (to[index] - channel) * eased)
     ).join(', ')})`;
-    applyColor(color);
     if (progress < 1) {
+      applyColor(color);
       frame = requestAnimationFrame(animate);
     } else {
       applyColor(targetColor);
