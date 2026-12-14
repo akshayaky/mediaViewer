@@ -1275,7 +1275,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
     setIsPreviewLoopReady(false);
     const timer = setTimeout(() => {
       setIsPreviewLoopReady(true);
-    }, 1850);
+    }, 925);
     return () => {
       clearTimeout(timer);
     };

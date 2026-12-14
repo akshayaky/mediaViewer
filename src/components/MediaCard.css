@@ -2,3 +2,35 @@
   /* Links to the ID specified in the SVG filter */
   filter: url(#blur-and-scale);
 }
+
+@media (hover: hover) and (pointer: fine) {
+  .mdv-tilt-card {
+    transform: perspective(800px) translateY(0px) rotateX(0deg) rotateY(0deg);
+    transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .mdv-tilt-card:hover {
+    transform: perspective(800px) translateY(-4px) rotateX(var(--card-tilt-x, 0deg)) rotateY(var(--card-tilt-y, 0deg));
+    transition: transform 140ms ease-out;
+  }
+
+  .mdv-card-poster-img {
+    transform: translate3d(0%, 0%, 0) scale(1);
+    transition: transform 350ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .mdv-tilt-card:hover .mdv-card-poster-img {
+    transform: translate3d(var(--card-img-tx, 0%), var(--card-img-ty, 0%), 0) scale(1.08);
+    transition: transform 140ms ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mdv-tilt-card,
+  .mdv-tilt-card:hover,
+  .mdv-card-poster-img,
+  .mdv-tilt-card:hover .mdv-card-poster-img {
+    transform: none;
+    transition: none;
+  }
+}

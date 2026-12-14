@@ -10,6 +10,7 @@ import { getGenreTitleFontFamily } from '../helper/genreTitleFont';
 import { localFileStatusLabel } from '../services/LocalFileAccess';
 import { calculateResumeTarget, getResumeSeasonPoster } from '../helper/episodeProgress';
 import { PreviewLoopVideo } from './PreviewLoopVideo';
+import './MediaCard.css';
 
 // One observer for the entire grid. Release offscreen image elements while
 // retaining the card's progress so scrolling back doesn't re-query SQLite.
@@ -306,6 +307,53 @@ export const MediaCard = React.memo<MediaCardProps>(({
   };
 
   const isFinePointer = typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches;
+  const prefersReducedMotion = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const tiltRafRef = React.useRef<number | null>(null);
+
+  const resetCardTilt = React.useCallback(() => {
+    if (tiltRafRef.current !== null) {
+      cancelAnimationFrame(tiltRafRef.current);
+      tiltRafRef.current = null;
+    }
+    const el = cardRef.current;
+    if (!el) return;
+    el.style.setProperty('--card-tilt-x', '0deg');
+    el.style.setProperty('--card-tilt-y', '0deg');
+    el.style.setProperty('--card-img-tx', '0%');
+    el.style.setProperty('--card-img-ty', '0%');
+  }, []);
+
+  const scheduleCardTilt = React.useCallback((clientX: number, clientY: number) => {
+    if (!isFinePointer || isTvMode || prefersReducedMotion) return;
+    if (tiltRafRef.current !== null) {
+      cancelAnimationFrame(tiltRafRef.current);
+    }
+    tiltRafRef.current = requestAnimationFrame(() => {
+      tiltRafRef.current = null;
+      const el = cardRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const nx = Math.max(-0.5, Math.min(0.5, (clientX - rect.left) / rect.width - 0.5));
+      const ny = Math.max(-0.5, Math.min(0.5, (clientY - rect.top) / rect.height - 0.5));
+      const rotateX = -ny * 10;
+      const rotateY = nx * 10;
+      const imgTx = -nx * 6;
+      const imgTy = -ny * 6;
+      el.style.setProperty('--card-tilt-x', `${rotateX.toFixed(2)}deg`);
+      el.style.setProperty('--card-tilt-y', `${rotateY.toFixed(2)}deg`);
+      el.style.setProperty('--card-img-tx', `${imgTx.toFixed(2)}%`);
+      el.style.setProperty('--card-img-ty', `${imgTy.toFixed(2)}%`);
+    });
+  }, [isFinePointer, isTvMode, prefersReducedMotion]);
+
+  useEffect(() => {
+    return () => {
+      if (tiltRafRef.current !== null) {
+        cancelAnimationFrame(tiltRafRef.current);
+      }
+    };
+  }, []);
   const glowContext = useHorizontalDragScrollGlow();
   const [portalGlowBounds, setPortalGlowBounds] = useState<{
     contentLeft: number;
@@ -361,18 +409,25 @@ export const MediaCard = React.memo<MediaCardProps>(({
       onMouseEnter={event => {
         setIsHovered(true);
         if (isFinePointer && !isTvMode) {
+          scheduleCardTilt(event.clientX, event.clientY);
           const rect = event.currentTarget.getBoundingClientRect();
           onPreviewStart?.(media, rect);
+        }
+      }}
+      onMouseMove={event => {
+        if (isFinePointer && !isTvMode) {
+          scheduleCardTilt(event.clientX, event.clientY);
         }
       }}
       onMouseLeave={() => {
         setIsHovered(false);
         setIsPlayButtonHovered(false);
+        resetCardTilt();
         if (isFinePointer && !isTvMode) {
           onPreviewEnd?.();
         }
       }}
-      className={`group relative cursor-pointer flex flex-col bg-[#151720] ${landscape ? 'rounded-[10px]' : 'rounded-sm'} transition-transform duration-300 hover:-translate-y-1 focus-visible:outline-none tv:focus-visible:scale-[1.06] tv:focus-visible:z-20 touch-target`}
+      className={`group relative cursor-pointer flex flex-col bg-[#151720] ${landscape ? 'rounded-[10px]' : 'rounded-sm'} ${isTvMode ? 'transition-transform duration-300 hover:-translate-y-1 tv:focus-visible:scale-[1.06] tv:focus-visible:z-20' : 'mdv-tilt-card'} focus-visible:outline-none touch-target`}
     >
       {/* Backlight Glow Effect */}
       {(isHovered || isFocused) && cardImageUrl && (
@@ -422,7 +477,7 @@ export const MediaCard = React.memo<MediaCardProps>(({
                 }
                 handleImageError();
               }}
-              className="w-full h-full object-cover transition-transform duration-500"
+              className="w-full h-full object-cover mdv-card-poster-img"
             />
           ) : (
             <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center bg-gradient-to-b from-[#1b1e2b] to-[#12141d]">
