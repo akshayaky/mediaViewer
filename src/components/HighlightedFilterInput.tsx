@@ -133,6 +133,7 @@ export interface HighlightedFilterInputProps {
   customFilters?: SearchFilterDefinition[];
   ghostSuffix?: string;
   onAcceptGhost?: () => void;
+  tone?: 'dark' | 'light';
 }
 
 export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFilterInputProps>(
@@ -153,7 +154,8 @@ export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFi
       scope = 'library',
       customFilters,
       ghostSuffix,
-      onAcceptGhost
+      onAcceptGhost,
+      tone = 'dark'
     },
     forwardedRef
   ) => {
@@ -596,19 +598,19 @@ export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFi
                   key={`${index}-${token.text}`}
                   className={
                     token.status === 'valid'
-                      ? 'text-emerald-400'
+                      ? (tone === 'light' ? 'text-emerald-700' : 'text-emerald-400')
                       : token.status === 'invalid'
-                        ? 'text-rose-400'
+                        ? (tone === 'light' ? 'text-rose-600' : 'text-rose-400')
                         : token.status === 'unsupported'
                           ? 'text-gray-500'
-                          : 'text-white'
+                          : (tone === 'light' ? 'text-[#14141a]' : 'text-white')
                   }
                 >
                   {token.text}
                 </span>
               ))}
               {ghostSuffix && isCaretAtEnd && (
-                <span className="text-white/30" data-testid="ghost-autocomplete-suffix">
+                <span className={tone === 'light' ? 'text-[#14141a]/40' : 'text-white/30'} data-testid="ghost-autocomplete-suffix">
                   {ghostSuffix}
                 </span>
               )}
@@ -647,7 +649,7 @@ export const HighlightedFilterInput = forwardRef<HTMLInputElement, HighlightedFi
           className={`${inputClassName} relative z-20`}
           style={{
             color: value ? 'transparent' : undefined,
-            caretColor: 'white',
+            caretColor: tone === 'light' ? '#14141a' : 'white',
             backgroundColor: value ? 'transparent' : undefined
           }}
         />

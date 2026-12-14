@@ -22,7 +22,7 @@ import { animateAccentTransition, getAccentRgb } from './helper/mediaDetailTheme
 import { useTvMode } from './tv/TvModeContext';
 import { useTvKeyboardNavigation } from './tv/useTvNavigation';
 import { GamepadAction, useGamepadNavigation } from './tv/useGamepadNavigation';
-import { focusElementSafely, getActiveModalRoot, popFocusSnapshot, pushFocusSnapshot } from './tv/spatialNavigation';
+import { clearFocusSnapshots, focusElementSafely, getActiveModalRoot, popFocusSnapshot, pushFocusSnapshot } from './tv/spatialNavigation';
 
 const NOOP_PREVIEW_START = () => {};
 const NOOP_PREVIEW_END = () => {};
@@ -837,9 +837,13 @@ export function App() {
           selectedInitialHistoryRef.current = undefined;
           setItemSnapshot(null);
           cardOriginRef.current = null;
-          requestAnimationFrame(() => {
-            popFocusSnapshot();
-          });
+          if (isTvMode) {
+            requestAnimationFrame(() => {
+              popFocusSnapshot();
+            });
+          } else {
+            clearFocusSnapshots();
+          }
         });
       };
 
@@ -1064,9 +1068,13 @@ export function App() {
     setItemSnapshot(null);
     cardOriginRef.current = null;
     isClosingRef.current = false;
-    requestAnimationFrame(() => {
-      popFocusSnapshot();
-    });
+    if (isTvMode) {
+      requestAnimationFrame(() => {
+        popFocusSnapshot();
+      });
+    } else {
+      clearFocusSnapshots();
+    }
   };
 
   // Android / Browser Back Button & Popstate Handling

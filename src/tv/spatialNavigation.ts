@@ -80,7 +80,11 @@ export function focusElementSafely(
 
   // Keep text inputs in "box-focus" mode during D-pad navigation so focusing them doesn't
   // immediately pop up the soft keyboard or trap D-pad keys inside the text.
-  if ((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && isEditableTextInput(el)) {
+  if (
+    isDirectionalTvNavigationActive() &&
+    (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) &&
+    isEditableTextInput(el)
+  ) {
     if (!el.readOnly) {
       el.readOnly = true;
       el.setAttribute('data-tv-box-focus', 'true');

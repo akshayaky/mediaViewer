@@ -379,6 +379,10 @@ export const MediaCard = React.memo<MediaCardProps>(({
   }, [isHovered, isFocused, cardImageUrl, glowContext]);
 
   const handleActivateCard = (el: HTMLDivElement) => {
+    setIsHovered(false);
+    setIsFocused(false);
+    setIsPlayButtonHovered(false);
+    resetCardTilt();
     const rect = el.getBoundingClientRect();
     onClick(media, rect, {
       cardElement: el,
@@ -404,7 +408,11 @@ export const MediaCard = React.memo<MediaCardProps>(({
           onPlayMedia(media);
         }
       }}
-      onFocus={() => setIsFocused(true)}
+      onFocus={event => {
+        if (isTvMode || event.currentTarget.matches(':focus-visible')) {
+          setIsFocused(true);
+        }
+      }}
       onBlur={() => setIsFocused(false)}
       onMouseEnter={event => {
         setIsHovered(true);

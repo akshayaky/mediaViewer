@@ -74,7 +74,7 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
         setSidebarHideEnabled(s.sidebar_hide_enabled !== false);
       });
     }, []);
-  useEffect(() => {``
+  useEffect(() => {
     if (isOpen) {
       window.history.pushState({ isModalOpen: true }, '');
     }
@@ -297,7 +297,7 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
           {/* Search bar */}
           <form onSubmit={handleSubmit} className="flex space-x-2">
             <div className="relative flex-1">
-              <Search className={`w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 ${modalTheme.textFaint}`} />
+              <Search className={`w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none ${modalTheme.textFaint}`} />
               <HighlightedFilterInput
                 placeholder={`Search correct ${media.type === 'VideoGame' ? 'game' : media.type === 'Film' ? 'movie' : 'TV series'}...`}
                 value={query}
@@ -309,6 +309,7 @@ export const FixMatchModal: React.FC<FixMatchModalProps> = ({
                 ariaLabel={`Search ${media.type}`}
                 autoFocus
                 scope="external"
+                tone={modalTheme.isLight ? 'light' : 'dark'}
               />
             </div>
 
