@@ -75,6 +75,7 @@ interface MediaGridViewProps {
   title: string;
   subtitle: string;
   onSelectMedia: (media: Media, clickedCardRect?: DOMRect, options?: SelectMediaOptions) => void;
+  onPlayMedia?: (media: Media) => void;
   onPreviewStart?: (media: Media, rect: DOMRect) => void;
   onPreviewEnd?: () => void;
   onAddNewMedia?: () => void;
@@ -89,6 +90,7 @@ export const MediaGridView: React.FC<MediaGridViewProps> = React.memo(({
   title,
   subtitle,
   onSelectMedia,
+  onPlayMedia,
   onPreviewStart,
   onPreviewEnd,
   onAddNewMedia,
@@ -907,6 +909,7 @@ useEffect(() => {
                 score={scoreByMediaId[media.id]}
                 landscape={useLandscapeCards}
                 landscapeImage={landscapeImageByMediaId[media.id]}
+                onPlayMedia={onPlayMedia}
                 onClick={handleCardSelect}
                 onPreviewStart={onPreviewStart}
                 onPreviewEnd={onPreviewEnd}
@@ -939,6 +942,7 @@ useEffect(() => {
           landscape={useLandscapeCards}
           landscapeImage={landscapeImageByMediaId[media.id]}
           fileWarning={localFileWarning(localFilesByMediaId[media.id])}
+          onPlayMedia={onPlayMedia}
           onClick={handleCardSelect}
           onPreviewStart={onPreviewStart}
           onPreviewEnd={onPreviewEnd}

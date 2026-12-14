@@ -129,10 +129,32 @@
   transition: opacity 0s;
 }
 
+.mdv-page .mdv-title-lockup,
+.mdv-page .mdv-title-lockup > h1,
+.mdv-page .mdv-hero-subtitle {
+  transform-origin: bottom left;
+  transition: transform 0s;
+}
+
 .mdv-page[data-preview-hover="true"] :is(.mdv-header-actions > :not(.mdv-compact-title), .mdv-title-block > :not(.mdv-title-lockup), .mdv-play-row, .mdv-main, .mdv-related),
 .mdv-page[data-preview-hover="true"] .mdv-header::before {
   opacity: 0;
   transition: opacity 1.5s ease-in-out 0.35s;
+}
+
+.mdv-page[data-preview-hover="true"] .mdv-title-lockup {
+  transform: translate3d(var(--mdv-lockup-dx, 0px), var(--mdv-lockup-dy, 0px), 0);
+  transition: transform 1.5s ease-in-out 0.35s;
+}
+
+.mdv-page[data-preview-hover="true"] .mdv-title-lockup > h1 {
+  transform: scale(var(--mdv-lockup-scale, 1));
+  transition: transform 1.5s ease-in-out 0.35s;
+}
+
+.mdv-page[data-preview-hover="true"] .mdv-hero-subtitle {
+  transform: scale(var(--mdv-subtitle-scale, 1));
+  transition: transform 1.5s ease-in-out 0.35s;
 }
 
 .mdv-page[data-preview-hover="instant"] :is(.mdv-header-actions > :not(.mdv-compact-title), .mdv-title-block > :not(.mdv-title-lockup), .mdv-play-row, .mdv-main, .mdv-related),
@@ -141,10 +163,35 @@
   transition: opacity 0.75s ease-in-out;
 }
 
+.mdv-page[data-preview-hover="instant"] .mdv-title-lockup {
+  transform: translate3d(var(--mdv-lockup-dx, 0px), var(--mdv-lockup-dy, 0px), 0);
+  transition: transform 0.75s ease-in-out;
+}
+
+.mdv-page[data-preview-hover="instant"] .mdv-title-lockup > h1 {
+  transform: scale(var(--mdv-lockup-scale, 1));
+  transition: transform 0.75s ease-in-out;
+}
+
+.mdv-page[data-preview-hover="instant"] .mdv-hero-subtitle {
+  transform: scale(var(--mdv-subtitle-scale, 1));
+  transition: transform 0.75s ease-in-out;
+}
+
+.mdv-page[data-preview-hover] .mdv-hero-subtitle-wrap.is-open > .mdv-hero-subtitle-inner {
+  overflow: visible;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mdv-page[data-preview-hover] :is(.mdv-header-actions > :not(.mdv-compact-title), .mdv-title-block > :not(.mdv-title-lockup), .mdv-play-row, .mdv-main, .mdv-related),
   .mdv-page[data-preview-hover] .mdv-header::before {
     transition: opacity 0s;
+  }
+
+  .mdv-page[data-preview-hover] .mdv-title-lockup,
+  .mdv-page[data-preview-hover] .mdv-title-lockup > h1,
+  .mdv-page[data-preview-hover] .mdv-hero-subtitle {
+    transition: transform 0s;
   }
 }
 

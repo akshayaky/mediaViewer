@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { isTauri } from '@tauri-apps/api/core';
 import { LocalFile, Media, MediaHistory, MediaStatus, MediaType, GameSession } from '../types/media';
 import { formatLiveSessionClock, formatPlaytimeSeconds } from '../services/GameTrackingService';
 import { useMediaDetail } from '../hooks/useMediaDetail';
@@ -33,6 +33,7 @@ import { MetadataSearchResult } from '../providers/interfaces';
 import { FixMatchModal } from '../components/FixMatchModal';
 import { BackdropPickerModal } from '../components/BackdropPickerModal';
 import { MergeDuplicateModal } from '../components/MergeDuplicateModal';
+import { PreviewLoopVideo } from '../components/PreviewLoopVideo';
 import { VideoPlayerModal } from '../components/VideoPlayerModal';
 import type { FloatingBubbleOrigin } from '../components/UniversalSearchOverlay';
 import { PlayOnDeviceModal } from '../components/PlayOnDeviceModal';
@@ -176,13 +177,16 @@ function getFileQualityLabel(file: LocalFile): string {
   return 'SD / Default';
 }
 
-function getPreviewLoopBounds(duration: number, startTime: number): { loopStart: number; loopEnd: number } {
-  const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : Infinity;
-  const loopStart = safeDuration < 3
-    ? 0
-    : Math.min(Math.max(0, startTime), Math.max(0, safeDuration - 0.5));
-  const loopEnd = Math.min(safeDuration, loopStart + 3);
-  return { loopStart, loopEnd };
+function getOffsetWithinAncestor(el: HTMLElement, ancestor: HTMLElement): { left: number; top: number } {
+  let left = 0;
+  let top = 0;
+  let current: HTMLElement | null = el;
+  while (current && current !== ancestor) {
+    left += current.offsetLeft;
+    top += current.offsetTop;
+    current = current.offsetParent as HTMLElement | null;
+  }
+  return { left, top };
 }
 
 function formatEpisodeWatchedHover(
@@ -1109,9 +1113,6 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const [isInstantPreviewFade, setIsInstantPreviewFade] = useState(false);
   const lastPreviewHoverEndRef = useRef<number | null>(null);
   const [isPreviewLoopReady, setIsPreviewLoopReady] = useState(false);
-  const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
-  const [isPreviewVideoPlaying, setIsPreviewVideoPlaying] = useState(false);
-  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const hoverResumeFrame = capturedResumeFrame && capturedResumeFrame.path === resumeTarget?.file.path &&
     capturedResumeFrame.position === resumeTarget.position ? capturedResumeFrame.frame : null;
@@ -1222,7 +1223,7 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   const handlePreviewHoverStart = useCallback(() => {
     const now = Date.now();
     const withinWindow =
-      lastPreviewHoverEndRef.current !== null && now - lastPreviewHoverEndRef.current <= 2000;
+      lastPreviewHoverEndRef.current !== null && now - lastPreviewHoverEndRef.current <= 4000;
     setIsInstantPreviewFade(withinWindow);
   }, []);
 
@@ -1260,48 +1261,25 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
   ]);
 
   useEffect(() => {
-    setIsPreviewLoopReady(false);
-    if (!hoverPreviewTarget) return;
+    if (!hoverPreviewTarget) {
+      setIsPreviewLoopReady(false);
+      return;
+    }
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const fadeDurationMs = prefersReducedMotion ? 0 : isInstantPreviewFade ? 750 : 1850;
+    if (prefersReducedMotion || isInstantPreviewFade) {
+      setIsPreviewLoopReady(true);
+      return;
+    }
+    setIsPreviewLoopReady(false);
     const timer = setTimeout(() => {
       setIsPreviewLoopReady(true);
-    }, fadeDurationMs);
+    }, 1850);
     return () => {
       clearTimeout(timer);
     };
   }, [hoverPreviewTarget?.filePath, hoverPreviewTarget?.startTime, isInstantPreviewFade]);
-
-  useEffect(() => {
-    setIsPreviewVideoPlaying(false);
-    if (!isPreviewLoopReady || !hoverPreviewTarget || !isTauri()) {
-      setPreviewVideoUrl(null);
-      return;
-    }
-    let isCancelled = false;
-    void invoke<string>('get_video_stream_url', { filePath: hoverPreviewTarget.filePath })
-      .then(url => {
-        if (!isCancelled) {
-          setPreviewVideoUrl(url);
-        }
-      })
-      .catch(() => {
-        if (!isCancelled) {
-          setPreviewVideoUrl(null);
-        }
-      });
-    return () => {
-      isCancelled = true;
-      const video = previewVideoRef.current;
-      if (video) {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
-      }
-    };
-  }, [isPreviewLoopReady, hoverPreviewTarget?.filePath, hoverPreviewTarget?.startTime]);
 
   useEffect(() => {
     if (!hoveredEpisodePlay || hoveredEpisodePlay.position <= 0 || !hoveredEpisodePlay.filePath) {
@@ -1946,6 +1924,67 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
 
   const artworkLogo = artwork.logo || currentMedia.logo;
   const logoUrl = artworkLogo === failedLogoUrl ? undefined : artworkLogo;
+
+  useLayoutEffect(() => {
+    const lockupEl = heroTitleLockupRef.current;
+    const heroContentEl = heroContentRef.current;
+    if (!isHoveringBackdropPreview || useAndroidHeader || isTvMode || !lockupEl || !heroContentEl) {
+      if (lockupEl) {
+        lockupEl.style.removeProperty('--mdv-lockup-dx');
+        lockupEl.style.removeProperty('--mdv-lockup-dy');
+        lockupEl.style.removeProperty('--mdv-lockup-scale');
+        lockupEl.style.removeProperty('--mdv-subtitle-scale');
+      }
+      return;
+    }
+
+    const updateLockupTarget = () => {
+      const heroContentRect = heroContentEl.getBoundingClientRect();
+      const { left: relLeft, top: relTop } = getOffsetWithinAncestor(lockupEl, heroContentEl);
+      const naturalLeft = heroContentRect.left + relLeft;
+      const naturalBottom = heroContentRect.top + relTop + lockupEl.offsetHeight;
+
+      const vw = window.innerWidth;
+      let scale = 1;
+      if (logoUrl && logoImgRef.current) {
+        const logoW = logoImgRef.current.offsetWidth;
+        const logoH = logoImgRef.current.offsetHeight;
+        if (logoW > 0 && logoH > 0) {
+          const maxH = vw >= 1280 ? 80 : vw >= 1024 ? 64 : 56;
+          const maxW = vw >= 1280 ? 420 : vw >= 1024 ? 340 : 260;
+          scale = Math.min(1, maxH / logoH, maxW / logoW);
+        }
+      } else if (heroTitleRef.current) {
+        const currentFontSize = parseFloat(getComputedStyle(heroTitleRef.current).fontSize) || 60;
+        const targetFontSize = vw >= 1280 ? 48 : vw >= 1024 ? 36 : 30;
+        scale = Math.min(1, targetFontSize / currentFontSize);
+      }
+
+      let subtitleScale = 1;
+      if (heroSubtitleRef.current) {
+        const currentSubSize = parseFloat(getComputedStyle(heroSubtitleRef.current).fontSize) || 15;
+        const targetSubSize = vw >= 1024 ? 16 : 14;
+        subtitleScale = targetSubSize / currentSubSize;
+      }
+
+      const dx = 24 - naturalLeft;
+      const dy = (window.innerHeight - 104) - naturalBottom;
+      lockupEl.style.setProperty('--mdv-lockup-dx', `${dx}px`);
+      lockupEl.style.setProperty('--mdv-lockup-dy', `${dy}px`);
+      lockupEl.style.setProperty('--mdv-lockup-scale', String(scale));
+      lockupEl.style.setProperty('--mdv-subtitle-scale', String(subtitleScale));
+    };
+
+    updateLockupTarget();
+    const resizeObserver = new ResizeObserver(updateLockupTarget);
+    resizeObserver.observe(lockupEl);
+    resizeObserver.observe(heroContentEl);
+    window.addEventListener('resize', updateLockupTarget);
+    return () => {
+      resizeObserver.disconnect();
+      window.removeEventListener('resize', updateLockupTarget);
+    };
+  }, [isHoveringBackdropPreview, useAndroidHeader, isTvMode, logoUrl, activeEpisodeSubtitle]);
   const companionTitleCandidates = useMemo(() => {
     const list = [currentMedia.title];
     if (currentMedia.original_title && currentMedia.original_title !== currentMedia.title) {
@@ -2146,52 +2185,12 @@ export const MediaDetailView: React.FC<MediaDetailViewProps> = ({
                 }`}
               />
             )}
-            {previewVideoUrl && hoverPreviewTarget && isPreviewLoopReady && (
-              <video
-                ref={previewVideoRef}
-                key={`${previewVideoUrl}:${hoverPreviewTarget.startTime}`}
-                src={previewVideoUrl}
-                muted
-                playsInline
-                preload="auto"
-                onLoadedMetadata={e => {
-                  const video = e.currentTarget;
-                  const { loopStart } = getPreviewLoopBounds(video.duration, hoverPreviewTarget.startTime);
-                  if (Math.abs(video.currentTime - loopStart) > 0.15) {
-                    video.currentTime = loopStart;
-                  } else {
-                    void video.play().catch(() => {});
-                  }
-                }}
-                onSeeked={e => {
-                  const video = e.currentTarget;
-                  if (video.paused) {
-                    void video.play().catch(() => {});
-                  }
-                }}
-                onPlaying={() => {
-                  setIsPreviewVideoPlaying(true);
-                }}
-                onTimeUpdate={e => {
-                  const video = e.currentTarget;
-                  const { loopStart, loopEnd } = getPreviewLoopBounds(video.duration, hoverPreviewTarget.startTime);
-                  if (video.currentTime >= loopEnd) {
-                    video.currentTime = loopStart;
-                    if (video.paused) {
-                      void video.play().catch(() => {});
-                    }
-                  }
-                }}
-                onEnded={e => {
-                  const video = e.currentTarget;
-                  const { loopStart } = getPreviewLoopBounds(video.duration, hoverPreviewTarget.startTime);
-                  video.currentTime = loopStart;
-                  void video.play().catch(() => {});
-                }}
+            {hoverPreviewTarget && isPreviewLoopReady && (
+              <PreviewLoopVideo
+                filePath={hoverPreviewTarget.filePath}
+                startTime={hoverPreviewTarget.startTime}
                 style={!useAndroidHeader ? { height: '100vh' } : undefined}
-                className={`mdv-backdrop-img !object-center transition-opacity duration-300 ease-in-out ${
-                  isPreviewVideoPlaying ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                }`}
+                className="mdv-backdrop-img !object-center transition-opacity duration-300 ease-in-out"
               />
             )}
           </div>

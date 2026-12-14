@@ -1304,6 +1304,7 @@ export function App() {
             title="Movies & Films"
             subtitle="Explore your personal feature film library"
             onSelectMedia={handleSelectGridMedia}
+            onPlayMedia={handlePlayMedia}
             onPreviewStart={enableHoverPreview ? handlePreviewStart : undefined}
             onPreviewEnd={enableHoverPreview ? handlePreviewEnd : undefined}
             isCollapsed={isCollapsed}
@@ -1319,6 +1320,7 @@ export function App() {
             title="TV Shows & Series"
             subtitle="Track your watched seasons, episodes, and series history"
             onSelectMedia={handleSelectGridMedia}
+            onPlayMedia={handlePlayMedia}
             onPreviewStart={enableHoverPreview ? handlePreviewStart : undefined}
             onPreviewEnd={enableHoverPreview ? handlePreviewEnd : undefined}
             isCollapsed={isCollapsed}
@@ -1334,6 +1336,7 @@ export function App() {
             title="Video Games"
             subtitle="Catalog and history of PC, console, and handheld games"
             onSelectMedia={handleSelectGridMedia}
+            onPlayMedia={handlePlayMedia}
             onPreviewStart={enableHoverPreview ? handlePreviewStart : undefined}
             onPreviewEnd={enableHoverPreview ? handlePreviewEnd : undefined}
             isCollapsed={isCollapsed}

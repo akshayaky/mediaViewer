@@ -8,7 +8,8 @@ import { useHorizontalDragScrollGlow } from './HorizontalDragScroll';
 import { useTvMode } from '../tv/TvModeContext';
 import { getGenreTitleFontFamily } from '../helper/genreTitleFont';
 import { localFileStatusLabel } from '../services/LocalFileAccess';
-import { getResumeSeasonPoster } from '../helper/episodeProgress';
+import { calculateResumeTarget, getResumeSeasonPoster } from '../helper/episodeProgress';
+import { PreviewLoopVideo } from './PreviewLoopVideo';
 
 // One observer for the entire grid. Release offscreen image elements while
 // retaining the card's progress so scrolling back doesn't re-query SQLite.
@@ -46,6 +47,8 @@ export const MediaCard = React.memo<MediaCardProps>(({
   const [logoFailed, setLogoFailed] = useState(false);
   const [progressPct, setProgressPct] = useState<number>(0);
   const [hasPlayableFile, setHasPlayableFile] = useState(false);
+  const [previewLoopTarget, setPreviewLoopTarget] = useState<{ filePath: string; startTime: number } | null>(null);
+  const [isPlayButtonHovered, setIsPlayButtonHovered] = useState(false);
   const [isNearViewport, setIsNearViewport] = useState(false);
   const [hasEnteredViewport, setHasEnteredViewport] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -87,6 +90,7 @@ export const MediaCard = React.memo<MediaCardProps>(({
   useEffect(() => {
     setUsePosterFallback(false);
     setLogoFailed(false);
+    setIsPlayButtonHovered(false);
   }, [media.id, landscapeImage]);
 
   useEffect(() => {
@@ -152,6 +156,19 @@ export const MediaCard = React.memo<MediaCardProps>(({
 
         if (onPlayMedia) {
           setHasPlayableFile(files.some(file => file.exists));
+          const resumeTarget = media.type !== 'VideoGame'
+            ? calculateResumeTarget(media, files, progs, history, skipSegs)
+            : null;
+          if (resumeTarget?.file?.path && resumeTarget.hasSavedProgress && resumeTarget.position > 0) {
+            setPreviewLoopTarget({
+              filePath: resumeTarget.file.path,
+              startTime: resumeTarget.position,
+            });
+          } else {
+            setPreviewLoopTarget(null);
+          }
+        } else {
+          setPreviewLoopTarget(null);
         }
 
         if (isTvWithSeasons) {
@@ -325,6 +342,7 @@ export const MediaCard = React.memo<MediaCardProps>(({
       }}
       onMouseLeave={() => {
         setIsHovered(false);
+        setIsPlayButtonHovered(false);
         if (isFinePointer && !isTvMode) {
           onPreviewEnd?.();
         }
@@ -386,6 +404,13 @@ export const MediaCard = React.memo<MediaCardProps>(({
               {getTypeIcon()}
               <span className="text-sm font-medium text-gray-300 mt-2 line-clamp-2">{media.title}</span>
             </div>
+          )}
+          {isPlayButtonHovered && previewLoopTarget && (
+            <PreviewLoopVideo
+              filePath={previewLoopTarget.filePath}
+              startTime={previewLoopTarget.startTime}
+              className="absolute inset-0 w-full h-full object-cover transition-opacity duration-200"
+            />
           )}
           {!landscape && (
             <div className="absolute inset-0 bg-gradient-to-t from-[#0c0d10] via-transparent to-black/20 opacity-80 group-hover:opacity-90 transition-opacity" />
@@ -453,6 +478,8 @@ export const MediaCard = React.memo<MediaCardProps>(({
               data-tv-quick-play="true"
               aria-label={`Play ${media.title} from saved progress`}
               title="Play from saved progress"
+              onMouseEnter={() => setIsPlayButtonHovered(true)}
+              onMouseLeave={() => setIsPlayButtonHovered(false)}
               onClick={event => {
                 event.stopPropagation();
                 onPlayMedia(media);
