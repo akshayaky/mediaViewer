@@ -48,6 +48,7 @@ export const MediaCard = React.memo<MediaCardProps>(({
   const [progressPct, setProgressPct] = useState<number>(0);
   const [hasPlayableFile, setHasPlayableFile] = useState(false);
   const [previewLoopTarget, setPreviewLoopTarget] = useState<{ filePath: string; startTime: number } | null>(null);
+  const [hoverEpisodeCover, setHoverEpisodeCover] = useState<{ stillUrl: string; season: number; episode: number } | null>(null);
   const [isPlayButtonHovered, setIsPlayButtonHovered] = useState(false);
   const [isNearViewport, setIsNearViewport] = useState(false);
   const [hasEnteredViewport, setHasEnteredViewport] = useState(false);
@@ -91,6 +92,8 @@ export const MediaCard = React.memo<MediaCardProps>(({
     setUsePosterFallback(false);
     setLogoFailed(false);
     setIsPlayButtonHovered(false);
+    setPreviewLoopTarget(null);
+    setHoverEpisodeCover(null);
   }, [media.id, landscapeImage]);
 
   useEffect(() => {
@@ -164,8 +167,30 @@ export const MediaCard = React.memo<MediaCardProps>(({
               filePath: resumeTarget.file.path,
               startTime: resumeTarget.position,
             });
+            setHoverEpisodeCover(null);
+          } else if (
+            media.type === 'TV Series' &&
+            resumeTarget &&
+            resumeTarget.season > 0 &&
+            resumeTarget.episode > 0
+          ) {
+            // No saved progress: hovering the play button shows the episode cover instead of a video preview.
+            const still = media.seasons
+              ?.find(s => Number(s.season_number) === resumeTarget.season)
+              ?.episodes?.find(e => Number(e.episode_number) === resumeTarget.episode)
+              ?.still_path;
+            if (still) {
+              const sizedStill = still.replace(
+                /^(https:\/\/image\.tmdb\.org\/t\/p\/)(?:original|w\d+|h\d+)\//,
+                '$1w500/'
+              );
+              setHoverEpisodeCover({ stillUrl: sizedStill, season: resumeTarget.season, episode: resumeTarget.episode });
+            } else {
+              setHoverEpisodeCover(null);
+            }
           } else {
             setPreviewLoopTarget(null);
+            setHoverEpisodeCover(null);
           }
         } else {
           setPreviewLoopTarget(null);
@@ -409,6 +434,15 @@ export const MediaCard = React.memo<MediaCardProps>(({
             <PreviewLoopVideo
               filePath={previewLoopTarget.filePath}
               startTime={previewLoopTarget.startTime}
+              className="absolute inset-0 w-full h-full object-cover transition-opacity duration-200"
+            />
+          )}
+          {isPlayButtonHovered && !previewLoopTarget && hoverEpisodeCover?.stillUrl && (
+            <img
+              src={hoverEpisodeCover.stillUrl}
+              alt={`S${String(hoverEpisodeCover.season).padStart(2, '0')}E${String(hoverEpisodeCover.episode).padStart(2, '0')} cover preview`}
+              decoding="async"
+              onError={() => setHoverEpisodeCover(prev => (prev ? { ...prev, stillUrl: '' } : prev))}
               className="absolute inset-0 w-full h-full object-cover transition-opacity duration-200"
             />
           )}
