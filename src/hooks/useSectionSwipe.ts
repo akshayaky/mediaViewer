@@ -318,12 +318,14 @@ export function useSectionSwipe({
       }
     };
 
+    el.dataset.tabSwipeEnabled = 'true';
     el.addEventListener('touchstart', handleTouchStart, { passive: true });
     el.addEventListener('touchmove', handleTouchMove, { passive: true });
     el.addEventListener('touchend', handleTouchEnd, { passive: true });
     el.addEventListener('touchcancel', handleTouchEnd, { passive: true });
 
     return () => {
+      delete el.dataset.tabSwipeEnabled;
       el.removeEventListener('touchstart', handleTouchStart);
       el.removeEventListener('touchmove', handleTouchMove);
       el.removeEventListener('touchend', handleTouchEnd);
