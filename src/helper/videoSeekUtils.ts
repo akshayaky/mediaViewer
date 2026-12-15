@@ -13,6 +13,123 @@ export const DEFAULT_TV_HYBRID_SEEK_CONFIG: TvHybridSeekConfig = {
   previewDismissDelayMs: 2000
 };
 
+export interface SeekAccelerationConfig {
+  /** Minimum/initial seek speed when holding starts (video seconds per real second). */
+  initialSpeedSecondsPerSec: number;
+  /** Fraction of total video duration used to compute max seek speed (e.g. 0.03 = 3%). */
+  maxSpeedDurationRatio: number;
+  /** Lower clamp for maximum seek speed (video seconds per real second). */
+  minMaxSpeedSecondsPerSec: number;
+  /** Upper clamp for maximum seek speed (video seconds per real second). */
+  maxMaxSpeedSecondsPerSec: number;
+  /** Hold duration in ms required to reach maximum seek speed. */
+  rampDurationMs: number;
+  /** Non-linear curve exponent (> 1 for smooth ease-in acceleration). */
+  curveExponent: number;
+  /** Delay in ms before a press transitions into continuous hold-seeking. */
+  holdThresholdMs: number;
+  /** Tick interval in ms while hold-seeking is active. */
+  tickIntervalMs: number;
+}
+
+export const DEFAULT_SEEK_ACCELERATION_CONFIG: SeekAccelerationConfig = {
+  initialSpeedSecondsPerSec: 100,
+  maxSpeedDurationRatio: 0.10,
+  minMaxSpeedSecondsPerSec: 30,
+  maxMaxSpeedSecondsPerSec: 3000,
+  rampDurationMs: 3000,
+  curveExponent: 0.5,
+  holdThresholdMs: 220,
+  tickIntervalMs: 100
+};
+
+/**
+ * Merges partial adaptive seek acceleration overrides with defaults.
+ */
+export function resolveSeekAccelerationConfig(
+  overrides?: Partial<SeekAccelerationConfig>
+): SeekAccelerationConfig {
+  const minMax = Math.max(0, overrides?.minMaxSpeedSecondsPerSec ?? DEFAULT_SEEK_ACCELERATION_CONFIG.minMaxSpeedSecondsPerSec);
+  const maxMax = Math.max(minMax, overrides?.maxMaxSpeedSecondsPerSec ?? DEFAULT_SEEK_ACCELERATION_CONFIG.maxMaxSpeedSecondsPerSec);
+
+  return {
+    initialSpeedSecondsPerSec: Math.max(0, overrides?.initialSpeedSecondsPerSec ?? DEFAULT_SEEK_ACCELERATION_CONFIG.initialSpeedSecondsPerSec),
+    maxSpeedDurationRatio: Math.max(0, overrides?.maxSpeedDurationRatio ?? DEFAULT_SEEK_ACCELERATION_CONFIG.maxSpeedDurationRatio),
+    minMaxSpeedSecondsPerSec: minMax,
+    maxMaxSpeedSecondsPerSec: maxMax,
+    rampDurationMs: Math.max(1, overrides?.rampDurationMs ?? DEFAULT_SEEK_ACCELERATION_CONFIG.rampDurationMs),
+    curveExponent: Math.max(0.1, overrides?.curveExponent ?? DEFAULT_SEEK_ACCELERATION_CONFIG.curveExponent),
+    holdThresholdMs: Math.max(0, overrides?.holdThresholdMs ?? DEFAULT_SEEK_ACCELERATION_CONFIG.holdThresholdMs),
+    tickIntervalMs: Math.max(16, overrides?.tickIntervalMs ?? DEFAULT_SEEK_ACCELERATION_CONFIG.tickIntervalMs)
+  };
+}
+
+/**
+ * Calculates maximum seek speed as a percentage of video duration, clamped to [min, max].
+ */
+export function calculateMaxSeekSpeed(
+  durationSeconds: number,
+  config?: Partial<SeekAccelerationConfig>
+): number {
+  const resolved = resolveSeekAccelerationConfig(config);
+  const safeDuration = Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 0;
+  const rawMax = safeDuration * resolved.maxSpeedDurationRatio;
+  return Math.min(resolved.maxMaxSpeedSecondsPerSec, Math.max(resolved.minMaxSpeedSecondsPerSec, rawMax));
+}
+
+/**
+ * Computes instantaneous seek speed (video seconds per real second) along a smooth
+ * non-linear acceleration curve from initial speed to max speed over rampDurationMs.
+ */
+export function calculateSeekSpeed(
+  durationSeconds: number,
+  holdElapsedMs: number,
+  config?: Partial<SeekAccelerationConfig>
+): number {
+  const resolved = resolveSeekAccelerationConfig(config);
+  const maxSpeed = calculateMaxSeekSpeed(durationSeconds, resolved);
+  const initialSpeed = Math.min(resolved.initialSpeedSecondsPerSec, maxSpeed);
+  const progress = Math.min(1, Math.max(0, holdElapsedMs / resolved.rampDurationMs));
+  const curveFactor = Math.pow(progress, resolved.curveExponent);
+  return initialSpeed + (maxSpeed - initialSpeed) * curveFactor;
+}
+
+export interface AdaptiveSeekStepParams {
+  currentTargetTime: number;
+  durationSeconds: number;
+  direction: -1 | 1;
+  holdElapsedMs: number;
+  dtMs: number;
+  config?: Partial<SeekAccelerationConfig>;
+}
+
+export interface AdaptiveSeekStepResult {
+  nextTargetTime: number;
+  speedSecondsPerSec: number;
+  deltaSeconds: number;
+}
+
+/**
+ * Advances a hold-seek target time by one tick using adaptive seek speed and
+ * clamps the result within [0, durationSeconds].
+ */
+export function computeAdaptiveSeekStep(params: AdaptiveSeekStepParams): AdaptiveSeekStepResult {
+  const safeDuration = Number.isFinite(params.durationSeconds) && params.durationSeconds > 0
+    ? params.durationSeconds
+    : 0;
+  const clampedCurrent = Math.min(Math.max(0, params.currentTargetTime), safeDuration);
+  const speedSecondsPerSec = calculateSeekSpeed(safeDuration, params.holdElapsedMs, params.config);
+  const dtSeconds = Math.max(0, params.dtMs / 1000);
+  const rawNext = clampedCurrent + params.direction * speedSecondsPerSec * dtSeconds;
+  const nextTargetTime = Math.min(Math.max(0, rawNext), safeDuration);
+
+  return {
+    nextTargetTime,
+    speedSecondsPerSec,
+    deltaSeconds: nextTargetTime - clampedCurrent
+  };
+}
+
 /**
  * Merges partial TV hybrid seek timing overrides with defaults.
  */

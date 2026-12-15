@@ -39,14 +39,17 @@ import {
 } from '../helper/videoFrameCapture';
 import {
   buildTvMultiSeekSlots,
+  computeAdaptiveSeekStep,
   getActiveSeekArrowKey,
   getTvMultiSeekFetchOrder,
   INITIAL_SEEK_INDICATOR_STATE,
   nextSeekIndicatorState,
   pressSeekArrowKey,
   releaseSeekArrowKey,
+  resolveSeekAccelerationConfig,
   resolveTvHybridSeekConfig,
   SEEK_ACCUMULATION_WINDOW_MS,
+  SeekAccelerationConfig,
   SeekArrowKey,
   SeekIndicatorState,
   TvHybridSeekConfig
@@ -61,6 +64,8 @@ import {
   ArrowLeft,
   RotateCw,
   RotateCcw,
+  Rewind,
+  FastForward,
   SkipForward,
   Subtitles,
   Sliders,
@@ -282,6 +287,7 @@ export interface VideoPlayerModalProps {
   onPlaybackCompleted?: () => Promise<void>;
   onEpisodeChange?: (nextFile: LocalFile, season?: number, episode?: number, title?: string, position?: number) => void;
   tvSeekConfig?: Partial<TvHybridSeekConfig>;
+  seekAccelerationConfig?: Partial<SeekAccelerationConfig>;
 }
 
 function formatAirDate(dateStr?: string): string {
@@ -326,12 +332,19 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   onClose,
   onPlaybackCompleted,
   onEpisodeChange,
-  tvSeekConfig
+  tvSeekConfig,
+  seekAccelerationConfig
 }) => {
   const resolvedTvSeekConfig = useMemo(
     () => resolveTvHybridSeekConfig(tvSeekConfig),
     [tvSeekConfig]
   );
+  const resolvedSeekAccelConfig = useMemo(
+    () => resolveSeekAccelerationConfig(seekAccelerationConfig),
+    [seekAccelerationConfig]
+  );
+  const resolvedSeekAccelConfigRef = useRef(resolvedSeekAccelConfig);
+  resolvedSeekAccelConfigRef.current = resolvedSeekAccelConfig;
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -773,11 +786,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const commitTvMultiSeekRef = useRef<() => void>(() => {});
   const dismissTvMultiSeekPreviewRef = useRef<() => void>(() => {});
   type HoldSeekState = {
-    key: 'ArrowLeft' | 'ArrowRight';
+    source: 'keyboard' | 'button';
+    key: SeekArrowKey | null;
     direction: -1 | 1;
     stepSeconds: number;
     baseTime: number;
     targetTime: number;
+    holdAnchorTime: number;
+    holdStartedAt: number;
+    lastTickAt: number;
     isHolding: boolean;
     stepsApplied: number;
     resumeAfterHold?: boolean;
@@ -3298,88 +3315,181 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     handleExitPlayer: () => void handleExitPlayer(),
   };
 
-  // Keyboard & TV Remote Shortcuts
-  useEffect(() => {
-    let pressedSeekKeys: SeekArrowKey[] = [];
+  const clearHoldSeekTimers = useCallback((state: HoldSeekState) => {
+    if (state.holdTimer) {
+      clearTimeout(state.holdTimer);
+      state.holdTimer = null;
+    }
+    if (state.repeatTimer) {
+      clearInterval(state.repeatTimer);
+      state.repeatTimer = null;
+    }
+  }, []);
 
-    const clearHoldSeekTimers = (state: NonNullable<typeof holdSeekRef.current>) => {
-      if (state.holdTimer) {
-        clearTimeout(state.holdTimer);
-        state.holdTimer = null;
-      }
+  const advanceHoldSeekStep = useCallback(() => {
+    const ctx = keyboardContextRef.current;
+    const state = holdSeekRef.current;
+    if (!state || !state.isHolding) return;
+
+    const effDur = durationRef.current > 0
+      ? durationRef.current
+      : (videoRef.current && Number.isFinite(videoRef.current.duration) && videoRef.current.duration > 0
+        ? videoRef.current.duration
+        : 0);
+
+    const now = Date.now();
+    const dtMs = Math.min(250, Math.max(0, now - state.lastTickAt));
+    const holdElapsedMs = Math.max(0, now - state.holdStartedAt);
+    const { nextTargetTime } = computeAdaptiveSeekStep({
+      currentTargetTime: state.targetTime,
+      durationSeconds: effDur,
+      direction: state.direction,
+      holdElapsedMs,
+      dtMs,
+      config: resolvedSeekAccelConfigRef.current
+    });
+
+    const prevTarget = state.targetTime;
+    state.lastTickAt = now;
+    state.targetTime = nextTargetTime;
+    state.stepsApplied += 1;
+
+    pendingSeekTimeRef.current = nextTargetTime;
+    setPendingSeekTime(nextTargetTime);
+
+    const prevShown = Math.round(Math.abs(prevTarget - state.holdAnchorTime));
+    const nextShown = Math.round(Math.abs(nextTargetTime - state.holdAnchorTime));
+    const shownStep = nextShown - prevShown;
+    if (shownStep > 0) {
+      ctx.triggerSeekIndicator(state.direction * shownStep, { keepVisible: true });
+    } else if (state.stepsApplied === 1) {
+      ctx.triggerSeekIndicator(state.direction * 0.1, { keepVisible: true });
+    }
+
+    ctx.updateHoverSeekPreviewAtTime(nextTargetTime);
+  }, []);
+
+  const enterHoldSeekMode = useCallback(() => {
+    const ctx = keyboardContextRef.current;
+    const state = holdSeekRef.current;
+    if (!state || state.isHolding) return;
+    const config = resolvedSeekAccelConfigRef.current;
+    const now = Date.now();
+    state.isHolding = true;
+    state.holdStartedAt = now;
+    state.lastTickAt = now - config.tickIntervalMs;
+    state.holdAnchorTime = state.targetTime;
+    seekCycleVersionRef.current += 1;
+    if (tvMultiSeekTimeRef.current !== null) {
+      state.resumeAfterHold = tvMultiSeekHasPendingCommitRef.current
+        ? tvMultiSeekWasPlayingRef.current
+        : false;
+      ctx.clearTvMultiSeekPreview();
+    }
+    clearHoldSeekTimers(state);
+    ctx.revealControls();
+    advanceHoldSeekStep();
+    state.repeatTimer = setInterval(advanceHoldSeekStep, config.tickIntervalMs);
+  }, [advanceHoldSeekStep, clearHoldSeekTimers]);
+
+  const resetHoldSeekDirection = useCallback((
+    state: HoldSeekState,
+    direction: -1 | 1,
+    key: SeekArrowKey | null,
+    stepSeconds: number
+  ) => {
+    const config = resolvedSeekAccelConfigRef.current;
+    const directionChanged = state.direction !== direction;
+    state.key = key;
+    state.direction = direction;
+    state.stepSeconds = stepSeconds;
+    if (directionChanged) {
+      const now = Date.now();
+      state.holdStartedAt = now;
+      state.lastTickAt = now - config.tickIntervalMs;
+      state.holdAnchorTime = state.targetTime;
+    }
+    if (state.isHolding) {
       if (state.repeatTimer) {
         clearInterval(state.repeatTimer);
         state.repeatTimer = null;
       }
-    };
-
-    const advanceHoldSeekStep = () => {
-      const ctx = keyboardContextRef.current;
-      const state = holdSeekRef.current;
-      if (!state || !state.isHolding) return;
-      const effDur = durationRef.current > 0
-        ? durationRef.current
-        : (videoRef.current && Number.isFinite(videoRef.current.duration) ? videoRef.current.duration : Number.MAX_SAFE_INTEGER);
-      const nextTarget = Math.max(0, Math.min(effDur, state.targetTime + state.direction * state.stepSeconds));
-      const moved = Math.abs(nextTarget - state.targetTime) > 0.01;
-      state.targetTime = nextTarget;
-      state.stepsApplied += 1;
-
-      pendingSeekTimeRef.current = nextTarget;
-      setPendingSeekTime(nextTarget);
-      if (moved || state.stepsApplied === 1) {
-        ctx.triggerSeekIndicator(state.direction * state.stepSeconds, { keepVisible: true });
-      }
-
-      ctx.updateHoverSeekPreviewAtTime(nextTarget);
-    };
-
-    const enterHoldSeekMode = () => {
-      const ctx = keyboardContextRef.current;
-      const state = holdSeekRef.current;
-      if (!state || state.isHolding) return;
-      state.isHolding = true;
-      seekCycleVersionRef.current += 1;
-      if (tvMultiSeekTimeRef.current !== null) {
-        state.resumeAfterHold = tvMultiSeekHasPendingCommitRef.current
-          ? tvMultiSeekWasPlayingRef.current
-          : false;
-        ctx.clearTvMultiSeekPreview();
-      }
-      clearHoldSeekTimers(state);
-      ctx.revealControls();
       advanceHoldSeekStep();
-      state.repeatTimer = setInterval(advanceHoldSeekStep, 140);
-    };
+      state.repeatTimer = setInterval(advanceHoldSeekStep, config.tickIntervalMs);
+    }
+  }, [advanceHoldSeekStep]);
 
-    const finishHoldSeek = () => {
-      const ctx = keyboardContextRef.current;
-      const state = holdSeekRef.current;
-      if (!state) return;
-      clearHoldSeekTimers(state);
-      holdSeekRef.current = null;
+  const finishHoldSeek = useCallback(() => {
+    const ctx = keyboardContextRef.current;
+    const state = holdSeekRef.current;
+    if (!state) return;
+    clearHoldSeekTimers(state);
+    holdSeekRef.current = null;
 
-      if (!state.isHolding) {
-        ctx.seekByDelta(state.direction * state.stepSeconds);
+    if (!state.isHolding) {
+      ctx.seekByDelta(state.direction * state.stepSeconds);
+      return;
+    }
+
+    lastTvSeekClickAtRef.current = 0;
+    const cycleVersion = seekCycleVersionRef.current;
+    pendingSeekTimeRef.current = null;
+    setPendingSeekTime(null);
+    ctx.commitSeek(state.targetTime);
+    ctx.scheduleSeekIndicatorFade();
+    if (!isPointerOverSeekbarRef.current) {
+      setHoverSeekState(null);
+    }
+    ctx.clearTvMultiSeekPreview();
+    if (state.resumeAfterHold) {
+      ctx.resumePlaybackForCycle(cycleVersion);
+    } else if (ctx.isPlaying && !isAnyPanelOpenRef.current) {
+      ctx.scheduleControlsHide();
+    }
+  }, [clearHoldSeekTimers]);
+
+  const startButtonHoldSeek = useCallback((direction: -1 | 1, source: 'button' = 'button') => {
+    const ctx = keyboardContextRef.current;
+    if (holdSeekRef.current) {
+      if (holdSeekRef.current.direction !== direction) {
+        resetHoldSeekDirection(holdSeekRef.current, direction, null, 10);
         return;
       }
-
-      lastTvSeekClickAtRef.current = 0;
-      const cycleVersion = seekCycleVersionRef.current;
-      pendingSeekTimeRef.current = null;
-      setPendingSeekTime(null);
-      ctx.commitSeek(state.targetTime);
-      ctx.scheduleSeekIndicatorFade();
-      if (!isPointerOverSeekbarRef.current) {
-        setHoverSeekState(null);
+      if (holdSeekRef.current.isHolding) {
+        return;
       }
-      ctx.clearTvMultiSeekPreview();
-      if (state.resumeAfterHold) {
-        ctx.resumePlaybackForCycle(cycleVersion);
-      } else if (ctx.isPlaying && !isAnyPanelOpenRef.current) {
-        ctx.scheduleControlsHide();
-      }
+      finishHoldSeek();
+    }
+    const baseTime = pendingSeekTimeRef.current ?? (
+      ctx.useNativePlayer
+        ? currentTimeRef.current
+        : (videoRef.current?.currentTime ?? currentTimeRef.current)
+    );
+    const now = Date.now();
+    const nextHold: HoldSeekState = {
+      source,
+      key: null,
+      direction,
+      stepSeconds: 10,
+      baseTime,
+      targetTime: baseTime,
+      holdAnchorTime: baseTime,
+      holdStartedAt: now,
+      lastTickAt: now,
+      isHolding: false,
+      stepsApplied: 0,
+      holdTimer: null,
+      repeatTimer: null
     };
+    holdSeekRef.current = nextHold;
+    nextHold.holdTimer = setTimeout(() => {
+      enterHoldSeekMode();
+    }, resolvedSeekAccelConfigRef.current.holdThresholdMs);
+  }, [enterHoldSeekMode, finishHoldSeek, resetHoldSeekDirection]);
+
+  // Keyboard & TV Remote Shortcuts
+  useEffect(() => {
+    let pressedSeekKeys: SeekArrowKey[] = [];
 
     const shouldHandleArrowSeek = (target: HTMLElement | null): boolean => {
       const ctx = keyboardContextRef.current;
@@ -3436,17 +3546,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         if (activeState.key === key && activeState.isHolding) {
           return;
         }
-        activeState.key = key;
-        activeState.direction = direction;
-        activeState.stepSeconds = stepSeconds;
-        if (activeState.isHolding) {
-          if (activeState.repeatTimer) {
-            clearInterval(activeState.repeatTimer);
-            activeState.repeatTimer = null;
-          }
-          advanceHoldSeekStep();
-          activeState.repeatTimer = setInterval(advanceHoldSeekStep, 140);
-        }
+        resetHoldSeekDirection(activeState, direction, key, stepSeconds);
         return;
       }
 
@@ -3455,12 +3555,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           ? currentTimeRef.current
           : (videoRef.current?.currentTime ?? currentTimeRef.current)
       );
+      const now = Date.now();
       const nextHold: HoldSeekState = {
+        source: 'keyboard',
         key,
         direction,
         stepSeconds,
         baseTime,
         targetTime: baseTime,
+        holdAnchorTime: baseTime,
+        holdStartedAt: now,
+        lastTickAt: now,
         isHolding: false,
         stepsApplied: 0,
         holdTimer: null,
@@ -3472,7 +3577,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       } else {
         nextHold.holdTimer = setTimeout(() => {
           enterHoldSeekMode();
-        }, 220);
+        }, resolvedSeekAccelConfigRef.current.holdThresholdMs);
       }
       if (ctx.isTvMode && target === seekInputRef.current) {
         ctx.revealControls();
@@ -3984,14 +4089,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       if (holdSeekRef.current && holdSeekRef.current.key === key) {
         e.preventDefault();
         if (nextActiveKey && holdSeekRef.current.isHolding) {
-          holdSeekRef.current.key = nextActiveKey;
-          holdSeekRef.current.direction = nextActiveKey === 'ArrowLeft' ? -1 : 1;
-          if (holdSeekRef.current.repeatTimer) {
-            clearInterval(holdSeekRef.current.repeatTimer);
-            holdSeekRef.current.repeatTimer = null;
-          }
-          advanceHoldSeekStep();
-          holdSeekRef.current.repeatTimer = setInterval(advanceHoldSeekStep, 140);
+          const nextDirection: -1 | 1 = nextActiveKey === 'ArrowLeft' ? -1 : 1;
+          resetHoldSeekDirection(holdSeekRef.current, nextDirection, nextActiveKey, holdSeekRef.current.stepSeconds);
           return;
         }
         finishHoldSeek();
@@ -4021,7 +4120,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         holdSeekRef.current = null;
       }
     };
-  }, []);
+  }, [clearHoldSeekTimers, enterHoldSeekMode, finishHoldSeek, resetHoldSeekDirection]);
 
   const handleExitPlayer = async () => {
     const exitLogoRect = getExitLogoRect();
@@ -5335,6 +5434,61 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 ? <Pause className={`${showPortraitLayout ? 'w-5 h-5' : 'w-7 h-7'} transition-transform group-hover:scale-110 group-focus-visible:scale-110`} />
                 : <Play className={`${showPortraitLayout ? 'w-5 h-5' : 'w-7 h-7'} fill-current transition-transform group-hover:scale-110 group-focus-visible:scale-110`} />}
             </button>
+
+            {/* Seek Backward / Forward 10s (hold for adaptive acceleration) */}
+            {([
+              { direction: -1 as const, label: 'Seek backward 10 seconds', title: 'Seek backward 10s (Hold to accelerate)', Icon: Rewind },
+              { direction: 1 as const, label: 'Seek forward 10 seconds', title: 'Seek forward 10s (Hold to accelerate)', Icon: FastForward }
+            ]).map(({ direction, label, title, Icon }) => (
+              <button
+                key={direction}
+                type="button"
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  if (e.button !== 0 && e.pointerType === 'mouse') return;
+                  closeAllPanels();
+                  startButtonHoldSeek(direction);
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  if (holdSeekRef.current?.source === 'button') finishHoldSeek();
+                }}
+                onPointerLeave={() => {
+                  if (holdSeekRef.current?.source === 'button') finishHoldSeek();
+                }}
+                onPointerCancel={() => {
+                  if (holdSeekRef.current?.source === 'button') finishHoldSeek();
+                }}
+                onBlur={() => {
+                  if (holdSeekRef.current?.source === 'button') finishHoldSeek();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.repeat) {
+                      closeAllPanels();
+                      startButtonHoldSeek(direction);
+                    } else if (holdSeekRef.current?.source === 'button' && !holdSeekRef.current.isHolding) {
+                      enterHoldSeekMode();
+                    }
+                  }
+                }}
+                onKeyUp={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (holdSeekRef.current?.source === 'button') finishHoldSeek();
+                  }
+                }}
+                className={`group text-gray-300 hover:text-white cursor-pointer select-none ${showPortraitLayout ? 'p-1' : isTvMode ? 'p-2.5' : 'p-2'}`}
+                title={title}
+                aria-label={label}
+              >
+                <Icon className={`${showPortraitLayout ? 'w-4 h-4' : 'w-6 h-6'} transition-transform group-hover:scale-110 group-focus-visible:scale-110`} />
+              </button>
+            ))}
 
             {/* Restart From Beginning */}
             <button
