@@ -38,7 +38,7 @@ export const DEFAULT_SEEK_ACCELERATION_CONFIG: SeekAccelerationConfig = {
   minMaxSpeedSecondsPerSec: 30,
   maxMaxSpeedSecondsPerSec: 3000,
   rampDurationMs: 3000,
-  curveExponent: 0.5,
+  curveExponent: 0.8,
   holdThresholdMs: 220,
   tickIntervalMs: 100
 };
