@@ -30,7 +30,7 @@ import { TitleBarDragRegion } from './TitleBarDragRegion';
 import { getGenreTitleFontFamily } from '../helper/genreTitleFont';
 import { useMobileBackHandler } from '../helper/mobileBackStack';
 import { useTvMode } from '../tv/TvModeContext';
-import { focusElementSafely, moveFocus, popFocusSnapshot, pushFocusSnapshot } from '../tv/spatialNavigation';
+import { focusElementSafely, getFocusableElements, moveFocus, popFocusSnapshot, pushFocusSnapshot } from '../tv/spatialNavigation';
 import {
   createVideoFramePreviewSession,
   getCachedVideoFrame,
@@ -141,8 +141,7 @@ const VIDEO_PLAYER_SHORTCUT_GROUPS: {
       { keys: ['Space', 'K'], description: 'Play / Pause' },
       { keys: ['←', '→'], description: 'Seek -10s / +10s' },
       { keys: ['Shift', '←/→'], description: 'Fine seek -5s / +5s' },
-      { keys: ['-', '+'], description: 'Decrease / Increase speed' },
-      { keys: [',', '.'], description: 'Decrease / Increase speed (alt)' },
+      { keys: [',', '.'], description: 'Decrease / Increase speed' },
       { keys: ['Enter'], description: 'Skip intro / Play next' }
     ]
   },
@@ -153,6 +152,8 @@ const VIDEO_PLAYER_SHORTCUT_GROUPS: {
       { keys: ['M'], description: 'Mute / Unmute' },
       { keys: ['V'], description: 'Cycle subtitles' },
       { keys: ['Shift', 'V'], description: 'Toggle subtitles on / off' },
+      { keys: ['-', '+'], description: 'Subtitle size - / +' },
+      { keys: ['Shift', '↑/↓'], description: 'Subtitle height up / down' },
       { keys: ['[', ']'], description: 'Subtitle delay -0.5s / +0.5s' },
       { keys: ['Shift', '[/]'], description: 'Fine subtitle delay -0.1s / +0.1s' },
       { keys: ['B'], description: 'Cycle audio track' },
@@ -162,6 +163,7 @@ const VIDEO_PLAYER_SHORTCUT_GROUPS: {
   {
     title: 'View & Controls',
     items: [
+      { keys: ['E'], description: 'Toggle episode picker' },
       { keys: ['C'], description: 'Toggle fill to screen' },
       { keys: ['F'], description: 'Toggle fullscreen' },
       { keys: ['Ctrl', '/'], description: 'Keyboard shortcuts (or ?)' },
@@ -837,12 +839,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!isTvMode || !isAnyPanelOpen) return;
+    const shouldTrapFocus = isTvMode ? isAnyPanelOpen : isEpisodePickerOpen;
+    if (!shouldTrapFocus) return;
     pushFocusSnapshot();
     const timer = setTimeout(() => {
       const panelEl = activePanelRef.current;
       const target =
-        panelEl?.querySelector<HTMLElement>('[data-tv-selected="true"]:not([disabled]), [aria-selected="true"]:not([disabled])') ||
+        panelEl?.querySelector<HTMLElement>(
+          '[data-tv-selected="true"]:not([disabled]), [aria-selected="true"]:not([disabled]), [aria-pressed="true"]:not([disabled])'
+        ) ||
         panelEl?.querySelector<HTMLElement>('button:not([disabled]), input, select');
       focusElementSafely(target, 'auto');
     }, 30);
@@ -850,7 +855,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       clearTimeout(timer);
       requestAnimationFrame(() => popFocusSnapshot());
     };
-  }, [isTvMode, isAnyPanelOpen]);
+  }, [isTvMode, isAnyPanelOpen, isEpisodePickerOpen]);
 
   // Android back button & mobile sheet popstate handling
   useEffect(() => {
@@ -2438,6 +2443,34 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     handleSubtitleDelayChange(subtitleDelayRef.current + delta, true);
   }, [handleSubtitleDelayChange]);
 
+  const adjustSubtitleSize = useCallback((delta: number) => {
+    const nextSize = Math.min(48, Math.max(8, Math.round(subtitleStyleRef.current.fontSize + delta)));
+    if (nextSize !== subtitleStyleRef.current.fontSize) {
+      const nextStyle: SubtitleStyleSettings = {
+        ...subtitleStyleRef.current,
+        preset: 'custom',
+        fontSize: nextSize
+      };
+      subtitleStyleRef.current = nextStyle;
+      setSubtitleStyle(nextStyle);
+    }
+    showPlaybackNotice(`Subtitle size: ${nextSize}px`);
+  }, [showPlaybackNotice]);
+
+  const adjustSubtitleHeight = useCallback((delta: number) => {
+    const nextHeight = Math.min(50, Math.max(0, Math.round(subtitleStyleRef.current.verticalPosition + delta)));
+    if (nextHeight !== subtitleStyleRef.current.verticalPosition) {
+      const nextStyle: SubtitleStyleSettings = {
+        ...subtitleStyleRef.current,
+        preset: 'custom',
+        verticalPosition: nextHeight
+      };
+      subtitleStyleRef.current = nextStyle;
+      setSubtitleStyle(nextStyle);
+    }
+    showPlaybackNotice(`Subtitle height: ${nextHeight}%`);
+  }, [showPlaybackNotice]);
+
   const applySubtitleSelection = useCallback((selectedId: string) => {
     if (useNativePlayer) {
       const trackId = selectedId === 'off' ? 'no' : selectedId.replace(/^(sidecar|embedded):/, '');
@@ -3209,6 +3242,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     cycleAudio,
     handleSpeedChange,
     adjustSubtitleDelay,
+    adjustSubtitleSize,
+    adjustSubtitleHeight,
     seekByDelta,
     commitSeek,
     triggerSeekIndicator,
@@ -3243,6 +3278,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     cycleAudio,
     handleSpeedChange,
     adjustSubtitleDelay,
+    adjustSubtitleSize,
+    adjustSubtitleHeight,
     seekByDelta,
     commitSeek,
     triggerSeekIndicator,
@@ -3474,6 +3511,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             ctx.revealControls();
             return;
           }
+          if ((e.key === 'e' || e.key === 'E') && !e.ctrlKey && !e.metaKey && !e.altKey && ctx.mediaType === 'TV Series' && ctx.hasSeasons) {
+            e.preventDefault();
+            ctx.revealControls();
+            setSelectedPickerSeason(ctx.seasonNumber);
+            ctx.togglePlayerPanel('episode');
+            return;
+          }
           if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
             e.preventDefault();
             const dir = e.key === 'ArrowUp' ? 'up' : e.key === 'ArrowDown' ? 'down' : e.key === 'ArrowLeft' ? 'left' : 'right';
@@ -3512,7 +3556,33 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             return;
           }
 
-          switch (e.key) {
+          if (!ctx.isTvMode && isEpisodePickerOpenRef.current) {
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          const panelEl = activePanelRef.current;
+          if (!panelEl) return;
+          const focusables = getFocusableElements(panelEl);
+          if (focusables.length === 0) return;
+          const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          const currentIndex = active ? focusables.indexOf(active) : -1;
+          const nextIndex = e.shiftKey
+            ? (currentIndex <= 0 ? focusables.length - 1 : currentIndex - 1)
+            : (currentIndex === -1 || currentIndex >= focusables.length - 1 ? 0 : currentIndex + 1);
+          focusElementSafely(focusables[nextIndex], 'auto');
+          return;
+        }
+        if (
+          !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey &&
+          (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+        ) {
+          e.preventDefault();
+          const dir = e.key === 'ArrowUp' ? 'up' : e.key === 'ArrowDown' ? 'down' : e.key === 'ArrowLeft' ? 'left' : 'right';
+          moveFocus(dir, activePanelRef.current ?? undefined);
+          return;
+        }
+      }
+
+      switch (e.key) {
             case 'Enter':
               e.preventDefault();
               if (tvMultiSeekTimeRef.current !== null) {
@@ -3640,6 +3710,32 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         }
       }
 
+      if (!ctx.isTvMode && isEpisodePickerOpenRef.current) {
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          const panelEl = activePanelRef.current;
+          if (!panelEl) return;
+          const focusables = getFocusableElements(panelEl);
+          if (focusables.length === 0) return;
+          const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          const currentIndex = active ? focusables.indexOf(active) : -1;
+          const nextIndex = e.shiftKey
+            ? (currentIndex <= 0 ? focusables.length - 1 : currentIndex - 1)
+            : (currentIndex === -1 || currentIndex >= focusables.length - 1 ? 0 : currentIndex + 1);
+          focusElementSafely(focusables[nextIndex], 'auto');
+          return;
+        }
+        if (
+          !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey &&
+          (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+        ) {
+          e.preventDefault();
+          const dir = e.key === 'ArrowUp' ? 'up' : e.key === 'ArrowDown' ? 'down' : e.key === 'ArrowLeft' ? 'left' : 'right';
+          moveFocus(dir, activePanelRef.current ?? undefined);
+          return;
+        }
+      }
+
       switch (e.key) {
         case ' ':
         case 'k':
@@ -3654,6 +3750,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           break;
         case 'ArrowUp':
           e.preventDefault();
+          if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            ctx.adjustSubtitleHeight(2);
+            break;
+          }
           
           if (volumeTimerRef.current) {
             clearTimeout(volumeTimerRef.current);
@@ -3676,6 +3776,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           break;
         case 'ArrowDown':
           e.preventDefault();
+          if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            ctx.adjustSubtitleHeight(-2);
+            break;
+          }
 
           if (volumeTimerRef.current) {
             clearTimeout(volumeTimerRef.current);
@@ -3712,20 +3816,28 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           ctx.toggleMute();
           break;
         case ',':
-        case '-':
           if (e.ctrlKey || e.metaKey || e.altKey) break;
           e.preventDefault();
           ctx.handleSpeedChange(PLAYBACK_SPEEDS[Math.max(0, PLAYBACK_SPEEDS.indexOf(ctx.playbackSpeed) - 1)]);
           break;
         case '.':
-        case '+':
-        case '=':
           if (e.ctrlKey || e.metaKey || e.altKey) break;
           e.preventDefault();
           ctx.handleSpeedChange(PLAYBACK_SPEEDS[Math.min(
             PLAYBACK_SPEEDS.length - 1,
             PLAYBACK_SPEEDS.indexOf(ctx.playbackSpeed) + 1
           )]);
+          break;
+        case '-':
+          if (e.ctrlKey || e.metaKey || e.altKey) break;
+          e.preventDefault();
+          ctx.adjustSubtitleSize(-2);
+          break;
+        case '+':
+        case '=':
+          if (e.ctrlKey || e.metaKey || e.altKey) break;
+          e.preventDefault();
+          ctx.adjustSubtitleSize(2);
           break;
         case '?':
         case '/':
@@ -3763,6 +3875,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           break;
         case 'e':
         case 'E':
+          if (e.ctrlKey || e.metaKey || e.altKey) break;
           if (ctx.mediaType === 'TV Series' && ctx.hasSeasons) {
             e.preventDefault();
             ctx.revealControls();
@@ -4637,7 +4750,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     type="button"
                     onClick={() => setSelectedPickerSeason(season)}
                     aria-pressed={selectedPickerSeason === season}
-                    className={`whitespace-nowrap rounded-lg px-1.5 py-1.5 text-[10px] font-semibold transition-colors min-[380px]:px-2 min-[380px]:text-[11px] sm:py-2 sm:text-xs ${
+                    className={`whitespace-nowrap rounded-lg px-1.5 py-1.5 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E27D12] min-[380px]:px-2 min-[380px]:text-[11px] sm:py-2 sm:text-xs ${
                       selectedPickerSeason === season
                         ? 'bg-[#E27D12]/25 text-[#E27D12]'
                         : 'text-gray-200 hover:bg-white/10 hover:text-white'
@@ -4687,7 +4800,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                               setIsEpisodePickerOpen(false);
                             }
                           }}
-                          className={`flex min-w-0 flex-[0_0_calc(33.333%_-_0.167rem)] flex-col gap-1 rounded-lg p-1 text-left transition-colors sidebar:w-full sidebar:flex-none sidebar:flex-row sidebar:gap-3 sidebar:rounded-xl sidebar:p-2 ${
+                          className={`flex min-w-0 flex-[0_0_calc(33.333%_-_0.167rem)] flex-col gap-1 rounded-lg p-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E27D12] sidebar:w-full sidebar:flex-none sidebar:flex-row sidebar:gap-3 sidebar:rounded-xl sidebar:p-2 ${
                             matchingFile
                               ? isCurrentEpisode
                                 ? 'bg-white/15 cursor-default'
