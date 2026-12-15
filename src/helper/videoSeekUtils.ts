@@ -1,7 +1,63 @@
 export const SEEK_ACCUMULATION_WINDOW_MS = 1200;
 export const TV_MULTI_SEEK_OFFSETS = [-20, -10, 0, 10, 20] as const;
 
+export interface TvHybridSeekConfig {
+  multiClickWindowMs: number;
+  commitDelayMs: number;
+  previewDismissDelayMs: number;
+}
+
+export const DEFAULT_TV_HYBRID_SEEK_CONFIG: TvHybridSeekConfig = {
+  multiClickWindowMs: 400,
+  commitDelayMs: 400,
+  previewDismissDelayMs: 2000
+};
+
+/**
+ * Merges partial TV hybrid seek timing overrides with defaults.
+ */
+export function resolveTvHybridSeekConfig(
+  overrides?: Partial<TvHybridSeekConfig>
+): TvHybridSeekConfig {
+  return {
+    multiClickWindowMs: Math.max(0, overrides?.multiClickWindowMs ?? DEFAULT_TV_HYBRID_SEEK_CONFIG.multiClickWindowMs),
+    commitDelayMs: Math.max(0, overrides?.commitDelayMs ?? DEFAULT_TV_HYBRID_SEEK_CONFIG.commitDelayMs),
+    previewDismissDelayMs: Math.max(0, overrides?.previewDismissDelayMs ?? DEFAULT_TV_HYBRID_SEEK_CONFIG.previewDismissDelayMs)
+  };
+}
+
 export type SeekDirection = 'left' | 'right';
+export type SeekArrowKey = 'ArrowLeft' | 'ArrowRight';
+
+/**
+ * Tracks pressed seek arrow keys in press order so the most recently pressed
+ * key takes precedence without interrupting an active hold seek.
+ */
+export function pressSeekArrowKey(
+  pressed: readonly SeekArrowKey[],
+  key: SeekArrowKey
+): SeekArrowKey[] {
+  return [...pressed.filter(k => k !== key), key];
+}
+
+/**
+ * Removes a released seek arrow key from the pressed key stack.
+ */
+export function releaseSeekArrowKey(
+  pressed: readonly SeekArrowKey[],
+  key: SeekArrowKey
+): SeekArrowKey[] {
+  return pressed.filter(k => k !== key);
+}
+
+/**
+ * Returns the currently active seek arrow key (most recently pressed), or null.
+ */
+export function getActiveSeekArrowKey(
+  pressed: readonly SeekArrowKey[]
+): SeekArrowKey | null {
+  return pressed.length > 0 ? pressed[pressed.length - 1] : null;
+}
 
 export interface SeekIndicatorState {
   direction: SeekDirection | null;

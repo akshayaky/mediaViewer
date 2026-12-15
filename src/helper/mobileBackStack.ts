@@ -119,10 +119,24 @@ export function useIsVirtualKeyboardOpen(thresholdPx: number = 150): boolean {
   useEffect(() => {
     if (typeof window === 'undefined' || !window.visualViewport) return;
     const vv = window.visualViewport;
+    const isMobileDevice =
+      typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
     let maxHeight = Math.max(window.innerHeight, vv.height);
+    let lastWidth = window.innerWidth;
 
     const check = () => {
-      maxHeight = Math.max(maxHeight, window.innerHeight);
+      if (!isMobileDevice) {
+        setIsOpen(window.innerHeight - vv.height > thresholdPx);
+        return;
+      }
+
+      if (Math.abs(window.innerWidth - lastWidth) > 50) {
+        lastWidth = window.innerWidth;
+        maxHeight = Math.max(window.innerHeight, vv.height);
+      } else {
+        maxHeight = Math.max(maxHeight, window.innerHeight);
+      }
+
       const heightDiff = maxHeight - vv.height;
       setIsOpen(heightDiff > thresholdPx);
     };

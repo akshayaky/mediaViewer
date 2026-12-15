@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildTvMultiSeekSlots,
+  DEFAULT_TV_HYBRID_SEEK_CONFIG,
+  getActiveSeekArrowKey,
   getTvMultiSeekFetchOrder,
   INITIAL_SEEK_INDICATOR_STATE,
   nextSeekIndicatorState,
+  pressSeekArrowKey,
+  releaseSeekArrowKey,
+  resolveTvHybridSeekConfig,
   SEEK_ACCUMULATION_WINDOW_MS
 } from '../helper/videoSeekUtils';
 
@@ -76,5 +81,56 @@ describe('videoSeekUtils', () => {
   it('orders TV multi-seek frame fetches center-outward', () => {
     expect(getTvMultiSeekFetchOrder(100, 600)).toEqual([100, 90, 110, 80, 120]);
     expect(getTvMultiSeekFetchOrder(12, 600)).toEqual([12, 2, 22, 32]);
+  });
+
+  it('tracks pressed seek arrow keys so a newly pressed direction takes precedence without interruption', () => {
+    let pressed = pressSeekArrowKey([], 'ArrowRight');
+    expect(getActiveSeekArrowKey(pressed)).toBe('ArrowRight');
+
+    // Pressing the opposite direction while still holding the first switches to the new one
+    pressed = pressSeekArrowKey(pressed, 'ArrowLeft');
+    expect(pressed).toEqual(['ArrowRight', 'ArrowLeft']);
+    expect(getActiveSeekArrowKey(pressed)).toBe('ArrowLeft');
+
+    // Releasing the first key leaves the new key active
+    pressed = releaseSeekArrowKey(pressed, 'ArrowRight');
+    expect(pressed).toEqual(['ArrowLeft']);
+    expect(getActiveSeekArrowKey(pressed)).toBe('ArrowLeft');
+
+    // Releasing the remaining key clears active direction
+    pressed = releaseSeekArrowKey(pressed, 'ArrowLeft');
+    expect(getActiveSeekArrowKey(pressed)).toBeNull();
+  });
+
+  it('restores the remaining held seek arrow key if the newer key is released first', () => {
+    let pressed = pressSeekArrowKey([], 'ArrowLeft');
+    pressed = pressSeekArrowKey(pressed, 'ArrowRight');
+    expect(getActiveSeekArrowKey(pressed)).toBe('ArrowRight');
+
+    pressed = releaseSeekArrowKey(pressed, 'ArrowRight');
+    expect(getActiveSeekArrowKey(pressed)).toBe('ArrowLeft');
+  });
+
+  it('resolves configurable TV hybrid seek timing thresholds with defaults', () => {
+    expect(DEFAULT_TV_HYBRID_SEEK_CONFIG).toEqual({
+      multiClickWindowMs: 400,
+      commitDelayMs: 400,
+      previewDismissDelayMs: 2000
+    });
+
+    expect(resolveTvHybridSeekConfig({ commitDelayMs: 600 })).toEqual({
+      multiClickWindowMs: 400,
+      commitDelayMs: 600,
+      previewDismissDelayMs: 2000
+    });
+
+    expect(resolveTvHybridSeekConfig({
+      multiClickWindowMs: -10,
+      previewDismissDelayMs: 3000
+    })).toEqual({
+      multiClickWindowMs: 0,
+      commitDelayMs: 400,
+      previewDismissDelayMs: 3000
+    });
   });
 });

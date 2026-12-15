@@ -39,11 +39,17 @@ import {
 } from '../helper/videoFrameCapture';
 import {
   buildTvMultiSeekSlots,
+  getActiveSeekArrowKey,
   getTvMultiSeekFetchOrder,
   INITIAL_SEEK_INDICATOR_STATE,
   nextSeekIndicatorState,
+  pressSeekArrowKey,
+  releaseSeekArrowKey,
+  resolveTvHybridSeekConfig,
   SEEK_ACCUMULATION_WINDOW_MS,
-  SeekIndicatorState
+  SeekArrowKey,
+  SeekIndicatorState,
+  TvHybridSeekConfig
 } from '../helper/videoSeekUtils';
 import {
   Play,
@@ -273,6 +279,7 @@ export interface VideoPlayerModalProps {
   ) => void;
   onPlaybackCompleted?: () => Promise<void>;
   onEpisodeChange?: (nextFile: LocalFile, season?: number, episode?: number, title?: string, position?: number) => void;
+  tvSeekConfig?: Partial<TvHybridSeekConfig>;
 }
 
 function formatAirDate(dateStr?: string): string {
@@ -316,8 +323,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   initialFillToScreen = false,
   onClose,
   onPlaybackCompleted,
-  onEpisodeChange
+  onEpisodeChange,
+  tvSeekConfig
 }) => {
+  const resolvedTvSeekConfig = useMemo(
+    () => resolveTvHybridSeekConfig(tvSeekConfig),
+    [tvSeekConfig]
+  );
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -581,6 +593,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   // Playback state
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const isPlayingRef = useRef<boolean>(false);
+  isPlayingRef.current = isPlaying;
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(0);
   const [showRemainingTime, setShowRemainingTime] = useState<boolean>(false);
@@ -747,7 +761,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const tvMultiSeekTimeRef = useRef<number | null>(null);
   const [tvMultiSeekFrames, setTvMultiSeekFrames] = useState<Record<number, string>>({});
   const tvMultiSeekTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const holdSeekRef = useRef<{
+  const tvMultiSeekCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tvMultiSeekHasPendingCommitRef = useRef<boolean>(false);
+  const tvMultiSeekWasPlayingRef = useRef<boolean>(false);
+  const lastTvSeekClickAtRef = useRef<number>(0);
+  const seekCycleVersionRef = useRef<number>(0);
+  const commitSeekRef = useRef<(targetTime: number) => void>(() => {});
+  const scheduleControlsHideRef = useRef<() => void>(() => {});
+  const commitTvMultiSeekRef = useRef<() => void>(() => {});
+  const dismissTvMultiSeekPreviewRef = useRef<() => void>(() => {});
+  type HoldSeekState = {
     key: 'ArrowLeft' | 'ArrowRight';
     direction: -1 | 1;
     stepSeconds: number;
@@ -755,9 +778,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     targetTime: number;
     isHolding: boolean;
     stepsApplied: number;
+    resumeAfterHold?: boolean;
     holdTimer: ReturnType<typeof setTimeout> | null;
     repeatTimer: ReturnType<typeof setInterval> | null;
-  } | null>(null);
+  };
+  const holdSeekRef = useRef<HoldSeekState | null>(null);
   const [showVolumeChange, setShowVolumeChange] = useState(false);
   const [playbackNotice, setPlaybackNotice] = useState('');
   const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -768,6 +793,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   isEpisodePickerOpenRef.current = isEpisodePickerOpen;
   const [selectedPickerSeason, setSelectedPickerSeason] = useState(seasonNumber);
   const [isHoveringNextEp, setIsHoveringNextEp] = useState(false);
+  const [isNextEpFocused, setIsNextEpFocused] = useState(false);
   const [hoverSeekState, setHoverSeekState] = useState<{
     time: number;
     percent: number;
@@ -909,6 +935,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   useEffect(() => () => {
     if (playbackNoticeTimerRef.current) clearTimeout(playbackNoticeTimerRef.current);
     if (seekIndicatorTimerRef.current) clearTimeout(seekIndicatorTimerRef.current);
+    if (tvMultiSeekCommitTimerRef.current) clearTimeout(tvMultiSeekCommitTimerRef.current);
     if (tvMultiSeekTimerRef.current) clearTimeout(tvMultiSeekTimerRef.current);
     if (holdSeekRef.current) {
       if (holdSeekRef.current.holdTimer) clearTimeout(holdSeekRef.current.holdTimer);
@@ -1121,11 +1148,24 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   useEffect(() => {
     setIsHoveringNextEp(false);
+    setIsNextEpFocused(false);
     setHoverSeekState(null);
     setPendingSeekTime(null);
     pendingSeekTimeRef.current = null;
+    if (tvMultiSeekCommitTimerRef.current) {
+      clearTimeout(tvMultiSeekCommitTimerRef.current);
+      tvMultiSeekCommitTimerRef.current = null;
+    }
+    if (tvMultiSeekTimerRef.current) {
+      clearTimeout(tvMultiSeekTimerRef.current);
+      tvMultiSeekTimerRef.current = null;
+    }
     setTvMultiSeekTime(null);
     tvMultiSeekTimeRef.current = null;
+    tvMultiSeekHasPendingCommitRef.current = false;
+    tvMultiSeekWasPlayingRef.current = false;
+    lastTvSeekClickAtRef.current = 0;
+    seekCycleVersionRef.current += 1;
     setTvMultiSeekFrames({});
     latestHoverSeekTimeRef.current = null;
   }, [activeFile.path]);
@@ -1134,6 +1174,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     if (!showControls && !isScrubbingRef.current && !holdSeekRef.current?.isHolding) {
       setHoverSeekState(null);
       setIsHoveringNextEp(false);
+      setIsNextEpFocused(false);
     }
   }, [showControls]);
 
@@ -1245,16 +1286,105 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     updateHoverSeekPreviewAtTime(percent * effectiveDuration);
   }, [duration, updateHoverSeekPreviewAtTime]);
 
+  const resumePlaybackForCycle = useCallback((cycleVersion: number) => {
+    if (useNativePlayer) {
+      if (seekCycleVersionRef.current !== cycleVersion) return;
+      void nativePlayerService.play();
+      setIsPlaying(true);
+    } else if (videoRef.current) {
+      const video = videoRef.current;
+      video.play()
+        .then(() => {
+          if (seekCycleVersionRef.current !== cycleVersion) {
+            video.pause();
+            setIsPlaying(false);
+            return;
+          }
+          setIsPlaying(true);
+        })
+        .catch(() => {});
+    }
+    if (!isAnyPanelOpenRef.current) {
+      scheduleControlsHideRef.current();
+    }
+  }, [useNativePlayer]);
+
   const clearTvMultiSeekPreview = useCallback(() => {
+    if (tvMultiSeekCommitTimerRef.current) {
+      clearTimeout(tvMultiSeekCommitTimerRef.current);
+      tvMultiSeekCommitTimerRef.current = null;
+    }
     if (tvMultiSeekTimerRef.current) {
       clearTimeout(tvMultiSeekTimerRef.current);
       tvMultiSeekTimerRef.current = null;
     }
     tvMultiSeekTimeRef.current = null;
+    tvMultiSeekHasPendingCommitRef.current = false;
+    tvMultiSeekWasPlayingRef.current = false;
     setTvMultiSeekTime(null);
   }, []);
 
-  const updateTvMultiSeekPreview = useCallback((targetTime: number, autoHideMs: number | null) => {
+  const commitTvMultiSeek = useCallback(() => {
+    if (tvMultiSeekCommitTimerRef.current) {
+      clearTimeout(tvMultiSeekCommitTimerRef.current);
+      tvMultiSeekCommitTimerRef.current = null;
+    }
+    if (!tvMultiSeekHasPendingCommitRef.current || tvMultiSeekTimeRef.current === null) {
+      return;
+    }
+    const target = tvMultiSeekTimeRef.current;
+    const shouldResumePlayback = tvMultiSeekWasPlayingRef.current;
+    const cycleVersion = seekCycleVersionRef.current;
+    tvMultiSeekHasPendingCommitRef.current = false;
+    pendingSeekTimeRef.current = null;
+    setPendingSeekTime(null);
+
+    commitSeekRef.current(target);
+    if (shouldResumePlayback) {
+      resumePlaybackForCycle(cycleVersion);
+    }
+  }, [resumePlaybackForCycle]);
+  commitTvMultiSeekRef.current = commitTvMultiSeek;
+
+  const dismissTvMultiSeekPreview = useCallback(() => {
+    if (tvMultiSeekTimerRef.current) {
+      clearTimeout(tvMultiSeekTimerRef.current);
+      tvMultiSeekTimerRef.current = null;
+    }
+    if (tvMultiSeekHasPendingCommitRef.current) {
+      commitTvMultiSeekRef.current();
+    }
+    tvMultiSeekTimeRef.current = null;
+    tvMultiSeekWasPlayingRef.current = false;
+    setTvMultiSeekTime(null);
+  }, []);
+  dismissTvMultiSeekPreviewRef.current = dismissTvMultiSeekPreview;
+
+  const confirmTvMultiSeekPreview = useCallback(() => {
+    if (tvMultiSeekCommitTimerRef.current) {
+      clearTimeout(tvMultiSeekCommitTimerRef.current);
+      tvMultiSeekCommitTimerRef.current = null;
+    }
+    if (tvMultiSeekTimerRef.current) {
+      clearTimeout(tvMultiSeekTimerRef.current);
+      tvMultiSeekTimerRef.current = null;
+    }
+    if (tvMultiSeekHasPendingCommitRef.current) {
+      commitTvMultiSeekRef.current();
+    }
+    tvMultiSeekTimeRef.current = null;
+    tvMultiSeekHasPendingCommitRef.current = false;
+    tvMultiSeekWasPlayingRef.current = false;
+    pendingSeekTimeRef.current = null;
+    setPendingSeekTime(null);
+    setTvMultiSeekTime(null);
+  }, []);
+
+  const updateTvMultiSeekPreview = useCallback((
+    targetTime: number,
+    commitDelayMs: number | null,
+    dismissDelayMs: number | null
+  ) => {
     const effectiveDuration = duration > 0 ? duration : durationRef.current;
     if (effectiveDuration <= 0) return;
 
@@ -1286,16 +1416,26 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       }
     }
 
+    if (tvMultiSeekCommitTimerRef.current) {
+      clearTimeout(tvMultiSeekCommitTimerRef.current);
+      tvMultiSeekCommitTimerRef.current = null;
+    }
+    if (commitDelayMs !== null) {
+      tvMultiSeekCommitTimerRef.current = setTimeout(() => {
+        tvMultiSeekCommitTimerRef.current = null;
+        commitTvMultiSeekRef.current();
+      }, commitDelayMs);
+    }
+
     if (tvMultiSeekTimerRef.current) {
       clearTimeout(tvMultiSeekTimerRef.current);
       tvMultiSeekTimerRef.current = null;
     }
-    if (autoHideMs !== null) {
+    if (dismissDelayMs !== null) {
       tvMultiSeekTimerRef.current = setTimeout(() => {
-        tvMultiSeekTimeRef.current = null;
-        setTvMultiSeekTime(null);
         tvMultiSeekTimerRef.current = null;
-      }, autoHideMs);
+        dismissTvMultiSeekPreviewRef.current();
+      }, dismissDelayMs);
     }
   }, [activeFile.path, duration]);
 
@@ -2582,6 +2722,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       hideControlsTimerRef.current = null;
     }, 3000);
   }, [isPlaying]);
+  scheduleControlsHideRef.current = scheduleControlsHide;
 
   const revealControls = useCallback(() => {
     setShowControls(true);
@@ -2784,6 +2925,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   // Play / Pause Toggle
   const togglePlay = () => {
     setIsEpisodePickerOpen(false);
+    if (tvMultiSeekTimeRef.current !== null) {
+      const target = tvMultiSeekTimeRef.current;
+      const hasPending = tvMultiSeekHasPendingCommitRef.current;
+      seekCycleVersionRef.current += 1;
+      clearTvMultiSeekPreview();
+      pendingSeekTimeRef.current = null;
+      setPendingSeekTime(null);
+      if (hasPending) {
+        commitSeek(target);
+      }
+    }
     if (useNativePlayer) {
       void nativePlayerService.togglePause();
       if (isPlaying && durationRef.current > 0) {
@@ -2831,6 +2983,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       notifySkipSeek(clampedTarget);
     }
   }, [closeAllPanels, notifySkipSeek, saveProgress, useNativePlayer]);
+  commitSeekRef.current = commitSeek;
 
   finishScrubRef.current = (el: HTMLInputElement | null, stopScrubbing: boolean) => {
     if (!isTvMode && el) {
@@ -2963,8 +3116,54 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   const seekByDelta = useCallback((delta: number) => {
     const video = videoRef.current;
-    const streakCount = triggerSeekIndicator(delta);
-    let targetAfterSeek: number | null = null;
+    const now = Date.now();
+    triggerSeekIndicator(delta);
+
+    const isMultiPreviewVisible = isTvMode && tvMultiSeekTimeRef.current !== null;
+    const isSecondClickWithinWindow =
+      isTvMode &&
+      lastTvSeekClickAtRef.current > 0 &&
+      now - lastTvSeekClickAtRef.current <= resolvedTvSeekConfig.multiClickWindowMs;
+    lastTvSeekClickAtRef.current = now;
+
+    if (isTvMode && (isMultiPreviewVisible || isSecondClickWithinWindow)) {
+      seekCycleVersionRef.current += 1;
+      if (!isMultiPreviewVisible || !tvMultiSeekHasPendingCommitRef.current) {
+        const wasPlaying = useNativePlayer
+          ? isPlayingRef.current
+          : Boolean(video && !video.paused && !video.ended);
+        tvMultiSeekWasPlayingRef.current = wasPlaying;
+        if (wasPlaying) {
+          if (useNativePlayer) {
+            void nativePlayerService.pause();
+          } else if (video) {
+            video.pause();
+          }
+          setIsPlaying(false);
+        }
+      }
+
+      const baseTime = tvMultiSeekTimeRef.current ?? pendingSeekTimeRef.current ?? (
+        useNativePlayer
+          ? currentTimeRef.current
+          : (video?.currentTime ?? currentTimeRef.current)
+      );
+      const effDur = durationRef.current > 0
+        ? durationRef.current
+        : (video && Number.isFinite(video.duration) ? video.duration : Number.MAX_SAFE_INTEGER);
+      const nextTarget = Math.max(0, Math.min(effDur, baseTime + delta));
+
+      tvMultiSeekHasPendingCommitRef.current = true;
+      pendingSeekTimeRef.current = nextTarget;
+      setPendingSeekTime(nextTarget);
+      revealControls();
+      updateTvMultiSeekPreview(
+        nextTarget,
+        resolvedTvSeekConfig.commitDelayMs,
+        resolvedTvSeekConfig.previewDismissDelayMs
+      );
+      return;
+    }
 
     if (useNativePlayer) {
       const next = Math.max(0, Math.min(durationRef.current || Number.MAX_SAFE_INTEGER, currentTimeRef.current + delta));
@@ -2972,7 +3171,6 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       setCurrentTime(next);
       currentTimeRef.current = next;
       notifySkipSeek(next);
-      targetAfterSeek = next;
     } else if (video) {
       const maxDur = Number.isFinite(video.duration) ? video.duration : Number.MAX_SAFE_INTEGER;
       const next = Math.max(0, Math.min(maxDur, video.currentTime + delta));
@@ -2980,14 +3178,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       currentTimeRef.current = video.currentTime;
       setCurrentTime(video.currentTime);
       notifySkipSeek(video.currentTime);
-      targetAfterSeek = video.currentTime;
     }
-
-    if (isTvMode && streakCount >= 2 && targetAfterSeek !== null) {
-      revealControls();
-      updateTvMultiSeekPreview(targetAfterSeek, 1400);
-    }
-  }, [isTvMode, notifySkipSeek, revealControls, triggerSeekIndicator, updateTvMultiSeekPreview, useNativePlayer]);
+  }, [
+    isTvMode,
+    notifySkipSeek,
+    resolvedTvSeekConfig.commitDelayMs,
+    resolvedTvSeekConfig.multiClickWindowMs,
+    resolvedTvSeekConfig.previewDismissDelayMs,
+    revealControls,
+    triggerSeekIndicator,
+    updateTvMultiSeekPreview,
+    useNativePlayer
+  ]);
 
   // Keep latest handlers/state in a ref so keyboard/remote listeners never tear down mid-hold or drop clicks on re-render.
   const keyboardContextRef = useRef({
@@ -3015,6 +3217,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     updateHoverSeekPreviewAtTime,
     updateTvMultiSeekPreview,
     clearTvMultiSeekPreview,
+    confirmTvMultiSeekPreview,
+    resumePlaybackForCycle,
     closeAllPanels,
     togglePlayerPanel,
     revealControls,
@@ -3047,6 +3251,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     updateHoverSeekPreviewAtTime,
     updateTvMultiSeekPreview,
     clearTvMultiSeekPreview,
+    confirmTvMultiSeekPreview,
+    resumePlaybackForCycle,
     closeAllPanels,
     togglePlayerPanel,
     revealControls,
@@ -3057,6 +3263,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   // Keyboard & TV Remote Shortcuts
   useEffect(() => {
+    let pressedSeekKeys: SeekArrowKey[] = [];
+
     const clearHoldSeekTimers = (state: NonNullable<typeof holdSeekRef.current>) => {
       if (state.holdTimer) {
         clearTimeout(state.holdTimer);
@@ -3086,12 +3294,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         ctx.triggerSeekIndicator(state.direction * state.stepSeconds, { keepVisible: true });
       }
 
-      if (ctx.isTvMode && (state.stepsApplied >= 2 || seekIndicatorStateRef.current.count >= 2)) {
-        setHoverSeekState(null);
-        ctx.updateTvMultiSeekPreview(nextTarget, null);
-      } else {
-        ctx.updateHoverSeekPreviewAtTime(nextTarget);
-      }
+      ctx.updateHoverSeekPreviewAtTime(nextTarget);
     };
 
     const enterHoldSeekMode = () => {
@@ -3099,6 +3302,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       const state = holdSeekRef.current;
       if (!state || state.isHolding) return;
       state.isHolding = true;
+      seekCycleVersionRef.current += 1;
+      if (tvMultiSeekTimeRef.current !== null) {
+        state.resumeAfterHold = tvMultiSeekHasPendingCommitRef.current
+          ? tvMultiSeekWasPlayingRef.current
+          : false;
+        ctx.clearTvMultiSeekPreview();
+      }
       clearHoldSeekTimers(state);
       ctx.revealControls();
       advanceHoldSeekStep();
@@ -3117,6 +3327,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         return;
       }
 
+      lastTvSeekClickAtRef.current = 0;
+      const cycleVersion = seekCycleVersionRef.current;
       pendingSeekTimeRef.current = null;
       setPendingSeekTime(null);
       ctx.commitSeek(state.targetTime);
@@ -3125,7 +3337,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         setHoverSeekState(null);
       }
       ctx.clearTvMultiSeekPreview();
-      if (ctx.isPlaying && !isAnyPanelOpenRef.current) {
+      if (state.resumeAfterHold) {
+        ctx.resumePlaybackForCycle(cycleVersion);
+      } else if (ctx.isPlaying && !isAnyPanelOpenRef.current) {
         ctx.scheduleControlsHide();
       }
     };
@@ -3161,9 +3375,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
     const startOrContinueArrowSeek = (e: KeyboardEvent, target: HTMLElement | null) => {
       const ctx = keyboardContextRef.current;
-      const key = e.key as 'ArrowLeft' | 'ArrowRight';
+      const key = e.key as SeekArrowKey;
       const direction: -1 | 1 = key === 'ArrowLeft' ? -1 : 1;
       const stepSeconds = e.shiftKey ? 5 : 10;
+
+      if (!e.repeat) {
+        pressedSeekKeys = pressSeekArrowKey(pressedSeekKeys, key);
+      } else if (getActiveSeekArrowKey(pressedSeekKeys) !== key) {
+        return;
+      }
 
       if (e.repeat) {
         if (holdSeekRef.current && holdSeekRef.current.key === key) {
@@ -3172,16 +3392,25 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           }
           return;
         }
-        if (holdSeekRef.current) {
-          finishHoldSeek();
-        }
       }
 
       if (holdSeekRef.current) {
-        if (holdSeekRef.current.key === key && holdSeekRef.current.isHolding) {
+        const activeState = holdSeekRef.current;
+        if (activeState.key === key && activeState.isHolding) {
           return;
         }
-        finishHoldSeek();
+        activeState.key = key;
+        activeState.direction = direction;
+        activeState.stepSeconds = stepSeconds;
+        if (activeState.isHolding) {
+          if (activeState.repeatTimer) {
+            clearInterval(activeState.repeatTimer);
+            activeState.repeatTimer = null;
+          }
+          advanceHoldSeekStep();
+          activeState.repeatTimer = setInterval(advanceHoldSeekStep, 140);
+        }
+        return;
       }
 
       const baseTime = pendingSeekTimeRef.current ?? (
@@ -3189,7 +3418,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           ? currentTimeRef.current
           : (videoRef.current?.currentTime ?? currentTimeRef.current)
       );
-      const nextHold: NonNullable<typeof holdSeekRef.current> = {
+      const nextHold: HoldSeekState = {
         key,
         direction,
         stepSeconds,
@@ -3285,6 +3514,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
           switch (e.key) {
             case 'Enter':
+              e.preventDefault();
+              if (tvMultiSeekTimeRef.current !== null) {
+                ctx.confirmTvMultiSeekPreview();
+                return;
+              }
+              ctx.togglePlay();
+              return;
             case ' ':
             case 'k':
             case 'K':
@@ -3322,6 +3558,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             if (showNextCountdownRef.current && nextEpInfoRef.current) {
               cancelNextCountdownRef.current();
               return;
+            }
+            if (tvMultiSeekTimeRef.current !== null) {
+              ctx.confirmTvMultiSeekPreview();
             }
             setShowControls(false);
             containerRef.current?.focus({ preventScroll: true });
@@ -3364,6 +3603,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               e.preventDefault();
               ctx.closeAllPanels();
               handleSkipClickRef.current();
+              return;
+            }
+            if (tvMultiSeekTimeRef.current !== null) {
+              e.preventDefault();
+              ctx.confirmTvMultiSeekPreview();
               return;
             }
             if (
@@ -3572,6 +3816,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         return;
       }
       if (showControlsRef.current) {
+        if (tvMultiSeekTimeRef.current !== null) {
+          ctx.confirmTvMultiSeekPreview();
+        }
         setShowControls(false);
         containerRef.current?.focus({ preventScroll: true });
         return;
@@ -3617,13 +3864,29 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
     const handleKeyUp = (e: KeyboardEvent) => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-      if (holdSeekRef.current && holdSeekRef.current.key === e.key) {
+      const key = e.key as SeekArrowKey;
+      pressedSeekKeys = releaseSeekArrowKey(pressedSeekKeys, key);
+      const nextActiveKey = getActiveSeekArrowKey(pressedSeekKeys);
+
+      if (holdSeekRef.current && holdSeekRef.current.key === key) {
         e.preventDefault();
+        if (nextActiveKey && holdSeekRef.current.isHolding) {
+          holdSeekRef.current.key = nextActiveKey;
+          holdSeekRef.current.direction = nextActiveKey === 'ArrowLeft' ? -1 : 1;
+          if (holdSeekRef.current.repeatTimer) {
+            clearInterval(holdSeekRef.current.repeatTimer);
+            holdSeekRef.current.repeatTimer = null;
+          }
+          advanceHoldSeekStep();
+          holdSeekRef.current.repeatTimer = setInterval(advanceHoldSeekStep, 140);
+          return;
+        }
         finishHoldSeek();
       }
     };
 
     const handleWindowBlur = () => {
+      pressedSeekKeys = [];
       if (holdSeekRef.current) {
         finishHoldSeek();
       }
@@ -4985,6 +5248,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   onClick={(e) => {
                     e.stopPropagation();
                     setIsHoveringNextEp(false);
+                    setIsNextEpFocused(false);
                     closeAllPanels();
                     void switchEpisode(
                       nextEpInfo.file,
@@ -4993,13 +5257,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                       getEpisodeTitle(nextEpInfo.file, nextEpInfo.season, nextEpInfo.episode)
                     );
                   }}
+                  onFocus={() => {
+                    if (isTvMode) setIsNextEpFocused(true);
+                  }}
+                  onBlur={() => setIsNextEpFocused(false)}
                   aria-label={`Next Episode (S${String(nextEpInfo.season).padStart(2, '0')}E${String(nextEpInfo.episode).padStart(2, '0')})`}
                   className={`group text-gray-300 hover:text-white cursor-pointer ${showPortraitLayout ? 'p-1' : 'p-2'}`}
                 >
                   <SkipForward className={`${showPortraitLayout ? 'w-4 h-4' : 'w-6 h-6'} transition-transform group-hover:scale-110 group-focus-visible:scale-110`} />
                 </button>
 
-                {!showPortraitLayout && isHoveringNextEp && (
+                {!showPortraitLayout && (isHoveringNextEp || (isTvMode && isNextEpFocused)) && (
                   <div className="pointer-events-none absolute bottom-full left-0 z-40 mb-3 w-64 overflow-hidden rounded-2xl border border-white/20 bg-[#111319] p-2 shadow-[0_20px_50px_rgba(0,0,0,0.6)] ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)]">
                     <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black/60">
                       {(nextEpDetails?.still_path || media.backdrop || media.poster) ? (
@@ -5550,7 +5818,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             )}
 
             {/* Keyboard Shortcuts */}
-            {!showPortraitLayout && (
+            {!isTvMode && !showPortraitLayout && (
               <div className={`relative flex shrink-0 items-center ${showShortcuts ? 'z-[60]' : 'z-20'}`}>
                 <button
                   type="button"
