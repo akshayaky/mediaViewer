@@ -277,6 +277,11 @@ body.video-player-active [data-mobile-nav] {
   scroll-margin: 56px;
 }
 
+[data-tv-mode="true"] [data-tv-player-container="true"]:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
 [data-tv-mode="true"] .hero-navigation-arrow {
   display: flex;
 }

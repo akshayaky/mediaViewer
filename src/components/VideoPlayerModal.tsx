@@ -38,6 +38,14 @@ import {
   VideoFramePreviewSession
 } from '../helper/videoFrameCapture';
 import {
+  buildTvMultiSeekSlots,
+  getTvMultiSeekFetchOrder,
+  INITIAL_SEEK_INDICATOR_STATE,
+  nextSeekIndicatorState,
+  SEEK_ACCUMULATION_WINDOW_MS,
+  SeekIndicatorState
+} from '../helper/videoSeekUtils';
+import {
   Play,
   Pause,
   Volume2,
@@ -730,6 +738,26 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [showSeekRight, setShowSeekRight] = useState(false);
   const [seekAmount, setSeekAmount] = useState<number>(10);
   const seekIndicatorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seekIndicatorStateRef = useRef<SeekIndicatorState>(INITIAL_SEEK_INDICATOR_STATE);
+  const [pendingSeekTime, setPendingSeekTime] = useState<number | null>(null);
+  const pendingSeekTimeRef = useRef<number | null>(null);
+  const hasScrubbedValueRef = useRef(false);
+  const scrubStartValueRef = useRef(0);
+  const [tvMultiSeekTime, setTvMultiSeekTime] = useState<number | null>(null);
+  const tvMultiSeekTimeRef = useRef<number | null>(null);
+  const [tvMultiSeekFrames, setTvMultiSeekFrames] = useState<Record<number, string>>({});
+  const tvMultiSeekTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const holdSeekRef = useRef<{
+    key: 'ArrowLeft' | 'ArrowRight';
+    direction: -1 | 1;
+    stepSeconds: number;
+    baseTime: number;
+    targetTime: number;
+    isHolding: boolean;
+    stepsApplied: number;
+    holdTimer: ReturnType<typeof setTimeout> | null;
+    repeatTimer: ReturnType<typeof setInterval> | null;
+  } | null>(null);
   const [showVolumeChange, setShowVolumeChange] = useState(false);
   const [playbackNotice, setPlaybackNotice] = useState('');
   const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -869,16 +897,24 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     [skipSegments, duration]
   );
 
+  const activePreviewTime = tvMultiSeekTime ?? hoverSeekState?.time ?? null;
   const hoveredSection = useMemo(
-    () => (hoverSeekState ? getSeekbarSectionAtTime(seekbarSections, hoverSeekState.time) : null),
-    [hoverSeekState, seekbarSections]
+    () => (activePreviewTime !== null ? getSeekbarSectionAtTime(seekbarSections, activePreviewTime) : null),
+    [activePreviewTime, seekbarSections]
   );
 
-  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+  const displayedTime = pendingSeekTime ?? currentTime;
+  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (displayedTime / duration) * 100)) : 0;
 
   useEffect(() => () => {
     if (playbackNoticeTimerRef.current) clearTimeout(playbackNoticeTimerRef.current);
     if (seekIndicatorTimerRef.current) clearTimeout(seekIndicatorTimerRef.current);
+    if (tvMultiSeekTimerRef.current) clearTimeout(tvMultiSeekTimerRef.current);
+    if (holdSeekRef.current) {
+      if (holdSeekRef.current.holdTimer) clearTimeout(holdSeekRef.current.holdTimer);
+      if (holdSeekRef.current.repeatTimer) clearInterval(holdSeekRef.current.repeatTimer);
+      holdSeekRef.current = null;
+    }
   }, []);
 
   useEffect(() => {
@@ -1064,16 +1100,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     [getEpisodeDetails, nextEpInfo]
   );
 
+  const finishScrubRef = useRef<(el: HTMLInputElement | null, stopScrubbing: boolean) => void>(() => {});
+
   const blurPlayerSlider = useCallback((el: HTMLInputElement | null, stopScrubbing: boolean = false) => {
-    if (el) {
-      el.blur();
-    }
-    if (stopScrubbing) {
-      isScrubbingRef.current = false;
-      if (!isPointerOverSeekbarRef.current) {
-        setHoverSeekState(null);
-      }
-    }
+    finishScrubRef.current(el, stopScrubbing);
   }, []);
 
   const handleSliderPointerDown = useCallback((el: HTMLInputElement | null, isSeekSlider: boolean = false) => {
@@ -1086,16 +1116,22 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     window.addEventListener('pointerup', finish, { once: true });
     window.addEventListener('mouseup', finish, { once: true });
     window.addEventListener('touchend', finish, { once: true });
+    window.addEventListener('pointercancel', finish, { once: true });
   }, [blurPlayerSlider]);
 
   useEffect(() => {
     setIsHoveringNextEp(false);
     setHoverSeekState(null);
+    setPendingSeekTime(null);
+    pendingSeekTimeRef.current = null;
+    setTvMultiSeekTime(null);
+    tvMultiSeekTimeRef.current = null;
+    setTvMultiSeekFrames({});
     latestHoverSeekTimeRef.current = null;
   }, [activeFile.path]);
 
   useEffect(() => {
-    if (!showControls && !isScrubbingRef.current) {
+    if (!showControls && !isScrubbingRef.current && !holdSeekRef.current?.isHolding) {
       setHoverSeekState(null);
       setIsHoveringNextEp(false);
     }
@@ -1136,8 +1172,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         return;
       }
 
+      const isRemoteStream = Boolean(
+        activeFile.remoteOwnerId ||
+        activeFile.path.startsWith('http://') ||
+        activeFile.path.startsWith('https://')
+      );
       previewSessionRef.current?.dispose();
-      previewSessionRef.current = createVideoFramePreviewSession(resolvedUrl, activeFile.path);
+      previewSessionRef.current = createVideoFramePreviewSession(resolvedUrl, activeFile.path, {
+        prewarm: !isTvMode && !isRemoteStream,
+        lazyLoad: isTvMode || isRemoteStream
+      });
     };
 
     void initPreviewSession();
@@ -1150,27 +1194,27 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         URL.revokeObjectURL(objectUrlToRevoke);
       }
     };
-  }, [activeFile.path, media.type, streamUrl, videoFrameReady]);
+  }, [activeFile.path, activeFile.remoteOwnerId, isTvMode, media.type, streamUrl, videoFrameReady]);
 
-  const updateHoverSeekPreview = useCallback((clientX: number, rect: DOMRect) => {
+  const updateHoverSeekPreviewAtTime = useCallback((hoverTime: number) => {
     const effectiveDuration = duration > 0 ? duration : durationRef.current;
-    if (effectiveDuration <= 0 || rect.width <= 0) return;
+    if (effectiveDuration <= 0) return;
 
-    const percent = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-    const hoverTime = percent * effectiveDuration;
-    latestHoverSeekTimeRef.current = hoverTime;
+    const clampedTime = Math.min(effectiveDuration, Math.max(0, hoverTime));
+    const percent = Math.min(1, Math.max(0, clampedTime / effectiveDuration));
+    latestHoverSeekTimeRef.current = clampedTime;
 
-    const exactCached = getCachedVideoFrame(activeFile.path, hoverTime);
+    const exactCached = getCachedVideoFrame(activeFile.path, clampedTime);
     const nearestCached = exactCached ?? getNearestCachedVideoFrame(
       activeFile.path,
-      hoverTime,
+      clampedTime,
       Math.max(15, effectiveDuration * 0.03)
     );
 
     setHoverSeekState(prev => {
       const displayFrame = nearestCached ?? prev?.frame ?? null;
       return {
-        time: hoverTime,
+        time: clampedTime,
         percent,
         frame: displayFrame,
         isLoading: !displayFrame && Boolean(previewSessionRef.current)
@@ -1180,9 +1224,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     if (exactCached || !previewSessionRef.current) return;
 
     const session = previewSessionRef.current;
-    void session.requestFrame(hoverTime).then(frame => {
+    void session.requestFrame(clampedTime).then(frame => {
       const latest = latestHoverSeekTimeRef.current;
-      if (latest === null || Math.abs(latest - hoverTime) > Math.max(2, effectiveDuration * 0.02)) {
+      if (latest === null || Math.abs(latest - clampedTime) > Math.max(2, effectiveDuration * 0.02)) {
         return;
       }
       setHoverSeekState(prev => (
@@ -1193,14 +1237,91 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     });
   }, [activeFile.path, duration]);
 
+  const updateHoverSeekPreview = useCallback((clientX: number, rect: DOMRect) => {
+    const effectiveDuration = duration > 0 ? duration : durationRef.current;
+    if (effectiveDuration <= 0 || rect.width <= 0) return;
+
+    const percent = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    updateHoverSeekPreviewAtTime(percent * effectiveDuration);
+  }, [duration, updateHoverSeekPreviewAtTime]);
+
+  const clearTvMultiSeekPreview = useCallback(() => {
+    if (tvMultiSeekTimerRef.current) {
+      clearTimeout(tvMultiSeekTimerRef.current);
+      tvMultiSeekTimerRef.current = null;
+    }
+    tvMultiSeekTimeRef.current = null;
+    setTvMultiSeekTime(null);
+  }, []);
+
+  const updateTvMultiSeekPreview = useCallback((targetTime: number, autoHideMs: number | null) => {
+    const effectiveDuration = duration > 0 ? duration : durationRef.current;
+    if (effectiveDuration <= 0) return;
+
+    const clampedTarget = Math.min(effectiveDuration, Math.max(0, targetTime));
+    tvMultiSeekTimeRef.current = clampedTarget;
+    setTvMultiSeekTime(clampedTarget);
+
+    const priorityTimes = getTvMultiSeekFetchOrder(clampedTarget, effectiveDuration);
+    if (priorityTimes.length > 0) {
+      setTvMultiSeekFrames(prev => {
+        const next: Record<number, string> = {};
+        for (const ts of priorityTimes) {
+          const rounded = Math.floor(ts);
+          const cached = getCachedVideoFrame(activeFile.path, ts) ?? prev[rounded];
+          if (cached) next[rounded] = cached;
+        }
+        return next;
+      });
+
+      const session = previewSessionRef.current;
+      if (session) {
+        void session.requestFrames(priorityTimes, (pos, frame) => {
+          if (!frame || tvMultiSeekTimeRef.current === null) return;
+          const rounded = Math.floor(pos);
+          setTvMultiSeekFrames(prev => (
+            prev[rounded] === frame ? prev : { ...prev, [rounded]: frame }
+          ));
+        });
+      }
+    }
+
+    if (tvMultiSeekTimerRef.current) {
+      clearTimeout(tvMultiSeekTimerRef.current);
+      tvMultiSeekTimerRef.current = null;
+    }
+    if (autoHideMs !== null) {
+      tvMultiSeekTimerRef.current = setTimeout(() => {
+        tvMultiSeekTimeRef.current = null;
+        setTvMultiSeekTime(null);
+        tvMultiSeekTimerRef.current = null;
+      }, autoHideMs);
+    }
+  }, [activeFile.path, duration]);
+
   const isHoverSeekActive = Boolean(hoverSeekState);
   useEffect(() => {
-    if (!isHoverSeekActive || showPortraitLayout) return;
+    if (!isHoverSeekActive) return;
 
     const SEEKBAR_HOVER_LEEWAY_X = 16;
     const SEEKBAR_HOVER_LEEWAY_Y = 24;
 
     const handleWindowPointerMove = (e: PointerEvent) => {
+      if (isScrubbingRef.current) {
+        if (e.pointerType !== 'touch') {
+          const rect = seekbarContainerRef.current?.getBoundingClientRect();
+          if (rect) {
+            isPointerOverSeekbarRef.current =
+              e.clientX >= rect.left - SEEKBAR_HOVER_LEEWAY_X &&
+              e.clientX <= rect.right + SEEKBAR_HOVER_LEEWAY_X &&
+              e.clientY >= rect.top - SEEKBAR_HOVER_LEEWAY_Y &&
+              e.clientY <= rect.bottom + SEEKBAR_HOVER_LEEWAY_Y;
+          }
+        }
+        return;
+      }
+
+      if (showPortraitLayout || e.pointerType === 'touch') return;
       const rect = seekbarContainerRef.current?.getBoundingClientRect();
       if (!rect) return;
       const withinLeeway =
@@ -1209,8 +1330,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         e.clientY >= rect.top - SEEKBAR_HOVER_LEEWAY_Y &&
         e.clientY <= rect.bottom + SEEKBAR_HOVER_LEEWAY_Y;
 
-      if (withinLeeway || isScrubbingRef.current) {
-        isPointerOverSeekbarRef.current = withinLeeway;
+      if (withinLeeway) {
+        isPointerOverSeekbarRef.current = true;
         updateHoverSeekPreview(e.clientX, rect);
       } else {
         isPointerOverSeekbarRef.current = false;
@@ -1220,7 +1341,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
     const handleClearHover = () => {
       isPointerOverSeekbarRef.current = false;
-      if (!isScrubbingRef.current) {
+      if (!isScrubbingRef.current && !holdSeekRef.current?.isHolding) {
         setHoverSeekState(null);
       }
     };
@@ -2296,7 +2417,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     const video = videoRef.current;
     if (!video) return;
 
-    setDuration(video.duration || 0);
+    const dur = video.duration || 0;
+    durationRef.current = dur;
+    setDuration(dur);
     discoverEmbeddedSubtitleTracks();
     setVideoMetadataLoaded(true);
 
@@ -2438,10 +2561,24 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   const scheduleControlsHide = useCallback(() => {
     if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
-    if (isAnyPanelOpenRef.current || !isPlaying) return;
+    if (
+      isAnyPanelOpenRef.current ||
+      !isPlaying ||
+      isScrubbingRef.current ||
+      holdSeekRef.current?.isHolding
+    ) {
+      return;
+    }
 
     hideControlsTimerRef.current = setTimeout(() => {
-      if (!isAnyPanelOpenRef.current && isPlaying) setShowControls(false);
+      if (
+        !isAnyPanelOpenRef.current &&
+        isPlaying &&
+        !isScrubbingRef.current &&
+        !holdSeekRef.current?.isHolding
+      ) {
+        setShowControls(false);
+      }
       hideControlsTimerRef.current = null;
     }, 3000);
   }, [isPlaying]);
@@ -2522,6 +2659,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     const video = videoRef.current;
     if (!video) return;
 
+    currentTimeRef.current = video.currentTime;
+    if (Number.isFinite(video.duration) && video.duration > 0) {
+      durationRef.current = video.duration;
+    }
     setCurrentTime(video.currentTime);
     checkPlaybackProgress(video.currentTime, video.duration);
   };
@@ -2614,7 +2755,9 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   useEffect(() => {
     if (!isTvMode || isAnyPanelOpen) return;
     if (!activeSkipSegment && !(showNextCountdown && nextEpInfo)) {
-      if (document.activeElement === document.body || document.activeElement === null) {
+      const active = document.activeElement as HTMLElement | null;
+      const isOutsideModal = Boolean(active && containerRef.current && !containerRef.current.contains(active));
+      if (active === document.body || active === null || isOutsideModal) {
         if (showControlsRef.current && seekInputRef.current) {
           focusElementSafely(seekInputRef.current, 'auto');
         } else {
@@ -2623,6 +2766,20 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       }
     }
   }, [isTvMode, Boolean(activeSkipSegment), showNextCountdown, nextEpInfo, isAnyPanelOpen]);
+
+  // Reset focus to the video container whenever the TV OSD hides so subsequent Play/Pause presses don't activate an earlier focused control
+  useEffect(() => {
+    if (!isTvMode || showControls || isAnyPanelOpen) return;
+    const active = document.activeElement;
+    if (
+      active === skipBtnRef.current ||
+      active === playNowBtnRef.current ||
+      active === cancelOutroBtnRef.current
+    ) {
+      return;
+    }
+    containerRef.current?.focus({ preventScroll: true });
+  }, [isTvMode, showControls, isAnyPanelOpen]);
 
   // Play / Pause Toggle
   const togglePlay = () => {
@@ -2648,24 +2805,71 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   };
 
   // Seek
-  const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const commitSeek = useCallback((targetTime: number) => {
     closeAllPanels();
-    const targetTime = Number(e.target.value);
+    const effDur = durationRef.current > 0
+      ? durationRef.current
+      : (videoRef.current && Number.isFinite(videoRef.current.duration) ? videoRef.current.duration : Number.MAX_SAFE_INTEGER);
+    const clampedTarget = Math.max(0, Math.min(effDur, targetTime));
     if (useNativePlayer) {
-      void nativePlayerService.seek(targetTime);
-      setCurrentTime(targetTime);
-      currentTimeRef.current = targetTime;
-      saveProgress(targetTime, durationRef.current);
-      notifySkipSeek(targetTime);
+      void nativePlayerService.seek(clampedTarget);
+      setCurrentTime(clampedTarget);
+      currentTimeRef.current = clampedTarget;
+      void saveProgress(clampedTarget, durationRef.current);
+      notifySkipSeek(clampedTarget);
       return;
     }
     const video = videoRef.current;
     if (video) {
-      video.currentTime = targetTime;
-      setCurrentTime(targetTime);
-      saveProgress(targetTime, video.duration);
-      notifySkipSeek(targetTime);
+      video.currentTime = clampedTarget;
+      currentTimeRef.current = clampedTarget;
+      if (Number.isFinite(video.duration) && video.duration > 0) {
+        durationRef.current = video.duration;
+      }
+      setCurrentTime(clampedTarget);
+      void saveProgress(clampedTarget, video.duration);
+      notifySkipSeek(clampedTarget);
     }
+  }, [closeAllPanels, notifySkipSeek, saveProgress, useNativePlayer]);
+
+  finishScrubRef.current = (el: HTMLInputElement | null, stopScrubbing: boolean) => {
+    if (!isTvMode && el) {
+      el.blur();
+    }
+    if (stopScrubbing && isScrubbingRef.current) {
+      const sliderVal = el ? Number(el.value) : null;
+      const target = pendingSeekTimeRef.current !== null
+        ? pendingSeekTimeRef.current
+        : (sliderVal !== null && Number.isFinite(sliderVal) && Math.abs(sliderVal - scrubStartValueRef.current) > 0.25
+          ? sliderVal
+          : null);
+      isScrubbingRef.current = false;
+      hasScrubbedValueRef.current = false;
+      pendingSeekTimeRef.current = null;
+      setPendingSeekTime(null);
+      if (target !== null) {
+        commitSeek(target);
+      }
+      if (!isPointerOverSeekbarRef.current) {
+        setHoverSeekState(null);
+      }
+      if (isPlaying && !isAnyPanelOpenRef.current) {
+        scheduleControlsHide();
+      }
+    }
+  };
+
+  const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
+    closeAllPanels();
+    const targetTime = Number(e.target.value);
+    if (isScrubbingRef.current) {
+      hasScrubbedValueRef.current = true;
+      pendingSeekTimeRef.current = targetTime;
+      setPendingSeekTime(targetTime);
+      updateHoverSeekPreviewAtTime(targetTime);
+      return;
+    }
+    commitSeek(targetTime);
   };
 
   // Volume Change
@@ -2687,6 +2891,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const toggleMute = useCallback(() => {
     const nextMuted = !isMuted;
     setIsMuted(nextMuted);
+    if (!nextMuted && volume === 0) {
+      setVolume(1);
+      volumeRef.current = 1;
+      if (useNativePlayer) {
+        void nativePlayerService.setVolume(100);
+      } else if (videoRef.current) {
+        videoRef.current.volume = 1;
+      }
+    }
     if (useNativePlayer) {
       void nativePlayerService.setMute(nextMuted);
       return;
@@ -2694,7 +2907,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     if (videoRef.current) {
       videoRef.current.muted = nextMuted;
     }
-  }, [isMuted, useNativePlayer]);
+  }, [isMuted, useNativePlayer, volume]);
 
   // Speed
   const handleSpeedChange = useCallback((speed: number) => {
@@ -2714,10 +2927,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     await applyFullscreen(nextFs);
   }, [isFullscreen, applyFullscreen]);
 
-  const triggerSeekIndicator = useCallback((delta: number) => {
-    setSeekAmount(Math.abs(delta));
-    setShowSeekLeft(delta < 0);
-    setShowSeekRight(delta > 0);
+  const scheduleSeekIndicatorFade = useCallback(() => {
     if (seekIndicatorTimerRef.current) {
       clearTimeout(seekIndicatorTimerRef.current);
     }
@@ -2725,12 +2935,36 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       setShowSeekLeft(false);
       setShowSeekRight(false);
       seekIndicatorTimerRef.current = null;
-    }, 800);
+      seekIndicatorStateRef.current = INITIAL_SEEK_INDICATOR_STATE;
+    }, SEEK_ACCUMULATION_WINDOW_MS);
   }, []);
+
+  const triggerSeekIndicator = useCallback((delta: number, options?: { keepVisible?: boolean }): number => {
+    const nextState = nextSeekIndicatorState(
+      seekIndicatorStateRef.current,
+      delta,
+      Date.now(),
+      { isIndicatorActive: Boolean(seekIndicatorTimerRef.current) || Boolean(holdSeekRef.current?.isHolding) }
+    );
+    seekIndicatorStateRef.current = nextState;
+    setSeekAmount(nextState.amount);
+    setShowSeekLeft(nextState.direction === 'left');
+    setShowSeekRight(nextState.direction === 'right');
+
+    if (seekIndicatorTimerRef.current) {
+      clearTimeout(seekIndicatorTimerRef.current);
+      seekIndicatorTimerRef.current = null;
+    }
+    if (!options?.keepVisible) {
+      scheduleSeekIndicatorFade();
+    }
+    return nextState.count;
+  }, [scheduleSeekIndicatorFade]);
 
   const seekByDelta = useCallback((delta: number) => {
     const video = videoRef.current;
-    triggerSeekIndicator(delta);
+    const streakCount = triggerSeekIndicator(delta);
+    let targetAfterSeek: number | null = null;
 
     if (useNativePlayer) {
       const next = Math.max(0, Math.min(durationRef.current || Number.MAX_SAFE_INTEGER, currentTimeRef.current + delta));
@@ -2738,46 +2972,277 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       setCurrentTime(next);
       currentTimeRef.current = next;
       notifySkipSeek(next);
+      targetAfterSeek = next;
     } else if (video) {
       const maxDur = Number.isFinite(video.duration) ? video.duration : Number.MAX_SAFE_INTEGER;
       const next = Math.max(0, Math.min(maxDur, video.currentTime + delta));
       video.currentTime = next;
+      currentTimeRef.current = video.currentTime;
       setCurrentTime(video.currentTime);
       notifySkipSeek(video.currentTime);
+      targetAfterSeek = video.currentTime;
     }
-  }, [notifySkipSeek, triggerSeekIndicator, useNativePlayer]);
+
+    if (isTvMode && streakCount >= 2 && targetAfterSeek !== null) {
+      revealControls();
+      updateTvMultiSeekPreview(targetAfterSeek, 1400);
+    }
+  }, [isTvMode, notifySkipSeek, revealControls, triggerSeekIndicator, updateTvMultiSeekPreview, useNativePlayer]);
+
+  // Keep latest handlers/state in a ref so keyboard/remote listeners never tear down mid-hold or drop clicks on re-render.
+  const keyboardContextRef = useRef({
+    isTvMode,
+    useNativePlayer,
+    isPlaying,
+    playbackSpeed,
+    nextEpInfo,
+    mediaType: media.type,
+    hasSeasons: pickerSeasons.length > 0,
+    seasonNumber,
+    togglePlay,
+    toggleMute,
+    toggleFullscreen,
+    toggleSubtitles,
+    cycleSubtitles,
+    cycleAudio,
+    handleSpeedChange,
+    adjustSubtitleDelay,
+    seekByDelta,
+    commitSeek,
+    triggerSeekIndicator,
+    scheduleSeekIndicatorFade,
+    scheduleControlsHide,
+    updateHoverSeekPreviewAtTime,
+    updateTvMultiSeekPreview,
+    clearTvMultiSeekPreview,
+    closeAllPanels,
+    togglePlayerPanel,
+    revealControls,
+    switchEpisode,
+    getEpisodeTitle,
+    handleExitPlayer: () => void handleExitPlayer(),
+  });
+  keyboardContextRef.current = {
+    isTvMode,
+    useNativePlayer,
+    isPlaying,
+    playbackSpeed,
+    nextEpInfo,
+    mediaType: media.type,
+    hasSeasons: pickerSeasons.length > 0,
+    seasonNumber,
+    togglePlay,
+    toggleMute,
+    toggleFullscreen,
+    toggleSubtitles,
+    cycleSubtitles,
+    cycleAudio,
+    handleSpeedChange,
+    adjustSubtitleDelay,
+    seekByDelta,
+    commitSeek,
+    triggerSeekIndicator,
+    scheduleSeekIndicatorFade,
+    scheduleControlsHide,
+    updateHoverSeekPreviewAtTime,
+    updateTvMultiSeekPreview,
+    clearTvMultiSeekPreview,
+    closeAllPanels,
+    togglePlayerPanel,
+    revealControls,
+    switchEpisode,
+    getEpisodeTitle,
+    handleExitPlayer: () => void handleExitPlayer(),
+  };
 
   // Keyboard & TV Remote Shortcuts
   useEffect(() => {
+    const clearHoldSeekTimers = (state: NonNullable<typeof holdSeekRef.current>) => {
+      if (state.holdTimer) {
+        clearTimeout(state.holdTimer);
+        state.holdTimer = null;
+      }
+      if (state.repeatTimer) {
+        clearInterval(state.repeatTimer);
+        state.repeatTimer = null;
+      }
+    };
+
+    const advanceHoldSeekStep = () => {
+      const ctx = keyboardContextRef.current;
+      const state = holdSeekRef.current;
+      if (!state || !state.isHolding) return;
+      const effDur = durationRef.current > 0
+        ? durationRef.current
+        : (videoRef.current && Number.isFinite(videoRef.current.duration) ? videoRef.current.duration : Number.MAX_SAFE_INTEGER);
+      const nextTarget = Math.max(0, Math.min(effDur, state.targetTime + state.direction * state.stepSeconds));
+      const moved = Math.abs(nextTarget - state.targetTime) > 0.01;
+      state.targetTime = nextTarget;
+      state.stepsApplied += 1;
+
+      pendingSeekTimeRef.current = nextTarget;
+      setPendingSeekTime(nextTarget);
+      if (moved || state.stepsApplied === 1) {
+        ctx.triggerSeekIndicator(state.direction * state.stepSeconds, { keepVisible: true });
+      }
+
+      if (ctx.isTvMode && (state.stepsApplied >= 2 || seekIndicatorStateRef.current.count >= 2)) {
+        setHoverSeekState(null);
+        ctx.updateTvMultiSeekPreview(nextTarget, null);
+      } else {
+        ctx.updateHoverSeekPreviewAtTime(nextTarget);
+      }
+    };
+
+    const enterHoldSeekMode = () => {
+      const ctx = keyboardContextRef.current;
+      const state = holdSeekRef.current;
+      if (!state || state.isHolding) return;
+      state.isHolding = true;
+      clearHoldSeekTimers(state);
+      ctx.revealControls();
+      advanceHoldSeekStep();
+      state.repeatTimer = setInterval(advanceHoldSeekStep, 140);
+    };
+
+    const finishHoldSeek = () => {
+      const ctx = keyboardContextRef.current;
+      const state = holdSeekRef.current;
+      if (!state) return;
+      clearHoldSeekTimers(state);
+      holdSeekRef.current = null;
+
+      if (!state.isHolding) {
+        ctx.seekByDelta(state.direction * state.stepSeconds);
+        return;
+      }
+
+      pendingSeekTimeRef.current = null;
+      setPendingSeekTime(null);
+      ctx.commitSeek(state.targetTime);
+      ctx.scheduleSeekIndicatorFade();
+      if (!isPointerOverSeekbarRef.current) {
+        setHoverSeekState(null);
+      }
+      ctx.clearTvMultiSeekPreview();
+      if (ctx.isPlaying && !isAnyPanelOpenRef.current) {
+        ctx.scheduleControlsHide();
+      }
+    };
+
+    const shouldHandleArrowSeek = (target: HTMLElement | null): boolean => {
+      const ctx = keyboardContextRef.current;
+      if (ctx.isTvMode) {
+        if (isAnyPanelOpenRef.current) return false;
+        if (holdSeekRef.current) return true;
+        if (!showControlsRef.current) {
+          if (
+            showNextCountdownRef.current &&
+            nextEpInfoRef.current &&
+            (target === playNowBtnRef.current || target === cancelOutroBtnRef.current)
+          ) {
+            return false;
+          }
+          return true;
+        }
+        if (target && containerRef.current && !containerRef.current.contains(target)) {
+          return true;
+        }
+        return (
+          target === seekInputRef.current ||
+          target === containerRef.current ||
+          target === document.body ||
+          target === document.documentElement ||
+          !target
+        );
+      }
+      return true;
+    };
+
+    const startOrContinueArrowSeek = (e: KeyboardEvent, target: HTMLElement | null) => {
+      const ctx = keyboardContextRef.current;
+      const key = e.key as 'ArrowLeft' | 'ArrowRight';
+      const direction: -1 | 1 = key === 'ArrowLeft' ? -1 : 1;
+      const stepSeconds = e.shiftKey ? 5 : 10;
+
+      if (e.repeat) {
+        if (holdSeekRef.current && holdSeekRef.current.key === key) {
+          if (!holdSeekRef.current.isHolding) {
+            enterHoldSeekMode();
+          }
+          return;
+        }
+        if (holdSeekRef.current) {
+          finishHoldSeek();
+        }
+      }
+
+      if (holdSeekRef.current) {
+        if (holdSeekRef.current.key === key && holdSeekRef.current.isHolding) {
+          return;
+        }
+        finishHoldSeek();
+      }
+
+      const baseTime = pendingSeekTimeRef.current ?? (
+        ctx.useNativePlayer
+          ? currentTimeRef.current
+          : (videoRef.current?.currentTime ?? currentTimeRef.current)
+      );
+      const nextHold: NonNullable<typeof holdSeekRef.current> = {
+        key,
+        direction,
+        stepSeconds,
+        baseTime,
+        targetTime: baseTime,
+        isHolding: false,
+        stepsApplied: 0,
+        holdTimer: null,
+        repeatTimer: null
+      };
+      holdSeekRef.current = nextHold;
+      if (e.repeat) {
+        enterHoldSeekMode();
+      } else {
+        nextHold.holdTimer = setTimeout(() => {
+          enterHoldSeekMode();
+        }, 220);
+      }
+      if (ctx.isTvMode && target === seekInputRef.current) {
+        ctx.revealControls();
+      }
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
+      const ctx = keyboardContextRef.current;
       const target = e.target as HTMLElement | null;
       const isPlayerSlider =
         target instanceof HTMLInputElement &&
         target.type === 'range' &&
         target.dataset.playerSlider === 'true';
 
-      if (!isTvMode && target) {
+      if (!ctx.isTvMode && target) {
         if (isPlayerSlider) {
           target.blur();
         } else if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
           return;
         }
-      } else if (isTvMode && target && !isPlayerSlider && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
+      } else if (ctx.isTvMode && target && !isPlayerSlider && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
         if (e.key !== 'Escape' && e.key !== 'Backspace' && e.key !== 'ArrowUp' && e.key !== 'ArrowDown') {
           return;
         }
       }
 
       const video = videoRef.current;
-      if (!video && !useNativePlayer) return;
+      if (!video && !ctx.useNativePlayer) return;
 
-      if (isTvMode) {
+      if (ctx.isTvMode) {
         // 1. Picker / Episodes Panel open: trap D-pad inside active panel
         if (isAnyPanelOpenRef.current) {
           if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'BrowserBack') {
             e.preventDefault();
-            closeAllPanels();
-            revealControls();
+            ctx.closeAllPanels();
+            ctx.revealControls();
             return;
           }
           if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
@@ -2813,7 +3278,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             }
           } else if (activeSkipSegmentRef.current && e.key === 'Enter') {
             e.preventDefault();
-            closeAllPanels();
+            ctx.closeAllPanels();
             handleSkipClickRef.current();
             return;
           }
@@ -2824,31 +3289,30 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             case 'k':
             case 'K':
               e.preventDefault();
-              togglePlay();
+              ctx.togglePlay();
               return;
             case 'ArrowLeft':
-              e.preventDefault();
-              seekByDelta(e.shiftKey ? -5 : -10);
-              return;
             case 'ArrowRight':
-              e.preventDefault();
-              seekByDelta(e.shiftKey ? 5 : 10);
+              if (shouldHandleArrowSeek(target)) {
+                e.preventDefault();
+                startOrContinueArrowSeek(e, target);
+              }
               return;
             case 'ArrowUp':
               e.preventDefault();
-              revealControls();
+              ctx.revealControls();
               requestAnimationFrame(() => focusElementSafely(episodePickerBtnRef.current ?? backBtnRef.current, 'auto'));
               return;
             case 'ArrowDown':
               e.preventDefault();
-              revealControls();
+              ctx.revealControls();
               requestAnimationFrame(() => focusElementSafely(seekInputRef.current ?? playPauseBtnRef.current, 'auto'));
               return;
             case 'Escape':
             case 'Backspace':
             case 'BrowserBack':
               e.preventDefault();
-              void handleExitPlayer();
+              ctx.handleExitPlayer();
               return;
           }
         } else {
@@ -2864,12 +3328,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             return;
           }
           if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-            revealControls();
-            if (target === seekInputRef.current) {
+            if (shouldHandleArrowSeek(target)) {
               e.preventDefault();
-              seekByDelta(e.key === 'ArrowLeft' ? -10 : 10);
+              startOrContinueArrowSeek(e, target);
               return;
             }
+            ctx.revealControls();
             e.preventDefault();
             moveFocus(e.key === 'ArrowLeft' ? 'left' : 'right', containerRef.current ?? undefined);
             return;
@@ -2881,7 +3345,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               containerRef.current?.focus({ preventScroll: true });
               return;
             }
-            revealControls();
+            ctx.revealControls();
             moveFocus(e.key === 'ArrowUp' ? 'up' : 'down', containerRef.current ?? undefined);
             return;
           }
@@ -2898,7 +3362,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             }
             if (target === skipBtnRef.current) {
               e.preventDefault();
-              closeAllPanels();
+              ctx.closeAllPanels();
               handleSkipClickRef.current();
               return;
             }
@@ -2914,18 +3378,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 return;
               }
               if (activeSkipSegmentRef.current) {
-                closeAllPanels();
+                ctx.closeAllPanels();
                 handleSkipClickRef.current();
                 return;
               }
-              revealControls();
-              togglePlay();
+              ctx.revealControls();
+              ctx.togglePlay();
               return;
             }
             if (target === seekInputRef.current) {
               e.preventDefault();
-              revealControls();
-              togglePlay();
+              ctx.revealControls();
+              ctx.togglePlay();
               return;
             }
           }
@@ -2937,15 +3401,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         case 'k':
         case 'K':
           e.preventDefault();
-          togglePlay();
+          ctx.togglePlay();
           break;
         case 'ArrowLeft':
-          e.preventDefault();
-          seekByDelta(e.shiftKey ? -5 : -10);
-          break;
         case 'ArrowRight':
           e.preventDefault();
-          seekByDelta(e.shiftKey ? 5 : 10);
+          startOrContinueArrowSeek(e, target);
           break;
         case 'ArrowUp':
           e.preventDefault();
@@ -2961,7 +3422,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
           setVolume(prev => {
             const next = Math.min(1, prev + 0.1);
-            if (useNativePlayer) {
+            if (ctx.useNativePlayer) {
               void nativePlayerService.setVolume(next * 100);
             } else if (video) {
               video.volume = next;
@@ -2983,7 +3444,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
           setVolume(prev => {
             const next = Math.max(0, prev - 0.1);
-            if (useNativePlayer) {
+            if (ctx.useNativePlayer) {
               void nativePlayerService.setVolume(next * 100);
             } else if (video) {
               video.volume = next;
@@ -2994,7 +3455,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         case 'f':
         case 'F':
           e.preventDefault();
-          toggleFullscreen();
+          ctx.toggleFullscreen();
           break;
         case 'c':
         case 'C':
@@ -3004,57 +3465,66 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         case 'm':
         case 'M':
           e.preventDefault();
-          toggleMute();
+          ctx.toggleMute();
           break;
         case ',':
         case '-':
           if (e.ctrlKey || e.metaKey || e.altKey) break;
           e.preventDefault();
-          handleSpeedChange(PLAYBACK_SPEEDS[Math.max(0, PLAYBACK_SPEEDS.indexOf(playbackSpeed) - 1)]);
+          ctx.handleSpeedChange(PLAYBACK_SPEEDS[Math.max(0, PLAYBACK_SPEEDS.indexOf(ctx.playbackSpeed) - 1)]);
           break;
         case '.':
         case '+':
         case '=':
           if (e.ctrlKey || e.metaKey || e.altKey) break;
           e.preventDefault();
-          handleSpeedChange(PLAYBACK_SPEEDS[Math.min(
+          ctx.handleSpeedChange(PLAYBACK_SPEEDS[Math.min(
             PLAYBACK_SPEEDS.length - 1,
-            PLAYBACK_SPEEDS.indexOf(playbackSpeed) + 1
+            PLAYBACK_SPEEDS.indexOf(ctx.playbackSpeed) + 1
           )]);
           break;
         case '?':
         case '/':
           if (e.key === '?' || e.shiftKey || e.ctrlKey || e.metaKey) {
             e.preventDefault();
-            revealControls();
-            togglePlayerPanel('shortcuts');
+            ctx.revealControls();
+            ctx.togglePlayerPanel('shortcuts');
           }
           break;
         case '[':
         case '{':
           e.preventDefault();
-          adjustSubtitleDelay(e.shiftKey ? -SUBTITLE_DELAY_FINE_STEP : -SUBTITLE_DELAY_STEP);
+          ctx.adjustSubtitleDelay(e.shiftKey ? -SUBTITLE_DELAY_FINE_STEP : -SUBTITLE_DELAY_STEP);
           break;
         case ']':
         case '}':
           e.preventDefault();
-          adjustSubtitleDelay(e.shiftKey ? SUBTITLE_DELAY_FINE_STEP : SUBTITLE_DELAY_STEP);
+          ctx.adjustSubtitleDelay(e.shiftKey ? SUBTITLE_DELAY_FINE_STEP : SUBTITLE_DELAY_STEP);
           break;
         case 'v':
         case 'V':
           if (e.shiftKey) {
             e.preventDefault();
-            toggleSubtitles()
+            ctx.toggleSubtitles();
             console.log("Shift + V pressed");
           } else {
             e.preventDefault();
-            cycleSubtitles();
+            ctx.cycleSubtitles();
           }
           break;
         case 'b':
         case 'B':
           e.preventDefault();
-          cycleAudio(e.shiftKey);
+          ctx.cycleAudio(e.shiftKey);
+          break;
+        case 'e':
+        case 'E':
+          if (ctx.mediaType === 'TV Series' && ctx.hasSeasons) {
+            e.preventDefault();
+            ctx.revealControls();
+            setSelectedPickerSeason(ctx.seasonNumber);
+            ctx.togglePlayerPanel('episode');
+          }
           break;
         case 'Enter':
           if (!isAnyPanelOpenRef.current && target !== cancelOutroBtnRef.current) {
@@ -3065,7 +3535,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             }
             if (activeSkipSegmentRef.current) {
               e.preventDefault();
-              closeAllPanels();
+              ctx.closeAllPanels();
               handleSkipClickRef.current();
               return;
             }
@@ -3074,7 +3544,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         case 'Escape':
           if (isAnyPanelOpenRef.current) {
             e.preventDefault();
-            closeAllPanels();
+            ctx.closeAllPanels();
             return;
           }
           if (!isAnyPanelOpenRef.current && showNextCountdownRef.current && nextEpInfoRef.current) {
@@ -3084,16 +3554,17 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           }
           if (!document.fullscreenElement) {
             e.preventDefault();
-            handleExitPlayer();
+            ctx.handleExitPlayer();
           }
           break;
       }
     };
 
     const handleTvBack = () => {
+      const ctx = keyboardContextRef.current;
       if (isAnyPanelOpenRef.current) {
-        closeAllPanels();
-        revealControls();
+        ctx.closeAllPanels();
+        ctx.revealControls();
         return;
       }
       if (showNextCountdownRef.current && nextEpInfoRef.current) {
@@ -3105,53 +3576,76 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         containerRef.current?.focus({ preventScroll: true });
         return;
       }
-      void handleExitPlayer();
+      ctx.handleExitPlayer();
     };
 
     const handleTvMediaKey = (e: Event) => {
+      const ctx = keyboardContextRef.current;
       const action = (e as CustomEvent<{ action?: string }>).detail?.action;
       if (!action) return;
       switch (action) {
         case 'play-pause':
-          togglePlay();
+          ctx.togglePlay();
           break;
         case 'play':
-          if (!isPlaying) togglePlay();
+          if (!ctx.isPlaying) ctx.togglePlay();
           break;
         case 'pause':
-          if (isPlaying) togglePlay();
+          if (ctx.isPlaying) ctx.togglePlay();
           break;
         case 'fast-forward':
-          seekByDelta(10);
+          ctx.seekByDelta(10);
           break;
         case 'rewind':
-          seekByDelta(-10);
+          ctx.seekByDelta(-10);
           break;
         case 'next':
-          if (nextEpInfo) {
-            void switchEpisode(
-              nextEpInfo.file,
-              nextEpInfo.season,
-              nextEpInfo.episode,
-              getEpisodeTitle(nextEpInfo.file, nextEpInfo.season, nextEpInfo.episode)
+          if (ctx.nextEpInfo) {
+            void ctx.switchEpisode(
+              ctx.nextEpInfo.file,
+              ctx.nextEpInfo.season,
+              ctx.nextEpInfo.episode,
+              ctx.getEpisodeTitle(ctx.nextEpInfo.file, ctx.nextEpInfo.season, ctx.nextEpInfo.episode)
             );
           }
           break;
         case 'stop':
-          void handleExitPlayer();
+          ctx.handleExitPlayer();
           break;
       }
     };
 
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      if (holdSeekRef.current && holdSeekRef.current.key === e.key) {
+        e.preventDefault();
+        finishHoldSeek();
+      }
+    };
+
+    const handleWindowBlur = () => {
+      if (holdSeekRef.current) {
+        finishHoldSeek();
+      }
+    };
+
     window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleWindowBlur);
     window.addEventListener('tv-back', handleTvBack);
     window.addEventListener('tv-media-key', handleTvMediaKey);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('tv-back', handleTvBack);
       window.removeEventListener('tv-media-key', handleTvMediaKey);
+      if (holdSeekRef.current) {
+        clearHoldSeekTimers(holdSeekRef.current);
+        holdSeekRef.current = null;
+      }
     };
-  }, [togglePlay, toggleMute, toggleFullscreen, toggleSubtitles, cycleSubtitles, cycleAudio, handleSpeedChange, adjustSubtitleDelay, playbackSpeed, isTvMode, seekByDelta, closeAllPanels, togglePlayerPanel, revealControls, isPlaying, nextEpInfo, media.type, pickerSeasons.length, seasonNumber]);
+  }, []);
 
   const handleExitPlayer = async () => {
     const exitLogoRect = getExitLogoRect();
@@ -3380,7 +3874,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       currentTimeRef.current = nextTime;
       notifySkipSeek(nextTime);
     } else if (videoRef.current) {
-      videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 10);
+      const nextTime = Math.max(0, videoRef.current.currentTime - 10);
+      videoRef.current.currentTime = nextTime;
+      currentTimeRef.current = videoRef.current.currentTime;
+      setCurrentTime(videoRef.current.currentTime);
       notifySkipSeek(videoRef.current.currentTime);
     }
   };
@@ -3396,7 +3893,10 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       currentTimeRef.current = nextTime;
       notifySkipSeek(nextTime);
     } else if (videoRef.current) {
-      videoRef.current.currentTime = Math.min(videoRef.current.duration, videoRef.current.currentTime + 10);
+      const nextTime = Math.min(videoRef.current.duration, videoRef.current.currentTime + 10);
+      videoRef.current.currentTime = nextTime;
+      currentTimeRef.current = videoRef.current.currentTime;
+      setCurrentTime(videoRef.current.currentTime);
       notifySkipSeek(videoRef.current.currentTime);
     }
   };
@@ -3436,10 +3936,29 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     containerRef.current?.focus({ preventScroll: true });
   }, [videoFrameReady, isTvMode]);
 
+  const tvSurfaceClass = isTvMode
+    ? 'bg-[#111319]/92 shadow-lg'
+    : 'bg-[#111319]/55 shadow-[0_20px_50px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150';
+
   const modalContent = (
     <div
       ref={containerRef}
       tabIndex={-1}
+      data-tv-player-container={isTvMode ? 'true' : undefined}
+      onClick={(e) => {
+        if (!isTvMode || e.target !== e.currentTarget) return;
+        if (showNextCountdownRef.current && nextEpInfoRef.current) {
+          playNextEpisodeNowRef.current();
+          return;
+        }
+        if (activeSkipSegmentRef.current) {
+          closeAllPanels();
+          handleSkipClickRef.current();
+          return;
+        }
+        revealControls();
+        togglePlay();
+      }}
       className={
         showPortraitLayout
           ? `fixed inset-0 z-[9999] flex flex-col pt-[var(--sat,0px)] outline-none ${
@@ -3520,14 +4039,26 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
       )}
 
       {/* Seek Overlays */}
-      <div className="absolute inset-0 pointer-events-none z-20 flex items-center justify-between px-20">
-        <div className={`relative flex items-center justify-center w-16 h-16 rounded-full bg-white/10 backdrop-blur-sm text-white drop-shadow-lg transition-opacity duration-300 ${showSeekLeft ? 'opacity-100' : 'opacity-0'}`}>
-          <RotateCcw className="h-9 w-9" />
-          <span className="absolute mt-[2px] text-[11px] font-bold leading-none select-none">{seekAmount}</span>
+      <div className={`absolute inset-0 pointer-events-none z-20 flex items-center justify-between ${showPortraitLayout ? 'px-8' : 'px-16 sm:px-24'}`}>
+        <div className={`relative flex items-center justify-center rounded-full text-white transition-opacity duration-200 ${
+          showPortraitLayout ? 'w-20 h-20' : 'w-28 h-28'
+        } ${
+          isTvMode ? 'bg-black/75 border border-white/20' : 'bg-white/10 backdrop-blur-sm drop-shadow-lg'
+        } ${showSeekLeft ? 'opacity-100' : 'opacity-0'}`}>
+          <RotateCcw className={showPortraitLayout ? 'h-11 w-11' : 'h-16 w-16'} />
+          <span className={`absolute mt-[2px] font-extrabold leading-none select-none ${showPortraitLayout ? 'text-sm' : 'text-lg'}`}>
+            {seekAmount}s
+          </span>
         </div>
-        <div className={`relative flex items-center justify-center w-16 h-16 rounded-full bg-white/10 backdrop-blur-sm text-white drop-shadow-lg transition-opacity duration-300 ${showSeekRight ? 'opacity-100' : 'opacity-0'}`}>
-          <RotateCw className="h-9 w-9" />
-          <span className="absolute mt-[2px] text-[11px] font-bold leading-none select-none">{seekAmount}</span>
+        <div className={`relative flex items-center justify-center rounded-full text-white transition-opacity duration-200 ${
+          showPortraitLayout ? 'w-20 h-20' : 'w-28 h-28'
+        } ${
+          isTvMode ? 'bg-black/75 border border-white/20' : 'bg-white/10 backdrop-blur-sm drop-shadow-lg'
+        } ${showSeekRight ? 'opacity-100' : 'opacity-0'}`}>
+          <RotateCw className={showPortraitLayout ? 'h-11 w-11' : 'h-16 w-16'} />
+          <span className={`absolute mt-[2px] font-extrabold leading-none select-none ${showPortraitLayout ? 'text-sm' : 'text-lg'}`}>
+            {seekAmount}s
+          </span>
         </div>
       </div>
       {/* Video Element */}
@@ -3753,8 +4284,8 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
       {/* Loading Spinner */}
       {loading && showSpinner && (
-        <div className={`absolute inset-0 flex flex-col items-center justify-center space-y-3 z-10 pointer-events-none ${previewFrame ? '' : 'bg-black/60 backdrop-blur-sm'}`}>
-          <div className="p-3 rounded-full bg-black/40 shadow-2xl backdrop-blur-xs">
+        <div className={`absolute inset-0 flex flex-col items-center justify-center space-y-3 z-10 pointer-events-none ${previewFrame ? '' : isTvMode ? 'bg-black/70' : 'bg-black/60 backdrop-blur-sm'}`}>
+          <div className={`p-3 rounded-full ${isTvMode ? 'bg-black/75' : 'bg-black/40 shadow-2xl backdrop-blur-xs'}`}>
             <Loader2 className="w-12 h-12 text-[#E27D12] animate-spin" />
           </div>
           <p className="text-sm font-semibold text-white drop-shadow-md">Buffering Media Stream...</p>
@@ -3780,7 +4311,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
       {playbackNotice && (
         <div
-          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-40 rounded-xl border border-white/20 bg-[#111319]/55 px-4 py-2 text-sm font-semibold text-white shadow-[0_20px_50px_rgba(0,0,0,0.55)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] ${
+          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-40 rounded-xl border border-white/20 px-4 py-2 text-sm font-semibold text-white ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] ${tvSurfaceClass} ${
             showWindowControls ? 'top-12' : 'top-4'
           }`}
         >
@@ -3809,7 +4340,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               togglePlayerPanel('episode');
             }}
             aria-expanded={isEpisodePickerOpen}
-            className={`flex items-center rounded-xl border border-white/20 bg-[#111319]/55 font-semibold text-white shadow-xl backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 transition-colors hover:bg-[#1a1d26]/70 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] ${
+            className={`flex items-center rounded-xl border border-white/20 font-semibold text-white ring-1 ring-inset ring-white/15 transition-colors hover:bg-[#1a1d26]/90 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] ${tvSurfaceClass} ${
               showWindowControls
                 ? 'h-8 gap-1.5 px-3 text-xs sm:gap-2 sm:px-3.5'
                 : 'gap-1.5 px-3 py-2 text-xs sm:gap-2 sm:px-4 sm:py-2.5 sm:text-sm'
@@ -3829,7 +4360,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               onTouchStart={e => e.stopPropagation()}
               onTouchMove={e => e.stopPropagation()}
               onTouchEnd={e => e.stopPropagation()}
-              className={`absolute flex h-auto max-h-[max(0px,calc(100dvh-10rem-var(--sab,0px)))] w-[calc(100vw-2rem)] max-w-2xl flex-col overflow-hidden rounded-xl border border-white/20 bg-[#111319]/55 shadow-[0_24px_60px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] sm:w-[min(42rem,calc(100vw-2rem))] sidebar:flex-row sm:rounded-2xl ${
+              className={`absolute flex h-auto max-h-[max(0px,calc(100dvh-10rem-var(--sab,0px)))] w-[calc(100vw-2rem)] max-w-2xl flex-col overflow-hidden rounded-xl border border-white/20 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] sm:w-[min(42rem,calc(100vw-2rem))] sidebar:flex-row sm:rounded-2xl ${tvSurfaceClass} ${
                 showWindowControls ? 'right-[-8rem] top-11' : 'right-0 top-14'
               }`}
               onMouseEnter={() => {
@@ -4025,11 +4556,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           handleExitPlayer();
         }}
         title="Back to Details (Esc)"
-        className={`mdv-btn mdv-btn-glass mdv-back-btn absolute z-[60] cursor-pointer group flex items-center transition-[width,opacity] duration-300 ease-in-out overflow-hidden whitespace-nowrap hover:backdrop-blur-md ${
+        className={`${isTvMode ? 'rounded-xl border border-white/20 bg-[#111319]/92 text-white shadow-lg' : 'mdv-btn mdv-btn-glass mdv-back-btn hover:backdrop-blur-md'} absolute z-[60] cursor-pointer group flex items-center transition-[width,opacity] duration-300 ease-in-out overflow-hidden whitespace-nowrap ${
           showControls ? 'opacity-100' : 'pointer-events-none opacity-0'
         } ${
           isTvMode
-            ? 'left-[var(--tv-safe-x,40px)] top-[var(--tv-safe-y,24px)] h-10 w-auto !px-3.5 !gap-2'
+            ? 'left-[var(--tv-safe-x,40px)] top-[var(--tv-safe-y,24px)] h-10 w-auto px-3.5 gap-2'
             : showPortraitLayout
               ? '!p-0 !gap-0 left-2 top-2 h-8 w-8 hover:w-8 justify-center'
               : showWindowControls
@@ -4075,7 +4606,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   alt={media.title}
                   onLoad={startLogoMorph}
                   onError={() => setLogoFailed(true)}
-                  style={{
+                  style={isTvMode ? undefined : {
                     filter: isDarkLogo
                       ? 'drop-shadow(0 0 8px rgba(255, 255, 255, 0.5))'
                       : 'drop-shadow(0 2px 10px rgba(0, 0, 0, 0.8))'
@@ -4086,7 +4617,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 />
               ) : (
                 <h1
-                  className="text-3xl lg:text-4xl xl:text-5xl font-bold truncate drop-shadow-md"
+                  className={`text-3xl lg:text-4xl xl:text-5xl font-bold truncate ${isTvMode ? '' : 'drop-shadow-md'}`}
                   style={{ fontFamily: getGenreTitleFontFamily(media.genres) }}
                 >
                   {headerTitle}
@@ -4172,7 +4703,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             }}
             className={`flex items-center space-x-1.5 ${
               showPortraitLayout ? 'px-3 py-1.5 text-xs' : 'px-5 py-2.5 text-sm'
-            } rounded-xl bg-[#111319]/55 hover:bg-[#1a1d26]/70 text-white border border-white/20 hover:border-[#E27D12]/70 focus:outline-none focus:ring-2 focus:ring-[#E27D12] focus:border-[#E27D12] ring-1 ring-inset ring-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.55)] backdrop-blur-2xl backdrop-saturate-150 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] cursor-pointer font-semibold transition-all group`}
+            } rounded-xl hover:bg-[#1a1d26]/90 text-white border border-white/20 hover:border-[#E27D12]/70 focus:outline-none focus:ring-2 focus:ring-[#E27D12] focus:border-[#E27D12] ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] cursor-pointer font-semibold transition-colors group ${tvSurfaceClass}`}
             title={`${activeSkipSegment.label} (${formatTime(activeSkipSegment.targetTime)}) (Enter)`}
           >
             <SkipForward className="w-3.5 h-3.5 text-[#E27D12] transition-transform group-hover:scale-110" />
@@ -4187,8 +4718,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           e.stopPropagation();
           if (isPlaying && !isAnyPanelOpenRef.current) scheduleControlsHide();
         }}
-        onTouchStart={() => {
+        onTouchStart={(e) => {
+          e.stopPropagation();
           if (isPlaying && !isAnyPanelOpenRef.current) scheduleControlsHide();
+        }}
+        onTouchMove={(e) => {
+          e.stopPropagation();
         }}
         style={{
           background: showPortraitLayout
@@ -4210,25 +4745,75 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         <div
           ref={seekbarContainerRef}
           className="relative group flex items-center py-1"
-          onPointerEnter={() => {
-            isPointerOverSeekbarRef.current = true;
+          onPointerEnter={(e) => {
+            if (e.pointerType !== 'touch') {
+              isPointerOverSeekbarRef.current = true;
+            }
           }}
           onPointerMove={(e) => {
-            if (showPortraitLayout) return;
-            isPointerOverSeekbarRef.current = true;
-            updateHoverSeekPreview(e.clientX, e.currentTarget.getBoundingClientRect());
-          }}
-          onMouseMove={(e) => {
-            if (showPortraitLayout) return;
+            if (showPortraitLayout || e.pointerType === 'touch' || isScrubbingRef.current) return;
             isPointerOverSeekbarRef.current = true;
             updateHoverSeekPreview(e.clientX, e.currentTarget.getBoundingClientRect());
           }}
         >
-          {!showPortraitLayout && !isTvMode && hoverSeekState && duration > 0 && (
+          {isTvMode && tvMultiSeekTime !== null && duration > 0 ? (
             <div
-              className="pointer-events-none absolute bottom-full mb-3 z-40 w-72 overflow-hidden rounded-xl bg-black/80 shadow-[0_20px_50px_rgba(0,0,0,0.7)]"
+              data-testid="tv-multi-seek-strip"
+              className="pointer-events-none absolute bottom-full left-0 right-0 mb-4 z-40 flex w-full items-end gap-2 sm:gap-3"
+            >
+              {buildTvMultiSeekSlots(tvMultiSeekTime, duration).map((slot) => {
+                const slotTime = slot.time;
+                const rounded = slotTime !== null ? Math.floor(slotTime) : null;
+                const frame = slotTime !== null && rounded !== null
+                  ? (tvMultiSeekFrames[rounded] ?? getCachedVideoFrame(activeFile.path, slotTime))
+                  : null;
+
+                return (
+                  <div
+                    key={slot.offset}
+                    className={`min-w-0 overflow-hidden rounded-xl bg-black/90 ${
+                      slot.isCurrent
+                        ? 'flex-[1.2] border-2 border-[#E27D12] shadow-lg'
+                        : 'flex-1 border border-white/20 opacity-85'
+                    } ${slotTime === null ? 'opacity-30' : ''}`}
+                  >
+                    <div className="relative aspect-video w-full overflow-hidden bg-black/80 flex items-center justify-center">
+                      {slotTime === null ? (
+                        <span className="font-mono text-sm text-gray-500">--:--</span>
+                      ) : frame ? (
+                        <img
+                          src={frame}
+                          alt={`Preview at ${formatTime(slotTime)}`}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <Film className="h-6 w-6 text-gray-500" />
+                      )}
+                      {slotTime !== null && (
+                        <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/55 to-transparent px-2 pb-1.5 pt-5 text-center">
+                          <div className={`font-mono font-bold tracking-wide ${
+                            slot.isCurrent ? 'text-sm sm:text-base text-[#E27D12]' : 'text-xs sm:text-sm text-white'
+                          }`}>
+                            {formatTime(slotTime)}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : hoverSeekState && duration > 0 && (
+            <div
+              className={`pointer-events-none absolute bottom-full z-40 overflow-hidden rounded-xl ${
+                showPortraitLayout ? 'mb-2 w-40' : 'mb-3 w-72'
+              } ${
+                isTvMode ? 'bg-black/90 border border-white/20 shadow-lg' : 'bg-black/80 shadow-[0_20px_50px_rgba(0,0,0,0.7)]'
+              }`}
               style={{
-                left: `clamp(144px, ${hoverSeekState.percent * 100}%, calc(100% - 144px))`,
+                left: showPortraitLayout
+                  ? `clamp(80px, ${hoverSeekState.percent * 100}%, calc(100% - 80px))`
+                  : `clamp(144px, ${hoverSeekState.percent * 100}%, calc(100% - 144px))`,
                 transform: 'translateX(-50%)'
               }}
             >
@@ -4265,11 +4850,11 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             {seekbarSections.length > 0 && (
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 flex h-1.5 group-hover:h-2.5 items-center gap-[2px] transition-all"
+                className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 flex h-1.5 group-hover:h-2.5 items-center gap-[2px] transition-[height]"
               >
                 {seekbarSections.map((section) => {
                   const sectionDuration = Math.max(0.001, section.end - section.start);
-                  const playedFraction = Math.min(1, Math.max(0, (currentTime - section.start) / sectionDuration));
+                  const playedFraction = Math.min(1, Math.max(0, (displayedTime - section.start) / sectionDuration));
                   const isHoveredSection = hoveredSection?.id === section.id;
                   const unplayedColor =
                     section.type === 'intro'
@@ -4312,14 +4897,22 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               }}
               min={0}
               max={duration || 100}
-              value={currentTime}
+              value={displayedTime}
               onPointerDown={(e) => {
                 e.stopPropagation();
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
                 if (isAnyPanelOpen) closeAllPanels();
+                const rect = e.currentTarget.getBoundingClientRect();
+                const effDur = duration > 0 ? duration : durationRef.current;
+                const pointerTime = effDur > 0 && rect.width > 0
+                  ? Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)) * effDur
+                  : currentTimeRef.current;
+                scrubStartValueRef.current = currentTimeRef.current;
+                hasScrubbedValueRef.current = false;
+                pendingSeekTimeRef.current = pointerTime;
+                setPendingSeekTime(pointerTime);
                 handleSliderPointerDown(e.currentTarget, true);
-                if (!showPortraitLayout) {
-                  updateHoverSeekPreview(e.clientX, e.currentTarget.getBoundingClientRect());
-                }
+                updateHoverSeekPreviewAtTime(pointerTime);
               }}
               onPointerUp={(e) => {
                 blurPlayerSlider(e.currentTarget, true);
@@ -4341,7 +4934,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                       background: `linear-gradient(to right, #E27D12 0%, #E27D12 ${progressPercent}%, rgba(255, 255, 255, 0.3) ${progressPercent}%, rgba(255, 255, 255, 0.3) 100%)`
                     }
               }
-              className={`relative z-10 w-full h-1.5 group-hover:h-2.5 rounded-lg appearance-none cursor-pointer accent-[#E27D12] transition-all ${
+              className={`relative z-10 w-full h-1.5 group-hover:h-2.5 rounded-lg appearance-none cursor-pointer accent-[#E27D12] transition-[height] ${
                 seekbarSections.length > 0 ? 'bg-transparent' : 'bg-white/20'
               }`}
             />
@@ -4421,7 +5014,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                         </div>
                       )}
                       <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent" />
-                      <span className="absolute bottom-1.5 left-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#E27D12] backdrop-blur-sm">
+                      <span className={`absolute bottom-1.5 left-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#E27D12] ${isTvMode ? '' : 'backdrop-blur-sm'}`}>
                         Up Next
                       </span>
                     </div>
@@ -4446,39 +5039,42 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   closeAllPanels();
                   toggleMute();
                 }}
-                className={`group text-white cursor-pointer ${showPortraitLayout ? 'p-1' : 'p-1.5'}`}
+                aria-label={isMuted || volume === 0 ? 'Unmute' : 'Mute'}
+                className={`group text-white cursor-pointer ${showPortraitLayout ? 'p-1' : isTvMode ? 'p-2' : 'p-1.5'}`}
                 title={isMuted || volume === 0 ? 'Unmute (M)' : 'Mute (M)'}
               >
                 {isMuted || volume === 0
                   ? <VolumeX className={`${showPortraitLayout ? 'w-4 h-4' : 'w-6 h-6'} transition-transform group-hover:scale-110 group-focus-visible:scale-110`} />
                   : <Volume2 className={`${showPortraitLayout ? 'w-4 h-4' : 'w-6 h-6'} transition-transform group-hover:scale-110 group-focus-visible:scale-110`} />}
               </button>
-              <input
-                ref={volumeInputRef}
-                data-player-slider="true"
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={isMuted ? 0 : volume}
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  if (isAnyPanelOpen) closeAllPanels();
-                  handleSliderPointerDown(e.currentTarget, false);
-                }}
-                onPointerUp={(e) => blurPlayerSlider(e.currentTarget)}
-                onMouseUp={(e) => blurPlayerSlider(e.currentTarget)}
-                onTouchEnd={(e) => blurPlayerSlider(e.currentTarget)}
-                onChange={(e) => {
-                  if (isAnyPanelOpen) closeAllPanels();
-                  handleVolumeChange(e);
-                }}
-                style={{
-                  background: `linear-gradient(to right, #E27D12  0%, #E27D12  ${(isMuted ? 0 : volume) * 100}%, 
-                  rgba(255, 255, 255, 0.3) ${(isMuted ? 0 : volume) * 100}%, rgba(255, 255, 255, 0.3) 100%)`
-                }}
-                className={`w-14 sm:w-16 h-1 bg-white/30 rounded appearance-none cursor-pointer accent-[#E27D12] opacity-80 group-hover:opacity-100 transition-opacity block`}
-              />
+              {!isTvMode && (
+                <input
+                  ref={volumeInputRef}
+                  data-player-slider="true"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={isMuted ? 0 : volume}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if (isAnyPanelOpen) closeAllPanels();
+                    handleSliderPointerDown(e.currentTarget, false);
+                  }}
+                  onPointerUp={(e) => blurPlayerSlider(e.currentTarget)}
+                  onMouseUp={(e) => blurPlayerSlider(e.currentTarget)}
+                  onTouchEnd={(e) => blurPlayerSlider(e.currentTarget)}
+                  onChange={(e) => {
+                    if (isAnyPanelOpen) closeAllPanels();
+                    handleVolumeChange(e);
+                  }}
+                  style={{
+                    background: `linear-gradient(to right, #E27D12  0%, #E27D12  ${(isMuted ? 0 : volume) * 100}%, 
+                    rgba(255, 255, 255, 0.3) ${(isMuted ? 0 : volume) * 100}%, rgba(255, 255, 255, 0.3) 100%)`
+                  }}
+                  className={`w-14 sm:w-16 h-1 bg-white/30 rounded appearance-none cursor-pointer accent-[#E27D12] opacity-80 group-hover:opacity-100 transition-opacity block`}
+                />
+              )}
             </div>
 
             {/* Time Stamp */}
@@ -4492,7 +5088,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               aria-label={showRemainingTime ? 'Show elapsed time' : 'Show remaining time'}
               className={`font-mono text-gray-300 hover:text-white transition-colors cursor-pointer select-none ${showPortraitLayout ? 'text-[11px] pl-0.5' : 'text-lg pl-2'}`}
             >
-              <span>{showRemainingTime ? `-${formatTime(Math.max(0, duration - currentTime))}` : formatTime(currentTime)}</span>
+              <span>{showRemainingTime ? `-${formatTime(Math.max(0, duration - displayedTime))}` : formatTime(displayedTime)}</span>
               <span className="text-gray-500 mx-0.5">/</span>
               <span>{formatTime(duration)}</span>
             </button>
@@ -4524,7 +5120,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   role="dialog"
                   aria-modal="true"
                   aria-label="Playback speed"
-                  className="absolute bottom-full right-0 z-[60] mb-3 w-40 rounded-xl border border-white/20 bg-[#111319]/55 p-1.5 text-white shadow-[0_20px_50px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)]"
+                  className={`absolute bottom-full right-0 z-[60] mb-3 w-40 rounded-xl border border-white/20 p-1.5 text-white ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] ${tvSurfaceClass}`}
                   onClick={e => e.stopPropagation()}
                 >
                   {PLAYBACK_SPEEDS.map(speed => (
@@ -4574,7 +5170,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   role="dialog"
                   aria-modal="true"
                   aria-label="Subtitles"
-                  className="absolute bottom-full right-0 z-[60] mb-3 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-white/20 bg-[#111319]/55 p-1.5 text-white shadow-[0_20px_50px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] overflow-hidden"
+                  className={`absolute bottom-full right-0 z-[60] mb-3 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-white/20 p-1.5 text-white ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] overflow-hidden ${tvSurfaceClass}`}
                   onClick={e => e.stopPropagation()}
                 >
                   <div className="max-h-60 overflow-y-auto overscroll-contain p-1 space-y-0.5">
@@ -4671,7 +5267,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   data-focus-zone="modal"
                   role="dialog"
                   aria-modal="true"
-                  className="absolute bottom-full right-0 z-50 mb-3 w-64 sm:w-72 max-w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-9rem)] overflow-y-auto overscroll-contain space-y-2 rounded-xl border border-white/20 bg-[#111319]/55 p-3 text-white shadow-[0_20px_50px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)]"
+                  className={`absolute bottom-full right-0 z-50 mb-3 w-64 sm:w-72 max-w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-9rem)] overflow-y-auto overscroll-contain space-y-2 rounded-xl border border-white/20 p-3 text-white ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] ${tvSurfaceClass}`}
                   aria-label="Subtitle appearance settings"
                   onClick={event => event.stopPropagation()}
                 >
@@ -4900,7 +5496,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   role="dialog"
                   aria-modal="true"
                   aria-label="Audio tracks"
-                  className="absolute bottom-full right-0 z-[60] mb-3 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-white/20 bg-[#111319]/55 p-1.5 text-white shadow-[0_20px_50px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] overflow-hidden"
+                  className={`absolute bottom-full right-0 z-[60] mb-3 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-white/20 p-1.5 text-white ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] overflow-hidden ${tvSurfaceClass}`}
                   onClick={e => e.stopPropagation()}
                 >
                   <div className="max-h-60 overflow-y-auto overscroll-contain p-1 space-y-0.5">
@@ -4977,7 +5573,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     role="dialog"
                     aria-modal="true"
                     aria-label="Keyboard shortcuts"
-                    className="absolute bottom-full right-0 z-[60] mb-3 w-80 max-w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-9rem)] overflow-y-auto overscroll-contain space-y-3 rounded-xl border border-white/20 bg-[#111319]/55 p-3.5 text-white shadow-[0_20px_50px_rgba(0,0,0,0.6)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)]"
+                    className={`absolute bottom-full right-0 z-[60] mb-3 w-80 max-w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-9rem)] overflow-y-auto overscroll-contain space-y-3 rounded-xl border border-white/20 p-3.5 text-white ring-1 ring-inset ring-white/15 [text-shadow:0_1px_2px_rgba(0,0,0,0.65)] ${tvSurfaceClass}`}
                     onClick={event => event.stopPropagation()}
                   >
                     <div className="flex items-center justify-between border-b border-white/15 pb-2">

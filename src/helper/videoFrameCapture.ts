@@ -135,22 +135,36 @@ function drawThumbnailFromVideo(video: HTMLVideoElement, maxWidth?: number): str
 
 export interface VideoFramePreviewSession {
   requestFrame: (positionSeconds: number) => Promise<string | null>;
+  requestFrames: (
+    positions: number[],
+    onFrame?: (positionSeconds: number, frame: string | null) => void
+  ) => Promise<void>;
   dispose: () => void;
 }
 
+export interface VideoFramePreviewOptions {
+  prewarm?: boolean;
+  lazyLoad?: boolean;
+}
+
 /**
- * Creates a reusable, latest-wins video frame extractor for progress-bar hover previews.
+ * Creates a reusable, latest-wins video frame extractor for progress-bar hover and seek previews.
  */
 export function createVideoFramePreviewSession(
   sourceUrl: string,
-  filePath: string
+  filePath: string,
+  options?: VideoFramePreviewOptions
 ): VideoFramePreviewSession {
   if (typeof window === 'undefined' || typeof document === 'undefined' || !sourceUrl) {
     return {
       requestFrame: async () => null,
+      requestFrames: async () => {},
       dispose: () => {}
     };
   }
+
+  const enablePrewarm = options?.prewarm !== false;
+  const lazyLoad = options?.lazyLoad === true;
 
   const video = document.createElement('video');
   video.crossOrigin = 'anonymous';
@@ -160,17 +174,28 @@ export function createVideoFramePreviewSession(
 
   let disposed = false;
   let hasError = false;
+  let sourceAssigned = false;
   let metadataLoaded = false;
   let isProcessing = false;
   let prewarmStarted = false;
   let prewarmQueue: number[] = [];
+  let batchVersion = 0;
 
-  const readyWaiters: Array<() => void> = [];
-  let pendingRequest: {
+  interface QueueItem {
     positionSeconds: number;
     roundedTime: number;
-    resolvers: Array<(frame: string | null) => void>;
-  } | null = null;
+    version: number;
+    onResolved: (frame: string | null) => void;
+  }
+
+  const readyWaiters: Array<() => void> = [];
+  let pendingQueue: QueueItem[] = [];
+
+  const ensureSourceAssigned = () => {
+    if (sourceAssigned || disposed || hasError) return;
+    sourceAssigned = true;
+    video.src = sourceUrl;
+  };
 
   const resolveReadyWaiters = () => {
     while (readyWaiters.length > 0) {
@@ -182,7 +207,7 @@ export function createVideoFramePreviewSession(
   const onLoadedMetadata = () => {
     metadataLoaded = true;
     resolveReadyWaiters();
-    if (!prewarmStarted && !disposed && !hasError && Number.isFinite(video.duration) && video.duration > 1) {
+    if (enablePrewarm && !prewarmStarted && !disposed && !hasError && Number.isFinite(video.duration) && video.duration > 1) {
       prewarmStarted = true;
       prewarmQueue = buildPrewarmSchedule(video.duration).filter(
         ts => !frameCache.has(`${filePath}:${ts}`)
@@ -196,16 +221,18 @@ export function createVideoFramePreviewSession(
   const onError = () => {
     hasError = true;
     resolveReadyWaiters();
-    if (pendingRequest) {
-      const resolvers = pendingRequest.resolvers;
-      pendingRequest = null;
-      resolvers.forEach(r => r(null));
+    if (pendingQueue.length > 0) {
+      const items = pendingQueue;
+      pendingQueue = [];
+      items.forEach(item => item.onResolved(null));
     }
   };
 
   video.addEventListener('loadedmetadata', onLoadedMetadata);
   video.addEventListener('error', onError);
-  video.src = sourceUrl;
+  if (!lazyLoad) {
+    ensureSourceAssigned();
+  }
 
   const waitForMetadata = (): Promise<boolean> => {
     if (disposed || hasError) return Promise.resolve(false);
@@ -277,27 +304,24 @@ export function createVideoFramePreviewSession(
     if (isProcessing) return;
     isProcessing = true;
     try {
-      while ((pendingRequest || prewarmQueue.length > 0) && !disposed && !hasError) {
-        if (pendingRequest) {
-          const current = pendingRequest;
-          pendingRequest = null;
+      while ((pendingQueue.length > 0 || prewarmQueue.length > 0) && !disposed && !hasError) {
+        if (pendingQueue.length > 0) {
+          const current = pendingQueue.shift()!;
+          if (current.version !== batchVersion) {
+            current.onResolved(null);
+            continue;
+          }
 
           const cacheKey = `${filePath}:${current.roundedTime}`;
           const cached = frameCache.get(cacheKey);
           if (cached) {
-            current.resolvers.forEach(r => r(cached));
+            current.onResolved(cached);
             continue;
           }
 
           const ready = await waitForMetadata();
-          if (!ready || disposed || hasError) {
-            current.resolvers.forEach(r => r(null));
-            continue;
-          }
-
-          // If a newer hover target arrived while waiting for metadata, skip stale work
-          if (pendingRequest) {
-            current.resolvers.forEach(r => r(null));
+          if (!ready || disposed || hasError || current.version !== batchVersion) {
+            current.onResolved(null);
             continue;
           }
 
@@ -305,7 +329,7 @@ export function createVideoFramePreviewSession(
           if (frame) {
             setCachedFrame(cacheKey, frame);
           }
-          current.resolvers.forEach(r => r(frame));
+          current.onResolved(current.version === batchVersion ? frame : null);
           continue;
         }
 
@@ -316,7 +340,7 @@ export function createVideoFramePreviewSession(
 
         const ready = await waitForMetadata();
         if (!ready || disposed || hasError) break;
-        if (pendingRequest) {
+        if (pendingQueue.length > 0) {
           prewarmQueue.unshift(nextPrewarmTs);
           continue;
         }
@@ -329,6 +353,16 @@ export function createVideoFramePreviewSession(
     } finally {
       isProcessing = false;
     }
+  };
+
+  const replacePendingQueue = (items: QueueItem[]) => {
+    batchVersion += 1;
+    const version = batchVersion;
+    const stale = pendingQueue;
+    pendingQueue = items.map(item => ({ ...item, version }));
+    stale.forEach(item => item.onResolved(null));
+    ensureSourceAssigned();
+    void processQueue();
   };
 
   return {
@@ -345,33 +379,74 @@ export function createVideoFramePreviewSession(
       }
 
       return new Promise<string | null>((resolve) => {
-        if (pendingRequest) {
-          // Drop stale pending resolvers so only the latest hovered timestamp matters
-          const staleResolvers = pendingRequest.resolvers;
-          pendingRequest = {
+        replacePendingQueue([
+          {
             positionSeconds,
             roundedTime,
-            resolvers: [resolve]
-          };
-          staleResolvers.forEach(r => r(null));
+            version: batchVersion + 1,
+            onResolved: resolve
+          }
+        ]);
+      });
+    },
+    requestFrames: (positions: number[], onFrame?: (positionSeconds: number, frame: string | null) => void) => {
+      if (disposed || hasError || positions.length === 0) {
+        return Promise.resolve();
+      }
+
+      const validPositions = positions.filter(pos => Number.isFinite(pos) && pos >= 0);
+      if (validPositions.length === 0) {
+        return Promise.resolve();
+      }
+
+      const uncached: number[] = [];
+      for (const pos of validPositions) {
+        const roundedTime = Math.floor(pos);
+        const cached = frameCache.get(`${filePath}:${roundedTime}`);
+        if (cached) {
+          onFrame?.(pos, cached);
         } else {
-          pendingRequest = {
-            positionSeconds,
-            roundedTime,
-            resolvers: [resolve]
-          };
+          uncached.push(pos);
         }
-        void processQueue();
+      }
+
+      if (uncached.length === 0) {
+        return Promise.resolve();
+      }
+
+      return new Promise<void>((resolve) => {
+        let remaining = uncached.length;
+        const finishOne = () => {
+          remaining -= 1;
+          if (remaining <= 0) {
+            resolve();
+          }
+        };
+
+        replacePendingQueue(
+          uncached.map(pos => ({
+            positionSeconds: pos,
+            roundedTime: Math.floor(pos),
+            version: batchVersion + 1,
+            onResolved: (frame) => {
+              if (frame !== null) {
+                onFrame?.(pos, frame);
+              }
+              finishOne();
+            }
+          }))
+        );
       });
     },
     dispose: () => {
       disposed = true;
+      batchVersion += 1;
       prewarmQueue = [];
       resolveReadyWaiters();
-      if (pendingRequest) {
-        const resolvers = pendingRequest.resolvers;
-        pendingRequest = null;
-        resolvers.forEach(r => r(null));
+      if (pendingQueue.length > 0) {
+        const items = pendingQueue;
+        pendingQueue = [];
+        items.forEach(item => item.onResolved(null));
       }
       video.removeEventListener('loadedmetadata', onLoadedMetadata);
       video.removeEventListener('error', onError);
